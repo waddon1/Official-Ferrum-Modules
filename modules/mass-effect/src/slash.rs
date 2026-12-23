@@ -705,6 +705,37 @@ mod tests {
     }
 
     #[test]
+    fn post_install_build_reads_vanilla_and_modinstaller_sources_from_separate_roots() {
+        let payload=root("mixed-build-payload");
+        let vanilla=root("mixed-build-vanilla");
+        let staging=root("mixed-build-staging");
+        fs::create_dir_all(&payload).unwrap();
+        fs::create_dir_all(vanilla.join("BioGame")).unwrap();
+        fs::create_dir_all(staging.join("DLC_MOD")).unwrap();
+        fs::write(vanilla.join("BioGame/vanilla.bin"),b"base").unwrap();
+        fs::write(staging.join("DLC_MOD/mod.bin"),b"mod!").unwrap();
+        let build=SlashBuild{
+            filename:"BioGame/combined.bin".into(),
+            sources:vec![
+                SlashBuildSource{filename:"BioGame/vanilla.bin".into(),payload:false,size:4},
+                SlashBuildSource{filename:"DLC_MOD/mod.bin".into(),payload:false,size:4},
+            ],
+            segments:vec![
+                SlashBuildSegment{source_index:0,offset:0,length:4},
+                SlashBuildSegment{source_index:1,offset:0,length:4},
+            ],
+            destination_size:8,
+            destination_sha256:digest(b"basemod!"),
+        };
+        let mod_outputs=["dlc_mod/mod.bin".to_string()].into_iter().collect();
+        execute_scheduled_raw_builds(&[build],&payload,&vanilla,&mod_outputs,&staging).unwrap();
+        assert_eq!(fs::read(staging.join("BioGame/combined.bin")).unwrap(),b"basemod!");
+        fs::remove_dir_all(payload).unwrap();
+        fs::remove_dir_all(vanilla).unwrap();
+        fs::remove_dir_all(staging).unwrap();
+    }
+
+    #[test]
     fn raw_slash_patch_can_atomically_replace_a_file_inside_staging() {
         let payload=root("raw-in-place-payload");
         let staging=root("raw-in-place-staging");
