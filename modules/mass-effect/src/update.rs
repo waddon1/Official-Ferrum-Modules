@@ -443,7 +443,7 @@ fn parse_dotnet_version(value: &str) -> Option<Vec<u64>> {
         if component.is_empty() || !component.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
-        component.parse::<u64>().ok()
+        component.parse::<i32>().ok().map(|value| value as u64)
     }).collect()
 }
 
@@ -1033,6 +1033,7 @@ mod tests {
         assert_eq!(compare_versions("1.2-beta", "1.2.0"), None);
         assert_eq!(compare_versions("1", "1.0"), None);
         assert_eq!(compare_versions("1.2.3.4.5", "1.2.3.4"), None);
+        assert_eq!(compare_versions("2147483648.0", "1.0"), None);
     }
 
     #[test]
