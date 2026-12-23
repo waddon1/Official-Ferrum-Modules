@@ -18,7 +18,7 @@ use std::{
     env,
     fs::{self, File},
     io::Read,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 pub const STEAM_APP_ID: &str = "1328670";
