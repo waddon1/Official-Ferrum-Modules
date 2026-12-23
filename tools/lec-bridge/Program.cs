@@ -5,6 +5,7 @@ using LegendaryExplorerCore.Compression;
 using LegendaryExplorerCore.Packages;
 using LegendaryExplorerCore.TLK;
 using LegendaryExplorerCore.TLK.ME2ME3;
+using LegendaryExplorerCore.Unreal;
 using System.Xml.Linq;
 
 internal static class Program
