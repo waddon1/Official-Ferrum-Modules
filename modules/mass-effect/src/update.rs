@@ -708,15 +708,35 @@ fn remove_empty_directories(root: &Path) {
     visit(root);
 }
 
-fn rollback(stage: &Path, changed: &[(PathBuf, Option<PathBuf>)]) {
+fn rollback(stage: &Path, changed: &[(PathBuf, Option<PathBuf>)]) -> Result<(), String> {
+    let mut failures = Vec::new();
     for (target, backup) in changed.iter().rev() {
-        if let Some(backup) = backup {
-            let _ = fs::copy(backup, target);
+        let result = if let Some(backup) = backup {
+            fs::copy(backup, target).map(|_| ())
         } else {
-            let _ = fs::remove_file(target);
+            match fs::remove_file(target) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(error),
+            }
+        };
+        if let Err(error) = result {
+            failures.push(format!("{}: {error}", target.display()));
         }
     }
-    let _ = fs::remove_dir_all(stage);
+
+    // Keep the staging directory and its backups if any restoration failed.
+    if failures.is_empty() {
+        if let Err(error) = fs::remove_dir_all(stage) {
+            failures.push(format!("cannot remove recovery staging directory {}: {error}", stage.display()));
+        }
+    }
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("rollback could not fully restore the installation: {}", failures.join("; ")))
+    }
 }
 
 /// Applies an exact upstream XML manifest after explicit approval. The plan is
@@ -831,8 +851,6 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
                 fs::copy(&target, &backup).map_err(|e| format!("cannot back up {}: {e}", target.display()))?;
             }
             if let Err(error) = fs::rename(&staged, &target) {
-                if existed { let _ = fs::copy(&backup, &target); }
-                rollback(&stage, &changes);
                 return Err(format!("cannot install {relative}: {error}"));
             }
             changes.push((target, if existed { Some(backup) } else { None }));
@@ -849,7 +867,6 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
             let backup = backup_root.join(format!("deleted-{index}.bak"));
             fs::copy(&target, &backup).map_err(|e| format!("cannot back up obsolete file {relative}: {e}"))?;
             if let Err(error) = fs::remove_file(&target) {
-                rollback(&stage, &changes);
                 return Err(format!("cannot remove obsolete file {relative}: {error}"));
             }
             changes.push((target, Some(backup)));
@@ -858,8 +875,13 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
     })();
 
     if let Err(error) = result {
-        rollback(&stage, &changes);
-        return Err(error);
+        return match rollback(&stage, &changes) {
+            Ok(()) => Err(error),
+            Err(rollback_error) => Err(format!(
+                "{error}; {rollback_error}. Recovery files are retained at {}",
+                stage.display()
+            )),
+        };
     }
     let _ = fs::remove_dir_all(&stage);
     remove_empty_directories(&root);
