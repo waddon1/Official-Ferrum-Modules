@@ -26,16 +26,13 @@ pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
     for steam_root in roots {
         let libraries = steam_libraries(&steam_root);
         let config = read_compat_mapping(&steam_root.join("config/config.vdf"));
-        let (tool, source) = if let Some(tool) = config.get(LMP_GAME_APP_ID) {
-            (tool.clone(), "per-game Steam compatibility selection")
-        } else if let Some(tool) = config.get("0") {
-            (tool.clone(), "Steam global compatibility-tool override")
-        } else {
+        let Some((tool, source)) = selected_compat_tool(&config) else {
             last_error = Some(format!(
                 "Steam is using its built-in Default Proton selection for App ID {LMP_GAME_APP_ID}. Steam does not expose that resolved runtime reliably in config.vdf. Ferrum will not guess from the prefix's last-used version; choose a Proton version explicitly in Steam or select its executable in Ferrum."
             ));
             continue;
         };
+        let tool = tool.to_owned();
         let proton = find_tool_directory(&steam_root, &libraries, &tool).ok_or_else(|| format!(
             "Steam selected Proton tool '{tool}', but its installed Proton executable could not be located."
         ))?;
@@ -103,6 +100,12 @@ fn quoted_pair(line: &str) -> Option<(String, String)> {
     parts.next()?;
     let value = parts.next().unwrap_or("").to_owned();
     Some((key, value.replace("\\\\", "\\")))
+}
+
+fn selected_compat_tool(mapping: &BTreeMap<String, String>) -> Option<(&str, &'static str)> {
+    mapping.get(LMP_GAME_APP_ID).map(|tool| (tool.as_str(), "per-game Steam compatibility selection"))
+        .or_else(|| mapping.get("0").map(|tool| (tool.as_str(), "Steam global compatibility-tool override")))
+        .filter(|(tool, _)| !tool.trim().is_empty())
 }
 
 fn read_compat_mapping(path: &Path) -> BTreeMap<String, String> {
@@ -244,6 +247,19 @@ mod tests {
         fs::write(second.join("steamapps/appmanifest_1328670.acf"), b"").unwrap();
         assert_eq!(find_game_library(&[first, second.clone()], LMP_GAME_APP_ID), Some(second));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn per_game_selection_overrides_global_and_default_is_not_guessed() {
+        let mut mapping = BTreeMap::new();
+        mapping.insert("0".into(), "proton_experimental".into());
+        assert_eq!(selected_compat_tool(&mapping), Some(("proton_experimental", "Steam global compatibility-tool override")));
+        mapping.insert(LMP_GAME_APP_ID.into(), "proton_10".into());
+        assert_eq!(selected_compat_tool(&mapping), Some(("proton_10", "per-game Steam compatibility selection")));
+        mapping.insert(LMP_GAME_APP_ID.into(), String::new());
+        assert_eq!(selected_compat_tool(&mapping), Some(("proton_experimental", "Steam global compatibility-tool override")));
+        mapping.remove("0");
+        assert_eq!(selected_compat_tool(&mapping), None);
     }
 
 }
