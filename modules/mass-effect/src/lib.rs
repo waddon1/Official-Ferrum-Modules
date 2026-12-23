@@ -235,7 +235,51 @@ pub fn discover_steam_installs() -> Vec<SteamInstallCandidate> {
 }
 
 
-/// Inspects a selected standalone Legendary Edition Multiplayer (LMP) directory.
+
+/// An automatically discovered LMP installation associated with a Steam game install.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LmpInstallCandidate {
+    pub source: String,
+    pub steam_library: String,
+    pub game_root: String,
+    pub lmp_root: String,
+    pub inspection: LmpInspection,
+}
+
+/// Detect LMP without asking the user to browse for its directory.
+///
+/// The initial detector checks the Steam-discovered Legendary Edition root and
+/// conventional LMP subdirectories. It deliberately does not recursively crawl
+/// the entire home directory or infer LMP from the base game's executable.
+pub fn discover_lmp_installs() -> Vec<LmpInstallCandidate> {
+    let mut seen = BTreeSet::new();
+    let mut results = Vec::new();
+    for game in discover_steam_installs() {
+        let game_root = PathBuf::from(&game.game_root);
+        let candidates = [
+            game_root.clone(),
+            game_root.join("LMP"),
+            game_root.join("LMP/ME3"),
+            game_root.join("Mass Effect Legendary Edition Multiplayer"),
+        ];
+        for candidate in candidates {
+            let Ok(canonical) = candidate.canonicalize() else { continue; };
+            if !canonical.is_dir() || !seen.insert(canonical.clone()) { continue; }
+            let Ok(inspection) = inspect_lmp_install(&canonical) else { continue; };
+            if inspection.status == "not_lmp" { continue; }
+            results.push(LmpInstallCandidate {
+                source: game.source.clone(),
+                steam_library: game.steam_library.clone(),
+                game_root: game.game_root.clone(),
+                lmp_root: inspection.root.clone(),
+                inspection,
+            });
+        }
+    }
+    results
+}
+
+/// Inspects a standalone Legendary Edition Multiplayer (LMP) directory.
 /// Recognition requires the ME3 executable and the original LE3 multiplayer DLC
 /// layout used by LMP. Version is only reported when explicit LMP metadata exists.
 pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
