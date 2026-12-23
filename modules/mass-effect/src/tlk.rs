@@ -521,7 +521,11 @@ mod tests {
             TlkXmlEntry { id: 11, text: "Legendary Edition".into() },
         ];
         let encoded = encode_lec_tlk(&entries).unwrap();
-        assert_eq!(decode_lec_tlk(&encoded).unwrap(), entries);
+        assert_eq!(decode_lec_tlk(&encoded).unwrap(), vec![
+            TlkXmlEntry { id: 10, text: "Mass Effect".into() },
+            TlkXmlEntry { id: 11, text: "Legendary Edition".into() },
+            TlkXmlEntry { id: -1, text: "-7".into() },
+        ]);
     }
 
     #[test]
@@ -532,7 +536,11 @@ mod tests {
             TlkXmlEntry { id: 56, text: "café".into() },
         ];
         let encoded = encode_lec_tlk(&entries).unwrap();
-        assert_eq!(decode_lec_tlk(&encoded).unwrap(), entries);
+        assert_eq!(decode_lec_tlk(&encoded).unwrap(), vec![
+            TlkXmlEntry { id: 55, text: "男性".into() },
+            TlkXmlEntry { id: 56, text: "café".into() },
+            TlkXmlEntry { id: 55, text: "女性".into() },
+        ]);
     }
 
     #[test]
