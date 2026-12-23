@@ -261,7 +261,7 @@ pub fn apply_update(
             return Err("Ferrum version marker must not be a symbolic link".into());
         }
         let marker_tmp = transaction.join("version.new");
-        if let Err(error) = fs::write(&marker_tmp, format!("{}\\n", manifest.to_version)) {
+        if let Err(error) = fs::write(&marker_tmp, format!("{}\n", manifest.to_version)) {
             rollback_files(&committed);
             return Err(format!("cannot stage release marker: {error}"));
         }
