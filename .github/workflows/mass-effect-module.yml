@@ -1,0 +1,27 @@
+name: Mass Effect module
+
+on:
+  push:
+    branches: [Mass-Effect-Module]
+    paths:
+      - "modules/mass-effect/**"
+      - ".github/workflows/mass-effect-module.yml"
+  pull_request:
+    paths:
+      - "modules/mass-effect/**"
+      - ".github/workflows/mass-effect-module.yml"
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --manifest-path modules/mass-effect/Cargo.toml --all -- --check
+      - name: Run tests
+        run: cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
+      - name: Build release
+        run: cargo build --release --manifest-path modules/mass-effect/Cargo.toml
