@@ -31,7 +31,7 @@ jobs:
       - name: Publish helper
         run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r win-x64 --self-contained true -o artifacts/lec-bridge
       - name: Publish portable helper for TLK fixture validation
-        run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r linux-x64 --self-contained false -o artifacts/lec-bridge-linux
+        run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r linux-x64 --self-contained false -p:PublishSingleFile=false -p:UseAppHost=false -o artifacts/lec-bridge-linux
       - name: Round-trip canonical TLK XML through pinned LEC
         run: |
           dotnet artifacts/lec-bridge-linux/Ferrum.LecBridge.dll tlk-encode --input tools/lec-bridge/tests/tlk-xml-v1-fixture.xml --output artifacts/tlk-fixture.tlk
