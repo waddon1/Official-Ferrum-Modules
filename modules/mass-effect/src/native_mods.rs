@@ -35,7 +35,48 @@ const MAX_VC145_ENTRIES: usize = 128;
 /// The operation must run against an unpublished staging tree. Any failure
 /// aborts the enclosing install transaction, leaving the source LE3 install
 /// and any previously installed LMP target untouched.
-pub fn install_required_lmp_native_support(staging_root: &Path) -> Result<Vec<String>, String> {
+/// Install the Bink ASI proxy before final-state verification, matching the
+/// upstream Project Milan base-installer order. These two paths are excluded
+/// by MilanFinalState and are independently SHA-256/MD5 verified.
+pub fn install_bink_asi_loader(staging_root: &Path) -> Result<Vec<String>, String> {
+    let root = canonical_staging_root(staging_root)?;
+    ensure_directory(&root, "Binaries/Win64")?;
+    let client = download_client()?;
+
+    let bink_proxy = download_verified(&client, BINK_PROXY_URL, BINK_PROXY_SHA256, MAX_ASSET_BYTES)?;
+    verify_md5(&bink_proxy, BINK_PROXY_MD5, "ME3Tweaks Bink ASI loader")?;
+    let bink_enhanced = download_verified(&client, BINK_ENHANCED_URL, BINK_ENHANCED_SHA256, MAX_ASSET_BYTES)?;
+
+    write_asset(&root, "Binaries/Win64/bink2w64.dll", &bink_proxy)?;
+    write_asset(&root, "Binaries/Win64/bink2w64_original.dll", &bink_enhanced)?;
+    Ok(vec![
+        "Binaries/Win64/bink2w64.dll".to_owned(),
+        "Binaries/Win64/bink2w64_original.dll".to_owned(),
+    ])
+}
+
+/// Install the required MilanHost ASI and its Wine/Proton VC145 runtime after
+/// the base game's final-file verification, matching ME3Tweaks ASIManager's
+/// Wine support path. These files are committed as explicitly allowed extras.
+pub fn install_milan_host_asi_and_vc145(staging_root: &Path) -> Result<Vec<String>, String> {
+    let root = canonical_staging_root(staging_root)?;
+    ensure_directory(&root, "Binaries/Win64")?;
+    ensure_directory(&root, "Binaries/Win64/ASI")?;
+    let client = download_client()?;
+
+    let milan_host = download_verified(&client, MILAN_HOST_URL, MILAN_HOST_SHA256, MAX_ASSET_BYTES)?;
+    let vc145 = download_verified(&client, VC145_URL, VC145_SHA256, MAX_ASSET_BYTES)?;
+    verify_md5(&vc145, VC145_MD5, "ME3Tweaks VC145 runtime archive")?;
+
+    let mut installed = extract_vc145_runtime(&root, &vc145)?;
+    write_asset(&root, "Binaries/Win64/ASI/LMPMilanHost-v25.0.asi", &milan_host)?;
+    installed.push("Binaries/Win64/ASI/LMPMilanHost-v25.0.asi".to_owned());
+    installed.sort();
+    installed.dedup();
+    Ok(installed)
+}
+
+fn canonical_staging_root(staging_root: &Path) -> Result<PathBuf, String> {
     let root = staging_root.canonicalize()
         .map_err(|e| format!("cannot resolve staged LMP target for native support: {e}"))?;
     let metadata = fs::symlink_metadata(&root)
@@ -43,35 +84,16 @@ pub fn install_required_lmp_native_support(staging_root: &Path) -> Result<Vec<St
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err("native support can only be installed into a real staged LMP directory".into());
     }
-    ensure_directory(&root, "Binaries/Win64")?;
+    Ok(root)
+}
 
-    let client = Client::builder()
+fn download_client() -> Result<Client, String> {
+    Client::builder()
         .connect_timeout(Duration::from_secs(20))
         .timeout(Duration::from_secs(120))
         .user_agent("Ferrum-Mass-Effect-Module")
         .build()
-        .map_err(|e| format!("cannot create native asset download client: {e}"))?;
-
-    // Fetch and verify every remote asset before writing any of them.
-    let bink_proxy = download_verified(&client, BINK_PROXY_URL, BINK_PROXY_SHA256, MAX_ASSET_BYTES)?;
-    verify_md5(&bink_proxy, BINK_PROXY_MD5, "ME3Tweaks Bink ASI loader")?;
-    let bink_enhanced = download_verified(&client, BINK_ENHANCED_URL, BINK_ENHANCED_SHA256, MAX_ASSET_BYTES)?;
-    let milan_host = download_verified(&client, MILAN_HOST_URL, MILAN_HOST_SHA256, MAX_ASSET_BYTES)?;
-    let vc145 = download_verified(&client, VC145_URL, VC145_SHA256, MAX_ASSET_BYTES)?;
-    verify_md5(&vc145, VC145_MD5, "ME3Tweaks VC145 runtime archive")?;
-
-    let mut installed = extract_vc145_runtime(&root, &vc145)?;
-    write_asset(&root, "Binaries/Win64/bink2w64.dll", &bink_proxy)?;
-    write_asset(&root, "Binaries/Win64/bink2w64_original.dll", &bink_enhanced)?;
-    write_asset(&root, "Binaries/Win64/ASI/LMPMilanHost-v25.0.asi", &milan_host)?;
-    installed.extend([
-        "Binaries/Win64/bink2w64.dll".to_owned(),
-        "Binaries/Win64/bink2w64_original.dll".to_owned(),
-        "Binaries/Win64/ASI/LMPMilanHost-v25.0.asi".to_owned(),
-    ]);
-    installed.sort();
-    installed.dedup();
-    Ok(installed)
+        .map_err(|e| format!("cannot create native asset download client: {e}"))
 }
 
 fn download_verified(
