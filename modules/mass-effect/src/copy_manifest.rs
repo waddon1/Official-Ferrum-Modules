@@ -121,7 +121,7 @@ impl CopyPlan {
                 let ext = requested.extension().and_then(|x| x.to_str()).unwrap_or_default();
                 if ext.eq_ignore_ascii_case("pcc") || ext.eq_ignore_ascii_case("afc") {
                     if let Some(base_source) = names.get(&name.to_ascii_lowercase()).and_then(|xs| xs.iter().find(|p| p.starts_with(&src))) {
-                        let parent = base_source.parent().unwrap_or(Path::new(""));
+                        let parent = root.join(base_source.parent().unwrap_or(Path::new("")));
                         let stem = base_source.file_stem().and_then(|x| x.to_str()).unwrap_or_default();
                         let file_name = base_source.file_name().and_then(|x| x.to_str()).unwrap_or_default();
                         for language in &options.localizations {
