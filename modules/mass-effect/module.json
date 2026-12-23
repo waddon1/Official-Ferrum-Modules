@@ -3,40 +3,76 @@
   "id": "io.github.waddon1.mass-effect",
   "name": "Mass Effect Legendary Edition",
   "version": "0.3.0",
-  "description": "Linux-only Mass Effect Legendary Edition Multiplayer management for Ferrum.",
+  "description": "Linux-first Mass Effect Legendary Edition Multiplayer management for Ferrum.",
   "protocol": {
     "major": 1,
     "min_minor": 0,
     "max_minor": 0
   },
-  "platforms": [
-    "linux-x86_64"
+  "core_compatibility": {
+    "minimum_version": "1.0.39"
+  },
+  "targets": [
+    {
+      "os": "linux",
+      "architecture": "x86_64"
+    }
   ],
-  "capabilities": [
-    "module.ui.describe",
-    "mass_effect.install.inspect_existing",
-    "mass_effect.install.discover_steam",
-    "mass_effect.lmp.inspect",
-    "mass_effect.update.check",
-    "mass_effect.update.apply"
+  "entrypoint": "bin/ferrum-mass-effect-module",
+  "permissions": [
+    {
+      "permission": "read_game_directory",
+      "reason": "Discover Steam libraries and inspect the selected Mass Effect Legendary Edition and LMP installation."
+    },
+    {
+      "permission": "write_game_directory",
+      "reason": "Apply an explicitly reviewed and approved LMP incremental update to the selected installation."
+    },
+    {
+      "permission": "network_access",
+      "reason": "Retrieve update manifests and verified update payloads from the ME3Tweaks update service."
+    }
   ],
-  "permissions": {
-    "filesystem": {
-      "read": [
-        "steam-library-folders",
-        "steam-app-manifest",
-        "mass-effect-game-installation",
-        "proton-compatibility-prefix",
-        "selected-lmp-installation"
-      ],
-      "write": [
-        "approved-lmp-update-targets",
-        "approved-lmp-obsolete-file-removals"
+  "game_ids": [
+    "mass-effect-legendary-edition"
+  ],
+  "rpc_permissions": [
+    {
+      "method": "module.ui.describe",
+      "permissions": []
+    },
+    {
+      "method": "mass_effect.install.discover_steam",
+      "permissions": [
+        "read_game_directory"
       ]
     },
-    "network": [
-      "https://me3tweaks.com/mods/updatecheck",
-      "https://me3tweaks.com/mods/updates/*"
-    ]
-  }
+    {
+      "method": "mass_effect.install.inspect_existing",
+      "permissions": [
+        "read_game_directory"
+      ]
+    },
+    {
+      "method": "mass_effect.lmp.inspect",
+      "permissions": [
+        "read_game_directory"
+      ]
+    },
+    {
+      "method": "mass_effect.update.check",
+      "permissions": [
+        "read_game_directory",
+        "network_access"
+      ]
+    },
+    {
+      "method": "mass_effect.update.apply",
+      "permissions": [
+        "read_game_directory",
+        "write_game_directory",
+        "network_access"
+      ]
+    }
+  ]
 }
