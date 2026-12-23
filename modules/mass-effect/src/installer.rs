@@ -205,6 +205,34 @@ pub trait MilanPackageCodec {
     /// Re-open patched decompressed bytes with their real path and save through
     /// LEC's package serializer. MilanDelta callers must pass true.
     fn serialize_package(&self, package_path: &str, decompressed: &[u8], compress: bool) -> Result<Vec<u8>, String>;
+
+    /// Decode a compressed TLK. Production codecs may override this to delegate
+    /// to the pinned LEC bridge; the native codec is the deterministic fallback.
+    fn decode_tlk(&self, compressed: &[u8]) -> Result<Vec<crate::tlk::TlkXmlEntry>, String> {
+        crate::tlk::MilanTlkDecoder::decode_tlk(&crate::tlk::LecTlkCodec, compressed)
+    }
+
+    /// Encode a TLK. Production codecs should use the pinned LEC bridge so
+    /// Huffman tie-breaking and compressed bytes match upstream exactly.
+    fn encode_tlk(&self, entries: &[crate::tlk::TlkXmlEntry]) -> Result<Vec<u8>, String> {
+        crate::tlk::MilanTlkEncoder::encode_tlk(&crate::tlk::LecTlkCodec, entries)
+    }
+}
+
+/// Adapter allowing the TLK delta path to use the same selected LEC backend as
+/// Unreal package operations without coupling the TLK module to package APIs.
+pub struct PackageTlkCodecAdapter<'a, C: MilanPackageCodec>(pub &'a C);
+
+impl<C: MilanPackageCodec> crate::tlk::MilanTlkDecoder for PackageTlkCodecAdapter<'_, C> {
+    fn decode_tlk(&self, compressed: &[u8]) -> Result<Vec<crate::tlk::TlkXmlEntry>, String> {
+        self.0.decode_tlk(compressed)
+    }
+}
+
+impl<C: MilanPackageCodec> crate::tlk::MilanTlkEncoder for PackageTlkCodecAdapter<'_, C> {
+    fn encode_tlk(&self, entries: &[crate::tlk::TlkXmlEntry]) -> Result<Vec<u8>, String> {
+        self.0.encode_tlk(entries)
+    }
 }
 
 /// Apply a package-mode JPatch using an LEC-compatible codec. Verification is
