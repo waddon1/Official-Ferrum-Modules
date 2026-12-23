@@ -54,6 +54,7 @@ struct LocalFile {
 pub struct UpdateFileStatus {
     pub path: String,
     pub state: String,
+    pub installed_md5: Option<String>,
     pub local_source: Option<String>,
     pub compressed_download_size: u64,
     pub expected_size: u64,
@@ -265,6 +266,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     for server_file in &manifest.files {
         let existing_at_path = local_by_path.get(&server_file.path.to_lowercase()).copied();
         let mut state = "download";
+        let installed_md5 = existing_at_path.map(|local| local.md5.clone());
         let mut local_source = None;
         if let Some(local) = existing_at_path {
             if local.md5.eq_ignore_ascii_case(&server_file.md5) {
@@ -282,7 +284,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
             download_size = download_size.saturating_add(server_file.compressed_size);
         }
         statuses.push(UpdateFileStatus {
-            path: server_file.path.clone(), state: state.into(), local_source,
+            path: server_file.path.clone(), state: state.into(), installed_md5, local_source,
             compressed_download_size: if state == "download" { server_file.compressed_size } else { 0 },
             expected_size: server_file.size,
         });
@@ -391,6 +393,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
     let stage = root.join(format!(".ferrum-update-stage-{nonce}-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
     fs::create_dir(&stage).map_err(|e| format!("cannot create update staging directory: {e}"))?;
 
+    let mut changes: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
     let result = (|| -> Result<(), String> {
         let client = Client::builder().timeout(Duration::from_secs(180)).user_agent("Ferrum-Mass-Effect-Module/0.3")
             .build().map_err(|e| e.to_string())?;
@@ -434,7 +437,6 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
             }
         }
 
-        let mut changes: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
         let backup_root = stage.join("backups");
         fs::create_dir_all(&backup_root).map_err(|e| e.to_string())?;
         let mut targets: Vec<String> = plan.files.iter().filter(|f| f.state != "unchanged").map(|f| f.path.clone()).collect();
@@ -449,18 +451,10 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
             let existed = target.exists();
             if existed {
                 let (current_hash, _) = md5_file(&target)?;
-                if let Some(server_file) = manifest.files.iter().find(|f| f.path.eq_ignore_ascii_case(relative)) {
-                    if let Some(local) = plan.files.iter().find(|f| f.path.eq_ignore_ascii_case(relative)) {
-                        if local.state == "download" && !local.local_source.is_some() {
-                            // Upstream allows replacement of a changed file; recheck only that it did not change
-                            // again after planning by comparing against the inventory snapshot.
-                            let expected_old = collect_local_files(&root)?.into_iter().find(|f| f.path.eq_ignore_ascii_case(relative)).map(|f| f.md5);
-                            if expected_old.as_deref() != Some(current_hash.as_str()) {
-                                return Err(format!("installed file changed while update was being prepared: {relative}"));
-                            }
-                        }
+                if let Some(local) = plan.files.iter().find(|f| f.path.eq_ignore_ascii_case(relative)) {
+                    if local.installed_md5.as_deref() != Some(current_hash.as_str()) {
+                        return Err(format!("installed file changed while update was being prepared: {relative}"));
                     }
-                    let _ = server_file;
                 }
                 fs::copy(&target, &backup).map_err(|e| format!("cannot back up {}: {e}", target.display()))?;
             }
@@ -488,7 +482,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
     })();
 
     if let Err(error) = result {
-        rollback(&root, &stage, &[]);
+        rollback(&root, &stage, &changes);
         return Err(error);
     }
     let _ = fs::remove_dir_all(&stage);
