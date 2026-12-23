@@ -143,7 +143,7 @@ mod tests {
             filename: name.into(),
             size: bytes.len() as u64,
             sha256: format!("{:x}", Sha256::digest(bytes)),
-            md5: Some(format!("{:x}", md5::compute(bytes))),
+            md5: Some(format!("{:x}", Md5::digest(bytes))),
         }
     }
 
