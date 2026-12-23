@@ -58,7 +58,16 @@ impl InstallTransaction {
             Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
                 return Err("existing installation target must be a real directory".into());
             }
-            Ok(_) => {}
+            Ok(_) => {
+                let mut entries = fs::read_dir(&target)
+                    .map_err(|e| format!("cannot inspect existing installation target contents: {e}"))?;
+                if entries.next().is_some() {
+                    return Err(format!(
+                        "refusing to replace non-empty target {}; choose a new empty destination (managed reinstall is not enabled yet)",
+                        target.display()
+                    ));
+                }
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(format!("cannot inspect existing installation target: {error}")),
         }
@@ -106,7 +115,17 @@ impl InstallTransaction {
             Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
                 return Err("installation target changed and is no longer a real directory".into());
             }
-            Ok(_) => true,
+            Ok(_) => {
+                let mut entries = fs::read_dir(&self.target)
+                    .map_err(|e| format!("cannot recheck installation target contents: {e}"))?;
+                if entries.next().is_some() {
+                    return Err(format!(
+                        "installation target {} is no longer empty; refusing to replace it",
+                        self.target.display()
+                    ));
+                }
+                true
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(format!("cannot recheck installation target: {error}")),
         };
@@ -191,15 +210,13 @@ mod tests {
     }
 
     #[test]
-    fn failed_or_abandoned_transaction_preserves_existing_install() {
+    fn refuses_to_begin_over_a_non_empty_existing_target() {
         let parent = temp_root();
         fs::create_dir_all(parent.join("LMP")).unwrap();
-        fs::write(parent.join("LMP/marker"), b"old").unwrap();
-        {
-            let transaction = InstallTransaction::begin(parent.join("LMP")).unwrap();
-            fs::write(transaction.staging_root().join("marker"), b"incomplete").unwrap();
-        }
-        assert_eq!(fs::read(parent.join("LMP/marker")).unwrap(), b"old");
+        fs::write(parent.join("LMP/marker"), b"user data").unwrap();
+        let error = InstallTransaction::begin(parent.join("LMP")).unwrap_err();
+        assert!(error.contains("refusing to replace non-empty target"));
+        assert_eq!(fs::read(parent.join("LMP/marker")).unwrap(), b"user data");
         fs::remove_dir_all(parent).unwrap();
     }
 
@@ -223,11 +240,10 @@ mod tests {
     }
 
     #[test]
-    fn failed_verified_commit_preserves_previous_install() {
+    fn failed_verified_commit_preserves_precreated_empty_target() {
         use sha2::{Digest, Sha256};
         let parent = temp_root();
         fs::create_dir_all(parent.join("LMP")).unwrap();
-        fs::write(parent.join("LMP/marker"), b"old").unwrap();
         let transaction = InstallTransaction::begin(parent.join("LMP")).unwrap();
         fs::write(transaction.staging_root().join("final.bin"), b"corrupt").unwrap();
         let expectation = FinalFileExpectation {
@@ -237,21 +253,20 @@ mod tests {
             md5: None,
         };
         assert!(transaction.commit_verified(&[expectation]).is_err());
-        assert_eq!(fs::read(parent.join("LMP/marker")).unwrap(), b"old");
+        assert!(parent.join("LMP").is_dir());
+        assert_eq!(fs::read_dir(parent.join("LMP")).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
         fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
-    fn commit_replaces_existing_install_and_removes_backup() {
+    fn commit_can_publish_into_a_precreated_empty_target() {
         let parent = temp_root();
         fs::create_dir_all(parent.join("LMP")).unwrap();
-        fs::write(parent.join("LMP/old"), b"old").unwrap();
         let transaction = InstallTransaction::begin(parent.join("LMP")).unwrap();
         fs::write(transaction.staging_root().join("new"), b"new").unwrap();
         let result = transaction.commit().unwrap();
         assert!(result.retained_backup.is_none());
-        assert!(!parent.join("LMP/old").exists());
         assert_eq!(fs::read(parent.join("LMP/new")).unwrap(), b"new");
         fs::remove_dir_all(parent).unwrap();
     }
