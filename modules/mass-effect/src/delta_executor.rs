@@ -207,12 +207,20 @@ pub fn execute_raw_delta_operations(
         check_output_available(staging_root, &relative)?;
     }
 
-    let mut results = Vec::with_capacity(operations.len());
+    // Resolve and verify every source and patch before creating the first output.
+    // This mirrors the upstream install-plan preflight and prevents a later
+    // missing/modified source from leaving a partially executed operation set.
+    let mut resolved_inputs = Vec::with_capacity(operations.len());
     for operation in operations {
         let source = resolve_vanilla_source(
             game_root, backup_root, &operation.filename, database, extra_unchecked, mem_marker
         )?;
         let patch_path = checked_file(manifest_root, &operation.patch_path.to_string_lossy(), "MilanDelta patch")?;
+        resolved_inputs.push((source, patch_path));
+    }
+
+    let mut results = Vec::with_capacity(operations.len());
+    for (operation, (source, patch_path)) in operations.iter().zip(resolved_inputs) {
         let relative = operation.filename.replace('\\', "/");
         let destination = ensure_output_parent(staging_root, &relative)?;
         let (temporary, mut output) = allocate_temp(&destination)?;
