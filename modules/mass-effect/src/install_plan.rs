@@ -198,6 +198,34 @@ fn verify_manifest_signature<T: Serialize>(body: &T, signature: &str, label: &st
     }
     Ok(())
 }
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ExecutionCapabilities {
+    pub package_codec: bool,
+    pub tlk_xml_v1_codec: bool,
+    pub lmp_licensee_conversion: bool,
+    pub project_milan_mod_installer: bool,
+    pub linker_patch_merge: bool,
+    pub autotoc: bool,
+    pub bink_bypass: bool,
+}
+
+impl MilanInstallPlan {
+    /// Fail closed before staging if any operation/finalization dependency is absent.
+    pub fn validate_capabilities(&self, capabilities: ExecutionCapabilities) -> Result<(), String> {
+        if self.delta_operations.iter().any(|op| op.preprocessing == Some(DeltaPreprocessing::TlkXmlV1)) && !capabilities.tlk_xml_v1_codec {
+            return Err("install plan requires the TLK XML v1 codec".into());
+        }
+        if self.slash_operations.iter().any(|op| matches!(op, SlashOperation::Patch(p) if p.mode == SlashPatchMode::Package)) && !capabilities.package_codec {
+            return Err("install plan requires an Unreal package codec for package-mode slash patches".into());
+        }
+        if !capabilities.lmp_licensee_conversion { return Err("install plan requires LMP licensee conversion".into()); }
+        if !capabilities.project_milan_mod_installer { return Err("install plan requires the Project Milan mod installer".into()); }
+        if !capabilities.linker_patch_merge { return Err("install plan requires linker patch merge support".into()); }
+        if !capabilities.autotoc { return Err("install plan requires AutoTOC support".into()); }
+        if !capabilities.bink_bypass { return Err("install plan requires Bink bypass installation".into()); }
+        Ok(())
+    }
+}
 /// Load a plan only after the upstream signature, metadata, path and payload
 /// checks have succeeded. All payload paths remain relative to `manifest_root`.
 pub fn load_milan_install_plan(manifest_root: &Path) -> Result<MilanInstallPlan, String> {
