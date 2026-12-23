@@ -34,8 +34,14 @@ jobs:
         run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r linux-x64 --self-contained false -p:PublishSingleFile=false -p:UseAppHost=false -o artifacts/lec-bridge-linux
       - name: Round-trip canonical TLK XML through pinned LEC
         run: |
-          dotnet artifacts/lec-bridge-linux/Ferrum.LecBridge.dll tlk-encode --input tools/lec-bridge/tests/tlk-xml-v1-fixture.xml --output artifacts/tlk-fixture.tlk
-          dotnet artifacts/lec-bridge-linux/Ferrum.LecBridge.dll tlk-decode --input artifacts/tlk-fixture.tlk --output artifacts/tlk-fixture.roundtrip.xml
+          find artifacts/lec-bridge-linux -maxdepth 1 -type f -printf '%f\\n'
+          if [ -f artifacts/lec-bridge-linux/Ferrum.LecBridge.dll ]; then
+            LEC_RUNNER="dotnet artifacts/lec-bridge-linux/Ferrum.LecBridge.dll"
+          else
+            LEC_RUNNER="./artifacts/lec-bridge-linux/Ferrum.LecBridge"
+          fi
+          $LEC_RUNNER tlk-encode --input tools/lec-bridge/tests/tlk-xml-v1-fixture.xml --output artifacts/tlk-fixture.tlk
+          $LEC_RUNNER tlk-decode --input artifacts/tlk-fixture.tlk --output artifacts/tlk-fixture.roundtrip.xml
           cmp tools/lec-bridge/tests/tlk-xml-v1-fixture.xml artifacts/tlk-fixture.roundtrip.xml
       - uses: actions/upload-artifact@v4
         with:
