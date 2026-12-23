@@ -24,8 +24,12 @@ pub struct WineLecPackageCodec {
     pub game_root: PathBuf,
     /// Writable Ferrum-owned cache directory for the Oodle DLL copied by LEC.
     pub oodle_cache: PathBuf,
-    /// Optional WINEPREFIX. Leave unset to inherit the current environment.
+    /// Optional WINEPREFIX for ordinary Wine runners.
     pub wine_prefix: Option<PathBuf>,
+    /// Proton's compatdata directory. This must be Ferrum-owned, not the game's prefix.
+    pub steam_compat_data_path: Option<PathBuf>,
+    /// Steam installation root required by Proton when run outside the client.
+    pub steam_client_install_path: Option<PathBuf>,
 }
 
 impl WineLecPackageCodec {
@@ -38,7 +42,30 @@ impl WineLecPackageCodec {
             game_root: game_root.into(),
             oodle_cache: oodle_cache.into(),
             wine_prefix: None,
+            steam_compat_data_path: None,
+            steam_client_install_path: None,
         }
+    }
+
+    /// Build an adapter using the Proton tool Steam selected for Legendary Edition.
+    /// The supplied compatdata path is Ferrum-owned and intentionally separate
+    /// from the game's existing Steam prefix used only for read-only discovery.
+    pub fn from_steam_selection(
+        selection: &crate::proton::SteamProtonSelection,
+        helper_executable: impl Into<PathBuf>,
+        game_root: impl Into<PathBuf>,
+        oodle_cache: impl Into<PathBuf>,
+        ferrum_compat_data_path: impl Into<PathBuf>,
+    ) -> Result<Self, String> {
+        let compat_data = ferrum_compat_data_path.into();
+        if compat_data == selection.compat_data_path || compat_data.starts_with(&selection.compat_data_path) {
+            return Err("Ferrum Proton compatdata must not be inside the game's Steam compatdata directory".into());
+        }
+        let mut codec = Self::new(&selection.proton_executable, helper_executable, game_root, oodle_cache);
+        codec.runner_args.push(OsString::from("run"));
+        codec.steam_compat_data_path = Some(compat_data);
+        codec.steam_client_install_path = Some(selection.steam_root.clone());
+        Ok(codec)
     }
 
     /// Locate the bridge bundled beside the Ferrum module executable.
@@ -106,6 +133,14 @@ impl WineLecPackageCodec {
             }
             if let Some(prefix) = &self.wine_prefix {
                 command.env("WINEPREFIX", prefix);
+            }
+            if let Some(path) = &self.steam_compat_data_path {
+                command.env("STEAM_COMPAT_DATA_PATH", path)
+                    .env("STEAM_COMPAT_APP_ID", crate::proton::LMP_GAME_APP_ID)
+                    .env("SteamAppId", crate::proton::LMP_GAME_APP_ID);
+            }
+            if let Some(path) = &self.steam_client_install_path {
+                command.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", path);
             }
 
             let output = command.output().map_err(|e| format!(
