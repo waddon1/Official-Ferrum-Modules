@@ -577,6 +577,35 @@ mod tests {
     }
 
     #[test]
+    fn prepares_milan_target_before_modinstaller() {
+        let root = temp_root();
+        fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
+        fs::write(root.join("Binaries/Win64/MassEffect3.exe"), b"LE3 executable").unwrap();
+        prepare_project_milan_target(&root).unwrap();
+        assert!(!root.join("Binaries/Win64/MassEffect3.exe").exists());
+        assert_eq!(
+            fs::read(root.join("Binaries/Win64/MassEffectMultiplayer.exe")).unwrap(),
+            b"LE3 executable"
+        );
+        assert!(root.join("Engine/Shaders").is_dir());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn target_preparation_rejects_symlinked_binary_directory() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root();
+        let outside = root.with_extension("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, root.join("Binaries")).unwrap();
+        assert!(prepare_project_milan_target(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
+
+    #[test]
     fn delta_stage_runs_licensee_conversion_after_delta_phase() {
         let parent = temp_root();
         let game = parent.join("LE3");
