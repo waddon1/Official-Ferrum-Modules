@@ -70,6 +70,18 @@ Finalization order in the upstream installer is significant:
 
 Ferrum must preserve this dependency order while using a separate LMP destination. The user's ordinary Steam LE3 installation is a read-only source and must never become the installation destination.
 
+## Required LMP native support
+
+The official ME3Tweaks ASI catalogue marks **MilanHost** as required for LMP. The base Project Milan ModInstaller currently leaves LMP ASI installation as a TODO, so Ferrum must not assume that importing/extracting the LMP package installs it.
+
+The current official MilanHost release is `MilanHost-v25.0`, whose release notes explicitly add LMP 1.1.1 support. Its published GitHub release asset has SHA-256 `eb5fd3a1dd90a43e62dc6f58468f0ae01f9e2e538f08e55ccd00858810064927`. Install the official `LMPMilanHost-v25.0.asi` into `Binaries/Win64/ASI`, after verifying that digest.
+
+MilanHost needs the x64 Bink ASI loader. ME3TweaksCore's pinned `Bink.InstallBinkBypass` implementation installs `bink2w64.dll` and `bink2w64_enhanced.dll` as `bink2w64.dll` and `bink2w64_original.dll` in `Binaries/Win64`. It identifies the supported loader as version 2.0.0.15 with upstream MD5 `f748fbf1a07c311f357e863937cd41a9`. Ferrum should fetch the two assets from the pinned ME3TweaksCore commit and verify SHA-256 before staging them.
+
+For Wine/Proton ASI loading, ME3TweaksCore's `ASIWine` helper downloads `vc145.zip` and extracts the runtime DLLs into the game's executable directory; it explicitly avoids modifying the Wine prefix. The official ME3TweaksAssets release publishes SHA-256 `abbe01fb7c250cf1bbb16c6f6e0f264d49a6ff413d0174aff9a0bf444d60e107` for that archive. Ferrum should verify this digest and safely extract only the expected runtime files into the staged `Binaries/Win64` directory.
+
+The separate Project Milan Launcher mod is not the same thing as the required MilanHost ASI. Its companion `Milan Launcher` ASI is an optional integration for launching through that mod; it should not be conflated with the required multiplayer host plugin.
+
 ## LMP vanilla database generation
 
 The upstream `MilanBaseInstaller.WriteVanillaDatabase` builds the target database from the slash manifest's final-file list after filtering every entry through `MilanFinalState.IsExcluded`. It selects MD5 only when every included final-file entry supplies an MD5 value; otherwise it selects SHA-256 for the whole database. The database is written after final-state verification, and its own filename is excluded from the final-state comparison.
