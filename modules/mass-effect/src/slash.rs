@@ -1,6 +1,8 @@
 //! Project Milan slash build execution for raw file assembly.
 use sha2::{Digest, Sha256};
-use std::{fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::{Component, Path, PathBuf}};
+use std::{fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::{Component, Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
+
+static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlashBuildSource { pub filename: String, pub payload: bool, pub size: u64 }
