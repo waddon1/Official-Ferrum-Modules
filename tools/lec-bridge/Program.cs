@@ -40,6 +40,12 @@ internal static class Program
                     using var package = MEPackageHandler.OpenMEPackageFromStream(input, packagePath);
                     using var serialized = package.SaveToStream(compress);
                     outputBytes = serialized.ToArray();
+
+                    // Validate the exact on-disk representation before returning it
+                    // to Rust. A successful SaveToStream alone is not proof that the
+                    // emitted compressed package can be reopened by LEC.
+                    using var validationStream = new MemoryStream(outputBytes, writable: false);
+                    using var validationPackage = MEPackageHandler.OpenMEPackageFromStream(validationStream, packagePath);
                     break;
                 }
                 default:
