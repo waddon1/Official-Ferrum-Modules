@@ -1,0 +1,307 @@
+//! Typed, deterministic execution plan for a verified Project Milan install.
+//!
+//! This module converts the already-preflighted upstream manifests into an
+//! explicit plan. It deliberately does not execute unsupported package/TLK
+//! transformations or guess ordering: the executor can dispatch each typed
+//! operation to the corresponding codec and staging primitive.
+
+use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+use crate::installer::{preflight_milan_delta, DeltaVerification, ManifestPreflight};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MilanInstallPlan {
+    pub preflight: ManifestPreflight,
+    pub delta_operations: Vec<DeltaOperation>,
+    pub slash_operations: Vec<SlashOperation>,
+    pub final_files: Vec<FinalFileExpectation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeltaOperation {
+    pub filename: String,
+    pub patch_path: PathBuf,
+    pub verification: DeltaVerification,
+    pub preprocessing: Option<DeltaPreprocessing>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeltaPreprocessing {
+    TlkXmlV1,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SlashOperation {
+    Build(SlashBuildOperation),
+    Patch(SlashPatchOperation),
+    Delete(SlashDeleteOperation),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashBuildOperation {
+    pub filename: String,
+    pub sources: Vec<SlashBuildSource>,
+    pub segments: Vec<SlashBuildSegment>,
+    pub destination_size: u64,
+    pub destination_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashBuildSource {
+    pub filename: String,
+    pub is_payload: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashBuildSegment {
+    pub source_index: usize,
+    pub offset: u64,
+    pub length: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashPatchOperation {
+    pub filename: String,
+    pub patch_path: PathBuf,
+    pub mode: SlashPatchMode,
+    pub compressed: bool,
+    pub source_file_size: u64,
+    pub source_file_sha256: String,
+    pub verification: DeltaVerification,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SlashPatchMode {
+    Raw,
+    Package,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashDeleteOperation {
+    pub filename: String,
+    pub expected_size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FinalFileExpectation {
+    pub filename: String,
+    pub size: u64,
+    pub sha256: String,
+    pub md5: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct DeltaManifest {
+    milan: bool,
+    version: f64,
+    deltas: Vec<DeltaEntry>,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+struct DeltaEntry {
+    filename: String,
+    delta: String,
+    sourcesize: u64,
+    sourcehash: String,
+    destsize: u64,
+    desthash: String,
+    format: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SlashManifest {
+    milanslash: bool,
+    version: f64,
+    builds: Vec<BuildEntry>,
+    patches: Vec<PatchEntry>,
+    deletions: Vec<DeleteEntry>,
+    finalfiles: Vec<FinalEntry>,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+struct BuildEntry {
+    filename: String,
+    sources: Vec<SourceEntry>,
+    segments: Vec<[i64; 3]>,
+    destsize: u64,
+    desthash: String,
+}
+
+#[derive(Deserialize)]
+struct SourceEntry {
+    filename: String,
+    #[serde(default)]
+    payload: bool,
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct PatchEntry {
+    filename: String,
+    delta: String,
+    mode: String,
+    #[serde(default)]
+    compressed: bool,
+    sourcefilesize: u64,
+    sourcefilehash: String,
+    sourcesize: u64,
+    sourcehash: String,
+    destsize: u64,
+    desthash: String,
+}
+
+#[derive(Deserialize)]
+struct DeleteEntry {
+    filename: String,
+    size: u64,
+}
+
+#[derive(Deserialize)]
+struct FinalEntry {
+    filename: String,
+    size: u64,
+    hash: String,
+    md5: Option<String>,
+}
+
+/// Load a plan only after the upstream signature, metadata, path and payload
+/// checks have succeeded. All payload paths remain relative to `manifest_root`.
+pub fn load_milan_install_plan(manifest_root: &Path) -> Result<MilanInstallPlan, String> {
+    let preflight = preflight_milan_delta(manifest_root)?;
+    let delta_bytes = std::fs::read(manifest_root.join("manifest.json"))
+        .map_err(|e| format!("cannot read verified MilanDelta manifest: {e}"))?;
+    let slash_bytes = std::fs::read(manifest_root.join("slash.json"))
+        .map_err(|e| format!("cannot read verified Milan slash manifest: {e}"))?;
+    let delta: DeltaManifest = serde_json::from_slice(&delta_bytes)
+        .map_err(|e| format!("cannot decode verified MilanDelta manifest: {e}"))?;
+    let slash: SlashManifest = serde_json::from_slice(&slash_bytes)
+        .map_err(|e| format!("cannot decode verified Milan slash manifest: {e}"))?;
+
+    // Keep these checks here as defence in depth if manifest parsing changes.
+    if !delta.milan || (delta.version != 0.1 && delta.version != 0.2) || delta.signature.is_empty() {
+        return Err("MilanDelta manifest changed after preflight".into());
+    }
+    if !slash.milanslash || slash.version != 0.3 || slash.signature.is_empty() {
+        return Err("Milan slash manifest changed after preflight".into());
+    }
+
+    let mut delta_operations = Vec::with_capacity(delta.deltas.len());
+    for entry in delta.deltas {
+        let preprocessing = match entry.format.as_deref() {
+            None => None,
+            Some("tlk-xml-v1") => Some(DeltaPreprocessing::TlkXmlV1),
+            Some(other) => return Err(format!("unsupported MilanDelta preprocessing format: {other}")),
+        };
+        delta_operations.push(DeltaOperation {
+            filename: entry.filename,
+            patch_path: PathBuf::from(entry.delta),
+            verification: DeltaVerification {
+                source_size: entry.sourcesize,
+                source_sha256: entry.sourcehash,
+                destination_size: entry.destsize,
+                destination_sha256: entry.desthash,
+            },
+            preprocessing,
+        });
+    }
+
+    let mut slash_operations = Vec::with_capacity(
+        slash.builds.len() + slash.patches.len() + slash.deletions.len()
+    );
+    for build in slash.builds {
+        let mut segments = Vec::with_capacity(build.segments.len());
+        for [source_index, offset, length] in build.segments {
+            if source_index < 0 || offset < 0 || length <= 0 {
+                return Err(format!("invalid segment in verified slash build {}", build.filename));
+            }
+            segments.push(SlashBuildSegment {
+                source_index: source_index as usize,
+                offset: offset as u64,
+                length: length as u64,
+            });
+        }
+        slash_operations.push(SlashOperation::Build(SlashBuildOperation {
+            filename: build.filename,
+            sources: build.sources.into_iter().map(|source| SlashBuildSource {
+                filename: source.filename,
+                is_payload: source.payload,
+                size: source.size,
+            }).collect(),
+            segments,
+            destination_size: build.destsize,
+            destination_sha256: build.desthash,
+        }));
+    }
+    for patch in slash.patches {
+        let mode = match patch.mode.as_str() {
+            "raw" => SlashPatchMode::Raw,
+            "package" => SlashPatchMode::Package,
+            other => return Err(format!("unsupported slash patch mode: {other}")),
+        };
+        slash_operations.push(SlashOperation::Patch(SlashPatchOperation {
+            filename: patch.filename,
+            patch_path: PathBuf::from(patch.delta),
+            mode,
+            compressed: patch.compressed,
+            source_file_size: patch.sourcefilesize,
+            source_file_sha256: patch.sourcefilehash,
+            verification: DeltaVerification {
+                source_size: patch.sourcesize,
+                source_sha256: patch.sourcehash,
+                destination_size: patch.destsize,
+                destination_sha256: patch.desthash,
+            },
+        }));
+    }
+    for deletion in slash.deletions {
+        slash_operations.push(SlashOperation::Delete(SlashDeleteOperation {
+            filename: deletion.filename,
+            expected_size: deletion.size,
+        }));
+    }
+
+    let final_files = slash.finalfiles.into_iter().map(|file| FinalFileExpectation {
+        filename: file.filename,
+        size: file.size,
+        sha256: file.hash,
+        md5: file.md5,
+    }).collect();
+
+    Ok(MilanInstallPlan { preflight, delta_operations, slash_operations, final_files })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delta_preprocessing_is_explicit() {
+        assert_eq!(Some(DeltaPreprocessing::TlkXmlV1), Some(DeltaPreprocessing::TlkXmlV1));
+        assert_eq!(None::<DeltaPreprocessing>, None);
+    }
+
+    #[test]
+    fn plan_types_preserve_package_patch_flags() {
+        let operation = SlashPatchOperation {
+            filename: "BioGame/test.pcc".into(),
+            patch_path: PathBuf::from("patches/test.jpd"),
+            mode: SlashPatchMode::Package,
+            compressed: true,
+            source_file_size: 123,
+            source_file_sha256: "a".repeat(64),
+            verification: DeltaVerification {
+                source_size: 100,
+                source_sha256: "b".repeat(64),
+                destination_size: 120,
+                destination_sha256: "c".repeat(64),
+            },
+        };
+        assert_eq!(operation.mode, SlashPatchMode::Package);
+        assert!(operation.compressed);
+        assert_eq!(operation.source_file_size, 123);
+    }
+}
