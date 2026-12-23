@@ -742,13 +742,15 @@ mod tests {
     #[test]
     fn post_install_build_reads_vanilla_and_modinstaller_sources_from_separate_roots() {
         let payload=root("mixed-build-payload");
-        let vanilla=root("mixed-build-vanilla");
+        let backup=root("mixed-build-backup");
         let staging=root("mixed-build-staging");
         fs::create_dir_all(&payload).unwrap();
-        fs::create_dir_all(vanilla.join("BioGame")).unwrap();
+        fs::create_dir_all(backup.join("resolved")).unwrap();
         fs::create_dir_all(staging.join("DLC_MOD")).unwrap();
         fs::create_dir_all(staging.join("BioGame")).unwrap();
-        fs::write(vanilla.join("BioGame/vanilla.bin"),b"base").unwrap();
+        // The source has a verified trailing MEM marker; only its effective
+        // four-byte vanilla length is visible to the slash build.
+        fs::write(backup.join("resolved/base.bin"),b"baseMEM").unwrap();
         fs::write(staging.join("DLC_MOD/mod.bin"),b"mod!").unwrap();
         fs::write(staging.join("BioGame/combined.bin"),b"old").unwrap();
         let build=SlashBuild{
@@ -765,10 +767,20 @@ mod tests {
             destination_sha256:digest(b"basemod!"),
         };
         let mod_outputs=["dlc_mod/mod.bin".to_string()].into_iter().collect();
-        execute_scheduled_raw_builds(&[build],&payload,&vanilla,&mod_outputs,&staging).unwrap();
+        let vanilla_sources=[(
+            "biogame/vanilla.bin".to_string(),
+            SlashVanillaSource {
+                root: backup.clone(),
+                path: std::path::PathBuf::from("resolved/base.bin"),
+                effective_size: 4,
+            },
+        )].into_iter().collect();
+        execute_scheduled_raw_builds_with_sources(
+            &[build], &payload, &mod_outputs, &vanilla_sources, &staging,
+        ).unwrap();
         assert_eq!(fs::read(staging.join("BioGame/combined.bin")).unwrap(),b"basemod!");
         fs::remove_dir_all(payload).unwrap();
-        fs::remove_dir_all(vanilla).unwrap();
+        fs::remove_dir_all(backup).unwrap();
         fs::remove_dir_all(staging).unwrap();
     }
 
