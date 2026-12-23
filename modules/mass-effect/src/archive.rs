@@ -501,6 +501,7 @@ pub struct ProjectMilanInstallResult {
 }
 
 fn checked_install_destination(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    reject_symlink_components(root)?;
     let relative = crate::installer::validate_manifest_path(relative)?;
     let root_meta = fs::symlink_metadata(root)
         .map_err(|e| format!("cannot inspect LMP staging root: {e}"))?;
