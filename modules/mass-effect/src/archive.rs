@@ -534,10 +534,11 @@ fn checked_install_destination(root: &Path, relative: &str) -> Result<PathBuf, S
     Ok(current)
 }
 
-fn write_mod_output(
+fn write_mod_output_from_reader<R: Read>(
     staging_root: &Path,
     relative: &str,
-    bytes: &[u8],
+    reader: &mut R,
+    expected_size: u64,
     mut post_file_installed: Option<&mut dyn FnMut(&str, &Path) -> Result<(), String>>,
 ) -> Result<(), String> {
     let destination = checked_install_destination(staging_root, relative)?;
@@ -548,9 +549,24 @@ fn write_mod_output(
         let candidate = parent.join(format!(".ferrum-modinstall-{}-{sequence}.tmp", std::process::id()));
         match OpenOptions::new().write(true).create_new(true).open(&candidate) {
             Ok(mut file) => {
-                if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+                let mut limited = reader.take(expected_size.saturating_add(1));
+                let copied = match std::io::copy(&mut limited, &mut file) {
+                    Ok(size) => size,
+                    Err(error) => {
+                        let _ = fs::remove_file(&candidate);
+                        return Err(format!("cannot stream ModInstaller output {relative}: {error}"));
+                    }
+                };
+                if copied != expected_size {
                     let _ = fs::remove_file(&candidate);
-                    return Err(format!("cannot write ModInstaller output {relative}: {error}"));
+                    return Err(format!(
+                        "ModInstaller output {relative} has {} bytes; archive metadata expected {}",
+                        copied, expected_size
+                    ));
+                }
+                if let Err(error) = file.sync_all() {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(format!("cannot flush ModInstaller output {relative}: {error}"));
                 }
                 temporary = Some(candidate);
                 break;
@@ -568,6 +584,16 @@ fn write_mod_output(
         callback(relative, &destination)?;
     }
     Ok(())
+}
+
+fn write_mod_output(
+    staging_root: &Path,
+    relative: &str,
+    bytes: &[u8],
+    post_file_installed: Option<&mut dyn FnMut(&str, &Path) -> Result<(), String>>,
+) -> Result<(), String> {
+    let mut reader = std::io::Cursor::new(bytes);
+    write_mod_output_from_reader(staging_root, relative, &mut reader, bytes.len() as u64, post_file_installed)
 }
 
 fn build_archive_mod_plan(
