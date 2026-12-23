@@ -951,6 +951,7 @@ mod tests {
         let changed_manifest = parse_manifest(&changed_manifest_xml, 42).unwrap();
         let first = build_plan(&root, "1.0.0", &first_manifest, false).unwrap().plan_id;
         let second = build_plan(&root, "1.0.0", &changed_manifest, false).unwrap().plan_id;
+        assert_eq!(first.len(), 64, "approval fingerprints must be SHA-256");
         assert_ne!(first, second, "approval must not carry over to a changed server manifest");
         fs::remove_dir_all(root).unwrap();
     }
