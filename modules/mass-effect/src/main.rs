@@ -79,7 +79,8 @@ fn dispatch(request: Request) -> Response {
                         {"type":"text","id":"lmp-install-intro","text":"Download the full Legendary Edition Multiplayer package manually from Nexus Mods, then select the original archive here. Ferrum will inspect the package and import an immutable copy into its module library. The Project Milan Launcher is a separate optional mod, not part of this archive. This stage does not modify your Steam game installation."},
                         {"type":"file_picker","id":"lmp-archive","label":"LMP package archive","placeholder":"Select the downloaded .7z or .zip package"},
                         {"type":"action","id":"inspect-lmp-package","label":"Inspect LMP archive","action":{"method":"mass_effect.lmp.package.inspect","params":{"path":{"$input":"lmp-archive"}}}},
-                        {"type":"action","id":"import-lmp-package","label":"Import archive into Ferrum","action":{"method":"mass_effect.lmp.package.import","params":{"path":{"$input":"lmp-archive"}}}}
+                        {"type":"action","id":"import-lmp-package","label":"Import archive into Ferrum","action":{"method":"mass_effect.lmp.package.import","params":{"path":{"$input":"lmp-archive"}}}},
+                        {"type":"action","id":"list-lmp-packages","label":"Show imported LMP packages","action":{"method":"mass_effect.lmp.package.list","params":{}}}
                     ]
                 },
                 {
@@ -100,6 +101,12 @@ fn dispatch(request: Request) -> Response {
             match archive::inspect(Path::new(path)) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "lmp_package_inspection_failed", error),
+            }
+        }
+        "mass_effect.lmp.package.list" => {
+            match archive::list_imports() {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "lmp_package_list_failed", error),
             }
         }
         "mass_effect.lmp.package.import" => {
@@ -231,6 +238,7 @@ fn main() {
             "mass_effect.lmp.discover".into(),
             "mass_effect.lmp.package.inspect".into(),
             "mass_effect.lmp.package.import".into(),
+            "mass_effect.lmp.package.list".into(),
             "mass_effect.update.check".into(),
             "mass_effect.update.apply".into(),
         ],
