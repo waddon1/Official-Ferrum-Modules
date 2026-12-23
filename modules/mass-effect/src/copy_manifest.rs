@@ -1,6 +1,6 @@
 //! Safe expansion and staging for Project Milan CopyManifest entries.
 use std::{collections::HashMap, fs::{self, File}, io::{self, Read}, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
-use crate::source::{resolve_vanilla_source, VanillaDatabase, VanillaFileRecord, VanillaSourceOrigin};
+use crate::source::{resolve_vanilla_source, VanillaDatabase, VanillaSourceOrigin};
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,6 +491,7 @@ fn create_dirs_checked(root: &Path, directory: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::VanillaFileRecord;
     use std::time::{SystemTime, UNIX_EPOCH};
     fn temp() -> PathBuf { std::env::temp_dir().join(format!("ferrum-copy-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos())) }
     #[test]
