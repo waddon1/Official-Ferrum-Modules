@@ -126,6 +126,120 @@ pub fn verify_final_files(
     Ok(verified)
 }
 
+/// Match the upstream MilanFinalState exclusions: generated TOCs, game
+/// executables, Bink bypass files, ASI support files, DRM activation DLLs,
+/// metadata and the linker-patch build record are not part of the signed
+/// content state.
+pub fn is_excluded_final_state_path(relative_path: &str) -> bool {
+    let normalized = relative_path.replace('\\', "/").to_ascii_lowercase();
+    let filename = Path::new(&normalized).file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if matches!(filename.as_str(), "_metacmm.txt" | "activation.dll" | "activation64.dll") {
+        return true;
+    }
+    if normalized == "binaries/win64/masseffect3.exe"
+        || normalized == "binaries/win64/masseffectmultiplayer.exe"
+        || normalized == "binaries/win64/bink2w64.dll"
+        || normalized == "binaries/win64/bink2w64_original.dll"
+        || normalized.starts_with("binaries/win64/asi/")
+        || normalized == "pcconsoletoc.bin"
+        || normalized.ends_with("/pcconsoletoc.bin")
+    {
+        return true;
+    }
+    normalized.contains("/linkerpatch")
+        && filename.contains("build")
+        && filename.contains("record")
+}
+
+/// Recursively enumerate regular files without following symbolic links.
+fn collect_final_state_files(
+    root: &Path,
+    directory: &Path,
+    output: &mut Vec<String>,
+) -> Result<(), String> {
+    let entries = fs::read_dir(directory)
+        .map_err(|e| format!("cannot enumerate final-state directory {}: {e}", directory.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("cannot read final-state directory entry: {e}"))?;
+        let path = entry.path();
+        let metadata = fs::symlink_metadata(&path)
+            .map_err(|e| format!("cannot inspect final-state path {}: {e}", path.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("final-state tree contains a symbolic link: {}", path.display()));
+        }
+        if metadata.is_dir() {
+            collect_final_state_files(root, &path, output)?;
+        } else if metadata.is_file() {
+            let relative = path.strip_prefix(root)
+                .map_err(|_| "final-state file escaped the staging root")?
+                .to_string_lossy().replace('\\', "/");
+            output.push(relative);
+        } else {
+            return Err(format!("final-state tree contains a non-regular entry: {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Verify the complete final installation, not just the manifest-listed files.
+/// Missing non-INT localization files are tolerated exactly as in upstream;
+/// unlisted files are rejected unless explicitly allowed by the caller.
+pub fn verify_final_state(
+    staging_root: &Path,
+    expectations: &[FinalFileExpectation],
+    allowed_extra_files: &[String],
+) -> Result<Vec<VerifiedFinalFile>, String> {
+    if expectations.is_empty() {
+        return Err("slash manifest contains no final-file state; installation cannot be verified".into());
+    }
+    let root_meta = fs::symlink_metadata(staging_root)
+        .map_err(|e| format!("cannot inspect final-state staging root: {e}"))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err("final-state staging root must be a real directory".into());
+    }
+
+    let mut expected = Vec::new();
+    for item in expectations {
+        if is_excluded_final_state_path(&item.filename) { continue; }
+        let relative = validate_relative_path(&item.filename.replace('\\', "/"))
+            .map_err(|e| format!("unsafe final-state path {}: {e}", item.filename))?;
+        let full_path = staging_root.join(relative);
+        match fs::symlink_metadata(&full_path) {
+            Ok(_) => expected.push(item.clone()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+                && crate::copy_manifest::is_optional_localization(&item.filename) => {}
+            Err(error) => return Err(format!("cannot inspect expected final-state file {}: {error}", item.filename)),
+        }
+    }
+
+    let verified = verify_final_files(staging_root, &expected)?;
+    let expected_names: HashSet<String> = expected.iter()
+        .map(|item| item.filename.replace('\\', "/").to_ascii_lowercase())
+        .collect();
+    let allowed_names: HashSet<String> = allowed_extra_files.iter()
+        .map(|path| path.replace('\\', "/").to_ascii_lowercase())
+        .collect();
+    let mut actual = Vec::new();
+    collect_final_state_files(staging_root, staging_root, &mut actual)?;
+    let unexpected: Vec<String> = actual.into_iter()
+        .filter(|path| !is_excluded_final_state_path(path))
+        .filter(|path| {
+            let key = path.to_ascii_lowercase();
+            !expected_names.contains(&key) && !allowed_names.contains(&key)
+        })
+        .collect();
+    if !unexpected.is_empty() {
+        let mut unexpected = unexpected;
+        unexpected.sort_by_key(|path| path.to_ascii_lowercase());
+        return Err(format!(
+            "final-state verification found {} unexpected file(s); first: {}",
+            unexpected.len(), unexpected[0]
+        ));
+    }
+    Ok(verified)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
