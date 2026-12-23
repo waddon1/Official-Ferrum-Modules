@@ -110,34 +110,32 @@ fn dispatch(request: Request) -> Response {
         }
         "mass_effect.update.check" => {
             let Some(root) = request.params.get("path").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "An LMP installation path is required");
+                return failure(request.id, "invalid_params", "An LMP mod installation path is required");
             };
             let Some(version) = request.params.get("installed_version").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "The installed LMP version is required");
+                return failure(request.id, "invalid_params", "The installed mod version is required");
             };
-            let manifest = match manifest_text(&request.params) {
-                Ok(text) => text, Err(mut error) => { error.id = request.id; return error; }
+            let Some(update_code) = request.params.get("update_code").and_then(Value::as_u64) else {
+                return failure(request.id, "invalid_params", "The ME3Tweaks classic update code is required");
             };
-            match ferrum_mass_effect_module::update::detect_update(Path::new(root), version, &manifest) {
+            let force = request.params.get("force").and_then(Value::as_bool).unwrap_or(false);
+            match ferrum_mass_effect_module::update::check_update(Path::new(root), version, update_code as u32, force) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "update_check_failed", error),
             }
         }
         "mass_effect.update.apply" => {
             let Some(root) = request.params.get("path").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "An LMP installation path is required");
-            };
-            let Some(payload) = request.params.get("payload_path").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "A verified update payload directory is required");
+                return failure(request.id, "invalid_params", "An LMP mod installation path is required");
             };
             let Some(version) = request.params.get("installed_version").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "The installed LMP version is required");
+                return failure(request.id, "invalid_params", "The installed mod version is required");
+            };
+            let Some(manifest) = request.params.get("manifest_xml").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "The reviewed ME3Tweaks XML manifest is required");
             };
             let approved = request.params.get("approved").and_then(Value::as_bool).unwrap_or(false);
-            let manifest = match manifest_text(&request.params) {
-                Ok(text) => text, Err(mut error) => { error.id = request.id; return error; }
-            };
-            match ferrum_mass_effect_module::update::apply_update(Path::new(root), Path::new(payload), version, &manifest, approved) {
+            match ferrum_mass_effect_module::update::apply_update(Path::new(root), version, manifest, approved) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "update_apply_failed", error),
             }
