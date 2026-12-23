@@ -348,6 +348,8 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
         });
     }
 
+    statuses.sort_by(|left, right| left.path.to_lowercase().cmp(&right.path.to_lowercase()));
+
     let mut deletions = Vec::new();
     for blacklisted in &manifest.blacklisted_files {
         if local_by_path.contains_key(&blacklisted.to_lowercase()) {
@@ -508,10 +510,11 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
     let result = (|| -> Result<(), String> {
         let client = Client::builder().timeout(Duration::from_secs(180)).user_agent("Ferrum-Mass-Effect-Module/0.3")
             .build().map_err(|e| e.to_string())?;
-        let download_files: Vec<&ServerFile> = manifest.files.iter().filter(|server| {
+        let mut download_files: Vec<&ServerFile> = manifest.files.iter().filter(|server| {
             let state = plan.files.iter().find(|f| f.path.eq_ignore_ascii_case(&server.path)).map(|f| f.state.as_str()).unwrap_or("download");
             state == "download"
         }).collect();
+        download_files.sort_by(|left, right| left.path.to_lowercase().cmp(&right.path.to_lowercase()));
         let pool = rayon::ThreadPoolBuilder::new().num_threads(MAX_PARALLEL_DOWNLOADS).build()
             .map_err(|e| format!("cannot create download pool: {e}"))?;
         let downloaded: Vec<(String, Vec<u8>)> = pool.install(|| {
