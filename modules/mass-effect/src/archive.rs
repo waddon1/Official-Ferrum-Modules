@@ -116,14 +116,7 @@ fn detect_format(path: &Path) -> Result<ArchiveFormat, String> {
     let mut file = File::open(path).map_err(|e| format!("cannot open archive: {e}"))?;
     let mut signature = [0u8; 8];
     let count = file.read(&mut signature).map_err(|e| format!("cannot read archive header: {e}"))?;
-    if count >= 6 && &signature[..6] == b"7z\xBC\xAF\x27\x1C" {
-        return Ok(ArchiveFormat::SevenZip);
-    }
-    if count >= 4 && &signature[..2] == b"PK"
-        && matches!(&signature[..4], b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08") {
-        return Ok(ArchiveFormat::Zip);
-    }
-    Err("unsupported archive format. The current LMP importer accepts genuine 7z and ZIP archives; file extensions alone are not trusted.".into())
+    detect_signature(&signature[..count]).map_err(|_| "unsupported archive format. The current LMP importer accepts genuine 7z and ZIP archives; file extensions alone are not trusted.".to_owned())
 }
 
 fn validate_entry_path(raw: &str) -> Result<String, String> {
@@ -406,7 +399,7 @@ mod tests {
     fn detect_signature(signature: &[u8]) -> Result<ArchiveFormat, String> {
         if signature.len() >= 6 && &signature[..6] == b"7z\xBC\xAF\x27\x1C" { return Ok(ArchiveFormat::SevenZip); }
         if signature.len() >= 4 && &signature[..2] == b"PK"
-            && matches!(&signature[..4], b"PK\x03\x04" | b"PK\x05\x06" | b"PK\x07\x08") {
+            && (&signature[..4] == b"PK\x03\x04" || &signature[..4] == b"PK\x05\x06" || &signature[..4] == b"PK\x07\x08") {
             return Ok(ArchiveFormat::Zip);
         }
         Err("unsupported archive signature".into())
