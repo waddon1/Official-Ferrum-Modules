@@ -30,6 +30,13 @@ jobs:
         run: |
           curl --fail --location --retry 3 https://codeload.github.com/waddon1/Official-Ferrum-Modules/tar.gz/${GITHUB_SHA} --output /tmp/ferrum-modules.tar.gz
           tar -xzf /tmp/ferrum-modules.tar.gz --strip-components=1
+      - name: Download pinned ME3Tweaks Bink assets and report SHA-256
+        run: |
+          commit=ece907abbe587442c43058203958eeeeb7f83e20
+          base="https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/$commit/ME3TweaksCore/GameFilesystem/Bink/64"
+          curl -fsSL "$base/bink2w64.dll" -o "$RUNNER_TEMP/bink2w64.dll"
+          curl -fsSL "$base/bink2w64_enhanced.dll" -o "$RUNNER_TEMP/bink2w64_enhanced.dll"
+          sha256sum "$RUNNER_TEMP/bink2w64.dll" "$RUNNER_TEMP/bink2w64_enhanced.dll"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
