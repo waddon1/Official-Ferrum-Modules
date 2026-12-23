@@ -235,7 +235,13 @@ pub fn execute_raw_patches(
 
         let delta_path = checked_path(payload_root, &patch.delta, true)?;
         ensure_parent_directories(staging_root, &patch.filename)?;
-        let destination = checked_path(staging_root, &patch.filename, false)?;
+        // The upstream installer stages patched packages inside the transaction
+        // tree and replaces their prior staged copy only after verification.
+        let destination = if game_root == staging_root {
+            source_path.clone()
+        } else {
+            checked_path(staging_root, &patch.filename, false)?
+        };
         let (temp, mut output) = create_temporary_output(&destination, "patch")?;
         let result = (|| -> Result<SlashBuildResult, String> {
             let mut source = File::open(&source_path).map_err(|e| format!("cannot open slash source: {e}"))?;
