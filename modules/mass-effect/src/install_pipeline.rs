@@ -210,6 +210,56 @@ pub fn execute_mod_installed_slash_patch<C: crate::installer::MilanPackageCodec>
     Ok(())
 }
 
+fn ensure_staging_directory(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let relative = crate::validate_relative_path(relative)
+        .map_err(|e| format!("unsafe staging directory path {relative}: {e}"))?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component.as_os_str());
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!("staging directory traverses a symbolic link: {}", current.display()));
+            }
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return Err(format!("staging directory component is not a directory: {}", current.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                std::fs::create_dir(&current)
+                    .map_err(|e| format!("cannot create staging directory {}: {e}", current.display()))?;
+            }
+            Err(error) => return Err(format!("cannot inspect staging directory {}: {error}", current.display())),
+        }
+    }
+    Ok(current)
+}
+
+/// Perform the two upstream target-preparation operations that occur after
+/// CopyManifest/delta processing and before Project Milan ModInstaller:
+/// rename the LE3 executable and create Engine/Shaders.
+pub fn prepare_project_milan_target(staging_root: &Path) -> Result<(), String> {
+    let root_metadata = std::fs::symlink_metadata(staging_root)
+        .map_err(|e| format!("cannot inspect Milan staging root: {e}"))?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return Err("Milan staging root must be a real directory".into());
+    }
+    let binary_directory = ensure_staging_directory(staging_root, "Binaries/Win64")?;
+    let source = binary_directory.join("MassEffect3.exe");
+    let destination = binary_directory.join("MassEffectMultiplayer.exe");
+    let source_metadata = std::fs::symlink_metadata(&source)
+        .map_err(|e| format!("cannot inspect source LE3 executable: {e}"))?;
+    if source_metadata.file_type().is_symlink() || !source_metadata.is_file() {
+        return Err("source LE3 executable must be a regular file".into());
+    }
+    match std::fs::symlink_metadata(&destination) {
+        Ok(_) => return Err("LMP executable destination already exists".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect LMP executable destination: {error}")),
+    }
+    std::fs::rename(&source, &destination)
+        .map_err(|e| format!("cannot rename LE3 executable for Project Milan: {e}"))?;
+    ensure_staging_directory(staging_root, "Engine/Shaders")?;
+    Ok(())
+}
+
 /// Install Project Milan's custom-DLC component and apply each scheduled
 /// ModInstaller output patch immediately after its file is written. The actual
 /// archive-derived output set is compared with the set used during slash
@@ -407,6 +457,7 @@ where
         context.extra_unchecked,
         context.mem_marker,
     )?;
+    prepare_project_milan_target(staging_root)?;
     let mod_result = install_project_milan_mod_with_slash_callback(
         context.lmp_archive_path,
         context.lmp_archive_sha256,
