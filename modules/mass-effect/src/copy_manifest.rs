@@ -123,7 +123,6 @@ impl CopyPlan {
                     if let Some(base_source) = names.get(&name.to_ascii_lowercase()).and_then(|xs| xs.iter().find(|p| p.starts_with(&src))) {
                         let parent = root.join(base_source.parent().unwrap_or(Path::new("")));
                         let stem = base_source.file_stem().and_then(|x| x.to_str()).unwrap_or_default();
-                        let file_name = base_source.file_name().and_then(|x| x.to_str()).unwrap_or_default();
                         for language in &options.localizations {
                             for localized_name in [format!("{stem}_LOC_{language}.{ext}"), format!("{stem}_{language}.{ext}")] {
                                 let candidate = parent.join(&localized_name);
@@ -366,7 +365,7 @@ mod tests {
         let plan=CopyPlan::build_with_options(&root,&[manifest],&options, |_| true).unwrap();
         assert!(plan.copies.iter().any(|x|x.destination.ends_with("Core.pcc")));
         assert!(plan.copies.iter().any(|x|x.destination.ends_with("Core_INT.pcc")));
-        assert!(!plan.copies.iter().any(|x|x.destination.ends_with("LOC_INT_Core.pcc")));
+        assert!(!plan.copies.iter().any(|x|x.destination.ends_with("Core_LOC_INT.pcc")));
         assert_eq!(plan.left_in_source.len(),1);
         assert!(plan.left_in_source[0].source.ends_with("Textures.tfc"));
         fs::remove_dir_all(root).unwrap();
