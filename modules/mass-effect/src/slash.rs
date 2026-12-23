@@ -813,6 +813,19 @@ mod tests {
             &[build], &payload, &mod_outputs, &vanilla_sources, &staging,
         ).unwrap();
         assert_eq!(fs::read(staging.join("BioGame/combined.bin")).unwrap(),b"basemod!");
+        let wrong_sources=[(
+            "biogame/vanilla.bin".to_string(),
+            SlashVanillaSource {
+                root: backup.clone(),
+                path: std::path::PathBuf::from("resolved/base.bin"),
+                effective_size: 4,
+                expected_md5s: vec![format!("{:x}", Md5::digest(b"evil"))],
+            },
+        )].into_iter().collect();
+        let error = execute_scheduled_raw_builds_with_sources(
+            &[build], &payload, &mod_outputs, &wrong_sources, &staging,
+        ).unwrap_err();
+        assert!(error.contains("MD5T mismatch"));
         fs::remove_dir_all(payload).unwrap();
         fs::remove_dir_all(backup).unwrap();
         fs::remove_dir_all(staging).unwrap();
