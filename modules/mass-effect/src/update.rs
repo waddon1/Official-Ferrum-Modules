@@ -773,6 +773,38 @@ mod tests {
     </mod></mods>"#;
 
     #[test]
+    fn extracts_simple_moddesc_file_references() {
+        let root = std::env::temp_dir().join(format!("ferrum-moddesc-refs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("Referenced")).unwrap();
+        fs::write(root.join("Referenced/foo.bin"), b"other").unwrap();
+        fs::write(root.join("ModDesc.ini"), "[ModInfo]\nmodname=Test\nmodver=1.0\nupdatecode=42\n[BASEGAME]\nmoddir=Referenced\nnewfiles=foo.bin\nreplacefiles=BioGame/test.bin\n").unwrap();
+        fs::write(root.join("Unused-duplicate.bin"), b"abc").unwrap();
+        let metadata = read_classic_mod_metadata(&root).unwrap();
+        let references = metadata.referenced_files.unwrap();
+        assert!(references.iter().any(|path| path == "Referenced/foo.bin"));
+        assert!(references.iter().any(|path| path.eq_ignore_ascii_case("moddesc.ini")));
+        assert_eq!(metadata.update_code, Some(42));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn updater_does_not_reuse_unreferenced_local_files_for_valid_moddesc() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-reference-inventory-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("Referenced")).unwrap();
+        fs::write(root.join("Referenced/foo.bin"), b"other").unwrap();
+        fs::write(root.join("Unused-duplicate.bin"), b"abc").unwrap();
+        fs::write(root.join("ModDesc.ini"), "[ModInfo]\nmodname=Test\nmodver=1.0\nupdatecode=42\n[BASEGAME]\nmoddir=Referenced\nnewfiles=foo.bin\nreplacefiles=BioGame/test.bin\n").unwrap();
+        let manifest = parse_manifest(XML, 42).unwrap();
+        let plan = build_plan(&root, "1.0.0", &manifest, false).unwrap();
+        assert_eq!(plan.files[0].state, "download");
+        assert_eq!(plan.files[0].local_source, None);
+        assert!(plan.files_to_delete.iter().any(|path| path == "Unused-duplicate.bin"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn reads_classic_mod_version_and_update_code_from_moddesc() {
         let root = std::env::temp_dir().join(format!("ferrum-moddesc-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
