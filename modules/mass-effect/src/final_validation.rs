@@ -232,6 +232,11 @@ pub fn verify_final_state(
             return Err(format!("final-state tree contains duplicate case-insensitive paths: {path}"));
         }
     }
+    for allowed in &allowed_names {
+        if !actual_names.contains(allowed) {
+            return Err(format!("declared additional final-state file is missing: {allowed}"));
+        }
+    }
     let unexpected: Vec<String> = actual.into_iter()
         .filter(|path| !is_excluded_final_state_path(path))
         .filter(|path| {
