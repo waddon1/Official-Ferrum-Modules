@@ -18,4 +18,3 @@ reqwest = { version = "0.12", default-features = false, features = ["blocking", 
 roxmltree = "0.20"
 lzma-rs = "0.3"
 rayon = "1"
-filetime = "0.2"
