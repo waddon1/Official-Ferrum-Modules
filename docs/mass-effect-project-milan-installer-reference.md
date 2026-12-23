@@ -101,3 +101,10 @@ The Rust module now contains native LEC-compatible ME2/ME3/LE2/LE3 TLK v3 reader
 - exposes separate decoder/encoder adapters and a combined `LecTlkCodec`.
 
 Synthetic binary tests cover minimal Huffman decoding, malformed input, negative references, encoder round trips, duplicate male/female IDs, Unicode text, and a one-symbol alphabet. The encoder builds a valid Huffman tree, but its tie-breaking is not intended to reproduce LEC's exact compressed bytes. Real upstream TLK fixture comparisons and byte-level XML parity checks are still outstanding. Do not enable end-to-end `tlk-xml-v1` installation until those fixture checks pass.
+
+
+## Transactional publication primitive
+
+Ferrum now has a same-filesystem directory-swap primitive in `transaction.rs`. It creates an empty staging directory beside the selected LMP target, leaves any existing target untouched while work is prepared, and publishes the completed tree only when `commit` is called. If replacing an existing target, it first moves the old directory to a unique sibling backup and attempts to restore it if publication fails. An uncommitted transaction removes only its staging directory when dropped.
+
+This is a low-level publication primitive, not yet the complete installer transaction. The install-plan executor must still route every generated file and finalization step into the staging root, run all signed final-file checks there, and call `commit` only after validation. The current implementation does not yet preserve an existing installation by copying it into staging; it is designed for building a complete replacement tree.
