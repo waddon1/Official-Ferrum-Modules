@@ -479,7 +479,7 @@ fn is_drm_file(path: &str) -> bool {
     })
 }
 
-fn localization_code(path: &str) -> Option<String> {
+pub(crate) fn localization_code(path: &str) -> Option<String> {
     let name = Path::new(path).file_name()?.to_str()?;
     let stem = Path::new(name).file_stem()?.to_str()?.to_ascii_uppercase();
     let language = if let Some((_, suffix)) = stem.rsplit_once("_LOC_") {
