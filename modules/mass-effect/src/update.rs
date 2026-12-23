@@ -250,7 +250,7 @@ pub fn apply_update(
                 }
             }
             if let Err(error) = fs::rename(staged, target) {
-                if had_original { let _ = fs::rename(backup, target); }
+                if had_original { let _ = fs::copy(backup, target); }
                 rollback_files(&committed);
                 return Err(format!("cannot install {}: {error}; previous files were rolled back where possible", target.display()));
             }
@@ -276,7 +276,7 @@ pub fn apply_update(
             }
         }
         if let Err(error) = fs::rename(&marker_tmp, &marker) {
-            if had_marker { let _ = fs::rename(&marker_backup, &marker); }
+            if had_marker { let _ = fs::copy(&marker_backup, &marker); }
             rollback_files(&committed);
             return Err(format!("cannot write release marker: {error}; updated files were rolled back"));
         }
