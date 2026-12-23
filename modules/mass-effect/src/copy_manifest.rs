@@ -669,6 +669,36 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[test]
+    fn resolves_retained_slash_tfcs_and_keeps_delta_tfcs_in_copy_plan() {
+        let root=temp();
+        let game=root.join("game");
+        fs::create_dir_all(game.join("Cooked")).unwrap();
+        fs::write(game.join("Cooked/Used.tfc"),b"texture").unwrap();
+        fs::write(game.join("Cooked/Patched.tfc"),b"patchme").unwrap();
+        let mut manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec![]);
+        manifest.use_relative_pathing=false;
+        manifest.extra_patterns=vec!["*.tfc".into()];
+        let options=CopyPlanOptions {
+            delta_filenames: vec!["Patched.tfc".into()],
+            leave_basegame_tfcs_in_source: true,
+            ..Default::default()
+        };
+        let plan=CopyPlan::build_with_options(&game,&[manifest],&options, |_| true).unwrap();
+        assert_eq!(plan.copies.len(),1);
+        assert!(plan.copies[0].source.ends_with("Patched.tfc"));
+        assert_eq!(plan.left_in_source.len(),1);
+        assert!(plan.left_in_source[0].source.ends_with("Used.tfc"));
+        let mut database=VanillaDatabase::default();
+        database.insert("Cooked/Used.tfc",VanillaFileRecord{size:7,md5:String::new()}).unwrap();
+        database.insert("Cooked/Patched.tfc",VanillaFileRecord{size:7,md5:String::new()}).unwrap();
+        let resolved=resolve_copy_sources(&plan,&game,None,&database,&[],b"").unwrap();
+        assert_eq!(resolved.copies.len(),1);
+        assert_eq!(resolved.left_in_source.len(),1);
+        assert!(resolved.left_in_source[0].source.ends_with("Used.tfc"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn resolved_staging_rejects_symlinked_destination_parent() {
