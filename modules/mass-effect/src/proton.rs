@@ -188,8 +188,16 @@ mod tests {
       {
         "CompatToolMapping"
         {
-          "0" { "name" "proton_experimental" "config" "" }
-          "1328670" { "name" "proton_10" "config" "" }
+          "0"
+          {
+            "name" "proton_experimental"
+            "config" ""
+          }
+          "1328670"
+          {
+            "name" "proton_10"
+            "config" ""
+          }
         }
       }
     }
