@@ -22,18 +22,21 @@ pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
     if roots.is_empty() {
         return Err("Steam installation was not found. Install Steam or select a Proton executable manually.".into());
     }
-    let mut last_error = None;
     for steam_root in roots {
         let libraries = steam_libraries(&steam_root);
         let config = read_compat_mapping(&steam_root.join("config/config.vdf"));
-        let Some((tool, source)) = selected_compat_tool(&config) else {
-            last_error = Some(format!(
-                "Steam is using its built-in Default Proton selection for App ID {LMP_GAME_APP_ID}. Steam does not expose that resolved runtime reliably in config.vdf. Ferrum will not guess from the prefix's last-used version; choose a Proton version explicitly in Steam or select its executable in Ferrum."
-            ));
-            continue;
+        let (tool, source) = if let Some((tool, source)) = selected_compat_tool(&config) {
+            (tool.to_owned(), source)
+        } else {
+            // Current Steam's built-in Default is Proton Experimental unless
+            // the user has explicitly configured a global mapping (handled above).
+            ("proton_experimental".to_owned(), "Steam built-in Default (Proton Experimental)")
         };
-        let tool = tool.to_owned();
-        let proton = find_tool_directory(&steam_root, &libraries, &tool).ok_or_else(|| format!(
+        let proton = find_tool_directory(&steam_root, &libraries, &tool).or_else(|| {
+            if source == "Steam built-in Default (Proton Experimental)" {
+                find_tool_directory(&steam_root, &libraries, "proton-experimental")
+            } else { None }
+        }).ok_or_else(|| format!(
             "Steam selected Proton tool '{tool}', but its installed Proton executable could not be located."
         ))?;
         let executable = proton.join("proton");
@@ -55,9 +58,7 @@ pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
             selection_source: source.to_owned(),
         });
     }
-    Err(last_error.unwrap_or_else(|| format!(
-        "Could not resolve a Steam Proton selection for App ID {LMP_GAME_APP_ID}."
-    )))
+    Err(format!("Could not resolve a Steam Proton selection for App ID {LMP_GAME_APP_ID}."))
 }
 
 fn steam_roots() -> Vec<PathBuf> {
@@ -260,6 +261,7 @@ mod tests {
         assert_eq!(selected_compat_tool(&mapping), Some(("proton_experimental", "Steam global compatibility-tool override")));
         mapping.remove("0");
         assert_eq!(selected_compat_tool(&mapping), None);
+        // The caller resolves this no-mapping state to Steam's built-in Proton Experimental default.
     }
 
 }
