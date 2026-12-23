@@ -173,9 +173,31 @@ pub fn validate_manifest_path(raw: &str) -> Result<PathBuf, String> {
     Ok(path.to_path_buf())
 }
 
+fn safe_file_path(root: &Path, relative: &str, label: &str) -> Result<PathBuf, String> {
+    let root_metadata = fs::symlink_metadata(root)
+        .map_err(|e| format!("cannot inspect {label} root {}: {e}", root.display()))?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return Err(format!("{label} root must be a real directory: {}", root.display()));
+    }
+    let relative = validate_manifest_path(relative)?;
+    let mut current = root.to_path_buf();
+    let components: Vec<_> = relative.components().collect();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|e| format!("{label} path component is missing or unreadable ({}): {e}", current.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("{label} path traverses a symbolic link: {}", current.display()));
+        }
+        if index + 1 < components.len() && !metadata.is_dir() {
+            return Err(format!("{label} parent component is not a directory: {}", current.display()));
+        }
+    }
+    Ok(current)
+}
+
 fn checked_file(root: &Path, relative: &str, label: &str, expected_size: Option<u64>) -> Result<(), String> {
-    let rel = validate_manifest_path(relative)?;
-    let path = root.join(rel);
+    let path = safe_file_path(root, relative, label)?;
     let metadata = fs::symlink_metadata(&path)
         .map_err(|e| format!("{label} is missing or unreadable ({relative}): {e}"))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -201,8 +223,8 @@ fn validate_unique_output(path: &str, outputs: &mut HashSet<String>) -> Result<(
 /// Verify the signed Project Milan manifests and every referenced patch/payload
 /// file. This is a read-only preflight; it does not inspect or modify the game.
 pub fn preflight_milan_delta(milan_delta_root: &Path) -> Result<ManifestPreflight, String> {
-    let delta_path = milan_delta_root.join("manifest.json");
-    let slash_path = milan_delta_root.join("slash.json");
+    let delta_path = safe_file_path(milan_delta_root, "manifest.json", "MilanDelta manifest")?;
+    let slash_path = safe_file_path(milan_delta_root, "slash.json", "Milan slash manifest")?;
 
     let delta_bytes = read_json(&delta_path, "MilanDelta manifest")?;
     let delta: MilanDeltaManifest = serde_json::from_slice(&delta_bytes)
@@ -218,8 +240,7 @@ pub fn preflight_milan_delta(milan_delta_root: &Path) -> Result<ManifestPrefligh
     let mut delta_outputs = HashSet::new();
     for entry in &delta.body.deltas {
         validate_unique_output(&entry.filename, &mut delta_outputs)?;
-        let delta_rel = validate_manifest_path(&entry.delta)?;
-        let delta_file = milan_delta_root.join(delta_rel);
+        let delta_file = safe_file_path(milan_delta_root, &entry.delta, "MilanDelta patch")?;
         let metadata = fs::symlink_metadata(&delta_file)
             .map_err(|e| format!("MilanDelta patch {} is missing: {e}", entry.delta))?;
         if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -290,8 +311,7 @@ pub fn preflight_milan_delta(milan_delta_root: &Path) -> Result<ManifestPrefligh
             return Err(format!("slash patch {} has unsupported mode {}", patch.filename, patch.mode));
         }
         validate_manifest_path(&patch.filename)?;
-        let delta_rel = validate_manifest_path(&patch.delta)?;
-        let delta_file = milan_delta_root.join(delta_rel);
+        let delta_file = safe_file_path(milan_delta_root, &patch.delta, "slash patch")?;
         let metadata = fs::symlink_metadata(&delta_file)
             .map_err(|e| format!("slash patch {} is missing: {e}", patch.delta))?;
         if metadata.file_type().is_symlink() || !metadata.is_file() {
