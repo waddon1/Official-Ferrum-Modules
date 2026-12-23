@@ -1,3 +1,7 @@
+## Platform scope
+
+The initial Ferrum Mass Effect module target is Linux only. CI tests and packages the Linux x86_64 build. Keep the installer core in Rust and avoid unnecessary platform coupling, but do not add Windows CI or promise Windows support in this milestone. Windows support is a separate future project.
+
 # Project Milan fresh-install installer compatibility reference
 
 This document records the upstream ME3Tweaks implementation used as the compatibility reference for Ferrum's fresh-install LMP installer. It is deliberately a behavioural contract, not a substitute implementation. When code and this note disagree with the upstream source, re-check the upstream source and update this note.
