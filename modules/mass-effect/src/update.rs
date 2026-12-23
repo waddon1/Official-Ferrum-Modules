@@ -43,7 +43,7 @@ struct ServerManifest {
     xml: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 struct LocalFile {
     path: String,
     md5: String,
@@ -71,6 +71,8 @@ pub struct UpdateCheck {
     pub changed_files: usize,
     pub reused_files: usize,
     pub files_to_delete: Vec<String>,
+    #[serde(skip)]
+    delete_file_md5: BTreeMap<String, String>,
     pub download_size: u64,
     pub files: Vec<UpdateFileStatus>,
     /// The exact upstream XML response, returned so the host can retain the
@@ -260,7 +262,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
         return Ok(UpdateCheck {
             status: "up_to_date".into(), installed_version: installed_version.into(), target_version: manifest.version.clone(),
             update_code: manifest.update_code, plan_id: md5_bytes(format!("{}|{}|{}", root.display(), installed_version, manifest.xml).as_bytes()), server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
-            changed_files: 0, reused_files: 0, files_to_delete: Vec::new(), download_size: 0, files: Vec::new(),
+            changed_files: 0, reused_files: 0, files_to_delete: Vec::new(), delete_file_md5: BTreeMap::new(), download_size: 0, files: Vec::new(),
             manifest_xml: manifest.xml.clone(), explanation: "The installed mod version is already current according to the ME3Tweaks updater service.".into(),
         });
     }
@@ -309,18 +311,21 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     }
     deletions.sort_by_key(|p| p.to_lowercase());
     deletions.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    let delete_file_md5: BTreeMap<String, String> = deletions.iter().filter_map(|path| {
+        local_by_path.get(&path.to_lowercase()).map(|file| (path.clone(), file.md5.clone()))
+    }).collect();
 
     let changed_files = statuses.iter().filter(|f| f.state != "unchanged").count();
     let plan_id = md5_bytes(&serde_json::to_vec(&json!({
         "root": root.display().to_string(), "installed_version": installed_version,
         "target_version": manifest.version, "update_code": manifest.update_code,
-        "files": statuses, "files_to_delete": deletions
+        "files": statuses, "files_to_delete": deletions, "local_inventory": local_files
     })).map_err(|e| format!("cannot fingerprint update plan: {e}"))?);
     Ok(UpdateCheck {
         status: if changed_files == 0 && deletions.is_empty() { "up_to_date".into() } else { "update_available".into() },
         installed_version: installed_version.into(), target_version: manifest.version.clone(),
         update_code: manifest.update_code, plan_id, server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
-        changed_files, reused_files, files_to_delete: deletions, download_size, files: statuses,
+        changed_files, reused_files, files_to_delete: deletions, delete_file_md5, download_size, files: statuses,
         manifest_xml: manifest.xml.clone(),
         explanation: "The ME3Tweaks-compatible incremental update plan is ready. Only missing or changed content is downloaded; matching local content is reused. Review replacements and removals before approving application.".into(),
     })
@@ -529,6 +534,10 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
         for (index, relative) in plan.files_to_delete.iter().enumerate() {
             let target = checked_target(&root, relative)?;
             if !target.exists() { continue; }
+            let (current_hash, _) = md5_file(&target)?;
+            if plan.delete_file_md5.get(relative).is_none_or(|expected| !expected.eq_ignore_ascii_case(&current_hash)) {
+                return Err(format!("obsolete file changed after update review: {relative}"));
+            }
             let backup = backup_root.join(format!("deleted-{index}.bak"));
             fs::copy(&target, &backup).map_err(|e| format!("cannot back up obsolete file {relative}: {e}"))?;
             if let Err(error) = fs::remove_file(&target) {
