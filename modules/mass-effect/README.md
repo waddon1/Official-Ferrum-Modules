@@ -31,6 +31,8 @@ Planned delivery order:
 
 Manual downloads and local archive imports are intended to work independently of Nexus account/API access.
 
+The fresh-install port requirements are tracked in [the Project Milan installer compatibility specification](../../docs/mass-effect-project-milan-installer-compatibility.md). This is a separate base-game build workflow, not a normal archive extraction.
+
 ## ME3Tweaks incremental updater
 
 The Mass Effect module now contains a Rust implementation of the ME3Tweaks classic updater-service workflow:
