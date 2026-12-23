@@ -589,11 +589,21 @@ where
         staging_root,
     )?;
 
-    // Project Milan V1 currently has no linker-patch outputs. Keep this stage conditional\n    // so the base installer does not require an unrelated merge implementation.\n    let linker_files = if context.capabilities.linker_patch_merge {\n        merge_linker_patches(staging_root, context.plan)?\n    } else {\n        Vec::new()\n    };
+    // Project Milan V1 currently has no linker-patch outputs. Keep this stage conditional
+    // so the base installer does not require an unrelated merge implementation.
+    let linker_files = if context.capabilities.linker_patch_merge {
+        merge_linker_patches(staging_root, context.plan)?
+    } else {
+        Vec::new()
+    };
     crate::final_validation::verify_declared_extra_files(staging_root, &linker_files)?;
     context.codec.run_milan_autotoc(staging_root)?;
     validate_project_milan_target(staging_root)?;
-    let target_finalization_files = if context.capabilities.bink_bypass {\n        install_bink_bypass(staging_root, context.plan)?\n    } else {\n        Vec::new()\n    };
+    let target_finalization_files = if context.capabilities.bink_bypass {
+        install_bink_bypass(staging_root, context.plan)?
+    } else {
+        Vec::new()
+    };
     crate::final_validation::verify_declared_extra_files(staging_root, &target_finalization_files)?;
 
     let mut required_extra_files = linker_files.clone();
