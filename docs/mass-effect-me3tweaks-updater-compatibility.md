@@ -83,14 +83,14 @@ After validation, each changed or cloned file is staged at its final relative pa
 
 ## Ferrum integration requirements
 
-- Use MD5 for all upstream-compatible file and compressed-payload hash fields. SHA-256 must not replace these fields.
+- Use MD5 for all upstream-compatible file and compressed-payload hash fields. SHA-256 must not replace these fields. Ferrum's separate approval-plan fingerprint uses SHA-256 and is not sent to ME3Tweaks.
 - Preserve the upstream update-code, XML manifest, folder, relative-path, LZMA, size and timestamp semantics.
 - Support the same local content reuse before downloading.
 - Support a four-download concurrency limit unless a compatibility test demonstrates a different upstream constraint.
 - Report the true incremental download size and per-file progress.
 - Stage all changed files before applying any of them.
 - Keep explicit user approval before mutating an installation, as required by Ferrum's product policy.
-- Keep Ferrum's safety improvements (path traversal rejection, symlink checks, safe staging and rollback) without changing upstream wire compatibility.
+- Keep Ferrum's safety improvements (path traversal rejection, symlink checks, safe staging and rollback) without changing upstream wire compatibility. Bind approval to the exact XML response and complete local inventory so any change after review requires a fresh check.
 - Do not require a Ferrum-specific `.ferrum-lmp-version` marker to determine upstream version state. Use the installed mod's actual version metadata and the updater response.
 - Do not silently interpret an unrecognised installed file as disposable. The upstream delete calculation must be constrained to the managed LMP/mod root and reviewed as part of the proposed update.
 
