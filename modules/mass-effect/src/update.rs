@@ -305,7 +305,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     let local_files = collect_local_files(&root)?;
     let mut local_by_path = BTreeMap::new();
     for file in &local_files { local_by_path.insert(file.path.to_lowercase(), file); }
-    let server_paths: BTreeSet<String> = manifest.files.iter().map(|f| f.path.to_lowercase()).collect();
+    let server_paths: BTreeSet<String> = manifest.files.iter().map(|f| f.path.clone()).collect();
 
     let version_cmp = compare_versions(&manifest.version, installed_version);
     let version_current = !force && matches!(version_cmp, Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal));
@@ -328,7 +328,15 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
         let mut local_source = None;
         if let Some(local) = existing_at_path {
             if local.md5.eq_ignore_ascii_case(&server_file.md5) {
-                state = "unchanged";
+                if local.path == server_file.path {
+                    state = "unchanged";
+                } else {
+                    // Windows treats these paths as equivalent; on Linux the
+                    // case-sensitive game filesystem needs the server's exact spelling.
+                    state = "reuse_local";
+                    local_source = Some(local.path.clone());
+                    reused_files += 1;
+                }
             }
         }
         if state == "download" {
@@ -352,18 +360,18 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
 
     let mut deletions = Vec::new();
     for blacklisted in &manifest.blacklisted_files {
-        if local_by_path.contains_key(&blacklisted.to_lowercase()) {
-            deletions.push(blacklisted.clone());
+        if let Some(local) = local_by_path.get(&blacklisted.to_lowercase()) {
+            deletions.push(local.path.clone());
         }
     }
     for local in &local_files {
-        if !server_paths.contains(&local.path.to_lowercase())
-            && !deletions.iter().any(|p| p.eq_ignore_ascii_case(&local.path)) {
+        if !server_paths.contains(&local.path)
+            && !deletions.iter().any(|p| p == &local.path) {
             deletions.push(local.path.clone());
         }
     }
     deletions.sort_by_key(|p| p.to_lowercase());
-    deletions.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    deletions.dedup();
     let delete_file_md5: BTreeMap<String, String> = deletions.iter().filter_map(|path| {
         local_by_path.get(&path.to_lowercase()).map(|file| (path.clone(), file.md5.clone()))
     }).collect();
@@ -544,10 +552,20 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
             if status.state == "reuse_local" {
                 let source = status.local_source.as_deref().ok_or("local reuse operation has no source")?;
                 let source_path = checked_target(&root, source)?;
+                let expected = manifest.files.iter().find(|file| file.path.eq_ignore_ascii_case(&status.path))
+                    .ok_or_else(|| format!("missing manifest entry for local clone {}", status.path))?;
+                let (source_hash, _) = md5_file(&source_path)?;
+                if !source_hash.eq_ignore_ascii_case(&expected.md5) {
+                    return Err(format!("local reuse source changed after review: {source}"));
+                }
                 let staged = stage.join("new").join(safe_relative(&status.path)?);
                 let parent = staged.parent().ok_or("staged clone path has no parent")?;
                 fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 fs::copy(&source_path, &staged).map_err(|e| format!("cannot stage local clone {}: {e}", status.path))?;
+                let (staged_hash, _) = md5_file(&staged)?;
+                if !staged_hash.eq_ignore_ascii_case(&expected.md5) {
+                    return Err(format!("staged local clone failed MD5 verification: {}", status.path));
+                }
             }
         }
 
