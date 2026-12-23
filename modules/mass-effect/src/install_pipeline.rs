@@ -575,6 +575,27 @@ mod tests {
         ))
     }
 
+    #[test]
+    fn rejects_target_inside_or_around_the_game_source() {
+        let root = temp_root();
+        let game = root.join("Game");
+        fs::create_dir_all(game.join("LMP")).unwrap();
+        assert!(ensure_target_separate_from_sources(&game.join("LMP"), &game, None).is_err());
+        assert!(ensure_target_separate_from_sources(&root, &game, None).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_target_overlapping_the_vanilla_backup() {
+        let root = temp_root();
+        let game = root.join("Game");
+        let backup = root.join("Backup");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(backup.join("LMP")).unwrap();
+        assert!(ensure_target_separate_from_sources(&backup.join("LMP"), &game, Some(&backup)).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     fn plan(bytes: &[u8]) -> MilanInstallPlan {
         MilanInstallPlan {
             preflight: ManifestPreflight {
