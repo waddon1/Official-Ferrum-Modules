@@ -230,8 +230,8 @@ pub struct ExecutionCapabilities {
     /// Optional capability: upstream Project Milan V1 currently has no linker-patch outputs.
     pub linker_patch_merge: bool,
     pub autotoc: bool,
-    /// Optional best-effort capability; upstream invokes Bink installation without throwing on failure.
-    pub bink_bypass: bool,
+    /// Required for a functional LMP install: the Bink ASI loader, MilanHost ASI and Wine VC runtime.
+    pub lmp_native_support: bool,
 }
 
 impl MilanInstallPlan {
@@ -252,6 +252,7 @@ impl MilanInstallPlan {
         if !capabilities.lmp_licensee_conversion { return Err("install plan requires LMP licensee conversion".into()); }
         if !capabilities.project_milan_mod_installer { return Err("install plan requires the Project Milan mod installer".into()); }
         if !capabilities.autotoc { return Err("install plan requires AutoTOC support".into()); }
+        if !capabilities.lmp_native_support { return Err("install plan requires the verified Bink/MilanHost native support bundle".into()); }
         Ok(())
     }
 }
@@ -800,13 +801,13 @@ mod tests {
             project_milan_mod_installer: true,
             linker_patch_merge: true,
             autotoc: true,
-            bink_bypass: true,
+            lmp_native_support: true,
         };
         assert!(plan.validate_capabilities(capabilities).unwrap_err().contains("package codec"));
     }
 
     #[test]
-    fn linker_merge_and_bink_bypass_are_optional_for_milan_v1() {
+    fn linker_merge_is_optional_for_milan_v1_when_native_support_is_available() {
         let plan = MilanInstallPlan {
             preflight: ManifestPreflight {
                 delta_version: 0.2, delta_count: 0, slash_version: 0.3,
@@ -825,9 +826,34 @@ mod tests {
             project_milan_mod_installer: true,
             linker_patch_merge: false,
             autotoc: true,
-            bink_bypass: false,
+            lmp_native_support: true,
         };
         assert!(plan.validate_capabilities(capabilities).is_ok());
+    }
+
+    #[test]
+    fn refuses_install_without_required_milan_host_native_support() {
+        let plan = MilanInstallPlan {
+            preflight: ManifestPreflight {
+                delta_version: 0.2, delta_count: 0, slash_version: 0.3,
+                slash_build_count: 0, slash_patch_count: 0, slash_deletion_count: 0,
+                final_file_count: 0, verified_delta_files: 0,
+                verified_slash_payloads: 0, verified_slash_deltas: 0,
+            },
+            delta_operations: vec![],
+            slash_operations: vec![],
+            final_files: vec![],
+        };
+        let capabilities = ExecutionCapabilities {
+            package_codec: true,
+            tlk_xml_v1_codec: true,
+            lmp_licensee_conversion: true,
+            project_milan_mod_installer: true,
+            linker_patch_merge: false,
+            autotoc: true,
+            lmp_native_support: false,
+        };
+        assert!(plan.validate_capabilities(capabilities).unwrap_err().contains("Bink/MilanHost"));
     }
 
     #[test]
