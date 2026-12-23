@@ -468,7 +468,12 @@ where
     let mut source_xml = std::io::Cursor::new(xml);
     let mut patched_xml = std::io::Cursor::new(Vec::new());
     crate::installer::apply_verified_raw_delta(&mut source_xml, patch, &mut patched_xml, expected)?;
-    compress_tlk_xml_v1(codec, patched_xml.get_ref())
+    let encoded = compress_tlk_xml_v1(codec, patched_xml.get_ref())?;
+    let round_trip_xml = decompress_tlk_xml_v1(codec, &encoded)?;
+    if round_trip_xml != *patched_xml.get_ref() {
+        return Err("re-encoded TLK does not preserve the patched canonical tlk-xml-v1 document".into());
+    }
+    Ok(encoded)
 }
 
 #[cfg(test)]
