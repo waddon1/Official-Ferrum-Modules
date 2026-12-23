@@ -806,6 +806,7 @@ mod tests {
                 root: backup.clone(),
                 path: std::path::PathBuf::from("resolved/base.bin"),
                 effective_size: 4,
+                expected_md5s: vec![format!("{:x}", Md5::digest(b"base"))],
             },
         )].into_iter().collect();
         execute_scheduled_raw_builds_with_sources(
