@@ -13,6 +13,7 @@ pub mod final_validation;
 pub mod install_plan;
 pub mod install_pipeline;
 pub mod licensee;
+pub mod linker_patches;
 pub mod delta_executor;
 pub mod copy_manifest;
 pub mod upstream_manifest;
