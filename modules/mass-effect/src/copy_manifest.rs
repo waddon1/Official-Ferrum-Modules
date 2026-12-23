@@ -37,6 +37,8 @@ pub struct CopyPlanOptions {
     pub localizations: Vec<String>,
     /// Files installed by the Project Milan mod; these must not be copied from LE3.
     pub mod_outputs: Vec<String>,
+    /// MilanDelta destination filenames; patched files cannot be left in LE3 for slash builds.
+    pub delta_filenames: Vec<String>,
     /// Slash-generation mode: retain unmodified basegame TFC sources outside staging.
     pub leave_basegame_tfcs_in_source: bool,
 }
@@ -65,6 +67,7 @@ impl CopyPlan {
         let mut indices = HashMap::new();
         let mut unavailable = std::collections::BTreeSet::<String>::new();
         let mod_outputs: std::collections::HashSet<String> = options.mod_outputs.iter().map(|x| key_path(x)).collect();
+        let delta_filenames: std::collections::HashSet<String> = options.delta_filenames.iter().map(|x| x.to_ascii_lowercase()).collect();
         for manifest in manifests {
             let src = valid(&manifest.source_subfolder)?;
             let dst = valid(&manifest.destination_subfolder)?;
@@ -168,7 +171,8 @@ impl CopyPlan {
         for copy in plan.copies.drain(..) {
             let key = key_path(&copy.destination.to_string_lossy());
             if mod_outputs.contains(&key) { continue; }
-            if options.leave_basegame_tfcs_in_source && is_basegame_tfc(&copy.destination) {
+            let filename = copy.destination.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_ascii_lowercase();
+            if options.leave_basegame_tfcs_in_source && is_basegame_tfc(&copy.destination) && !delta_filenames.contains(&filename) {
                 plan.left_in_source.push(copy);
             } else {
                 retained.push(copy);
@@ -239,7 +243,10 @@ pub struct ResolvedPlannedCopy {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ResolvedCopyPlan {
+    /// Files copied into the standalone target.
     pub copies: Vec<ResolvedPlannedCopy>,
+    /// TFCs retained in the original LE3 tree for slash generation; never staged.
+    pub left_in_source: Vec<ResolvedPlannedCopy>,
     pub unavailable_languages: Vec<String>,
     pub modified_optional_localizations: Vec<String>,
 }
@@ -286,6 +293,27 @@ pub fn resolve_copy_sources(
                 } else {
                     required_errors.push(format!("cannot identify language for {}: {problem}", copy.destination.display()));
                 }
+            }
+            Err(problem) => required_errors.push(problem),
+        }
+    }
+
+    for copy in &plan.left_in_source {
+        let relative = copy.source.to_string_lossy().replace('\\', "/");
+        match resolve_vanilla_source(game_root, backup_root, &relative, database, extra_unchecked, mem_marker) {
+            Ok(source) => {
+                let source_root = if source.origin == VanillaSourceOrigin::Backup {
+                    backup_root_canonical.as_ref().ok_or("resolver returned a backup source without a backup root")?.clone()
+                } else {
+                    game_root_canonical.clone()
+                };
+                resolved.left_in_source.push(ResolvedPlannedCopy {
+                    destination: copy.destination.clone(),
+                    source: copy.source.clone(),
+                    source_root,
+                    source_length: source.length,
+                    source_origin: source.origin,
+                });
             }
             Err(problem) => required_errors.push(problem),
         }
