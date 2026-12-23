@@ -29,7 +29,7 @@ For each LE3 file copied into the new LMP target, the effective order is:
 2. Apply a MilanDelta entry against the original LE3 data, if present.
 3. For package files, decompress with LEC, verify decompressed source size and SHA-256, apply JPatch, verify patched size and SHA-256, open the patched package with its real destination path, and save it through LEC compressed.
 4. For raw files, apply JPatch to raw bytes. If the entry declares `tlk-xml-v1`, convert the source TLK to the canonical XML representation before hashing/patching and convert the patched XML back to a compressed TLK afterwards.
-5. Apply the LMP licensee conversion where `LMPLicensee.AppliesTo` says it applies.
+5. Apply Project Milan's package licensee conversion to every staged `.pcc` file: set byte `0x06` to `206`, then strip a trailing `LECL` trailer when present.
 6. Apply any slash patch against the already converted final LMP file.
 7. Write the resulting file to the staging/destination tree.
 
@@ -82,6 +82,12 @@ The upstream converter uses LEC's `ME2ME3TalkFile` to read the compressed TLK an
 - no tool-version metadata or generated comments.
 
 On conversion back, the root must be `tlkFile`; each `String` is read in document order as an integer `id` plus element text. LEC's `HuffmanCompression.SaveToTlkStream` produces the compressed TLK. Do not replace this with a generic XML serializer or reorder entries: the XML bytes are the delta input and must be deterministic.
+
+## LMP licensee conversion contract
+
+The current upstream reference is `ProjectMilanCore/MilanLicensee.cs` in [ME3Tweaks/ProjectMilan](https://github.com/ME3Tweaks/ProjectMilan/blob/db1160f42e1e39c33c7ee286dae0d16dc81ac977/ProjectMilanCore/MilanLicensee.cs). `RunPipeline` enumerates every `*.pcc` under the target tree, writes `MEPackage.LMPLicenseeVersion` (`206`) at byte offset `0x06`, then checks the final four bytes for the ASCII `LECL` marker. If present, it reads the signed 32-bit little-endian payload length from eight bytes before EOF and truncates the payload, length field, and marker (`payload length + 8` bytes total). The source's separate `SetGame` helper accepts only LE3/LMP package licensee values (`205`/`206`); the bulk pipeline itself performs the conversion and LECL stripping.
+
+Ferrum's `licensee.rs` mirrors this staged-tree transformation, rejects symbolic links and unsupported package licensee bytes, validates trailer lengths before truncation, and reports converted package/trailer counts. It must run only against the unpublished transaction staging tree. This is based on the current Project Milan source; fixture comparisons against actual LE3/LMP packages remain necessary.
 
 ## Current Ferrum implementation boundary
 
