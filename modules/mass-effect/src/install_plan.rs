@@ -215,8 +215,14 @@ impl MilanInstallPlan {
         if self.delta_operations.iter().any(|op| op.preprocessing == Some(DeltaPreprocessing::TlkXmlV1)) && !capabilities.tlk_xml_v1_codec {
             return Err("install plan requires the TLK XML v1 codec".into());
         }
-        if self.slash_operations.iter().any(|op| matches!(op, SlashOperation::Patch(p) if p.mode == SlashPatchMode::Package)) && !capabilities.package_codec {
-            return Err("install plan requires an Unreal package codec for package-mode slash patches".into());
+        let has_delta_packages = self.delta_operations.iter().any(|op| {
+            Path::new(&op.filename).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("pcc"))
+        });
+        let has_slash_packages = self.slash_operations.iter().any(|op| {
+            matches!(op, SlashOperation::Patch(p) if p.mode == SlashPatchMode::Package)
+        });
+        if (has_delta_packages || has_slash_packages) && !capabilities.package_codec {
+            return Err("install plan requires an Unreal package codec for package-mode delta or slash patches".into());
         }
         if !capabilities.lmp_licensee_conversion { return Err("install plan requires LMP licensee conversion".into()); }
         if !capabilities.project_milan_mod_installer { return Err("install plan requires the Project Milan mod installer".into()); }
@@ -377,6 +383,39 @@ mod tests {
         assert!(verify_manifest_signature(&signable, &"0".repeat(64), "test").is_err());
         assert_eq!(signature.len(), 64);
     }
+    #[test]
+    fn requires_package_codec_for_milan_delta_pcc_operations() {
+        let plan = MilanInstallPlan {
+            preflight: ManifestPreflight {
+                delta_version: 0.2, delta_count: 1, slash_version: 0.3,
+                slash_build_count: 0, slash_patch_count: 0, slash_deletion_count: 0,
+                final_file_count: 0, verified_delta_files: 1,
+                verified_slash_payloads: 0, verified_slash_deltas: 0,
+            },
+            delta_operations: vec![DeltaOperation {
+                filename: "BioGame/test.pcc".into(),
+                patch_path: PathBuf::from("patches/test.jpd"),
+                verification: DeltaVerification {
+                    source_size: 1, source_sha256: "a".repeat(64),
+                    destination_size: 1, destination_sha256: "b".repeat(64),
+                },
+                preprocessing: None,
+            }],
+            slash_operations: vec![],
+            final_files: vec![],
+        };
+        let capabilities = ExecutionCapabilities {
+            package_codec: false,
+            tlk_xml_v1_codec: true,
+            lmp_licensee_conversion: true,
+            project_milan_mod_installer: true,
+            linker_patch_merge: true,
+            autotoc: true,
+            bink_bypass: true,
+        };
+        assert!(plan.validate_capabilities(capabilities).unwrap_err().contains("package codec"));
+    }
+
     #[test]
     fn delta_preprocessing_is_explicit() {
         assert_eq!(Some(DeltaPreprocessing::TlkXmlV1), Some(DeltaPreprocessing::TlkXmlV1));
