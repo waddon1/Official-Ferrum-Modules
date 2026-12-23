@@ -412,6 +412,80 @@ mod tests {
     }
 
     #[test]
+    fn typed_raw_slash_plan_builds_and_verifies_in_transaction_staging() {
+        let payload = root("typed-plan-payload");
+        let staging = root("typed-plan-staging");
+        fs::create_dir_all(&payload).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(payload.join("piece.bin"), b"DATA").unwrap();
+        let digest = digest(b"DATA");
+        let operations = vec![crate::install_plan::SlashOperation::Build(
+            crate::install_plan::SlashBuildOperation {
+                filename: "BioGame/output.bin".into(),
+                sources: vec![crate::install_plan::SlashBuildSource {
+                    filename: "piece.bin".into(), is_payload: true, size: 4,
+                }],
+                segments: vec![crate::install_plan::SlashBuildSegment {
+                    source_index: 0, offset: 0, length: 4,
+                }],
+                destination_size: 4,
+                destination_sha256: digest.clone(),
+            }
+        )];
+        let final_files = vec![crate::install_plan::FinalFileExpectation {
+            filename: "BioGame/output.bin".into(),
+            size: 4,
+            sha256: digest.clone(),
+            md5: None,
+        }];
+        let result = execute_supported_raw_slash_operations(
+            &operations, &final_files, &payload, &staging,
+        ).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(fs::read(staging.join("BioGame/output.bin")).unwrap(), b"DATA");
+        fs::remove_dir_all(payload).unwrap();
+        fs::remove_dir_all(staging).unwrap();
+    }
+
+    #[test]
+    fn typed_slash_plan_rejects_package_patch_before_any_build_output() {
+        let payload = root("typed-plan-package-payload");
+        let staging = root("typed-plan-package-staging");
+        fs::create_dir_all(&payload).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(payload.join("piece.bin"), b"DATA").unwrap();
+        let operations = vec![
+            crate::install_plan::SlashOperation::Build(crate::install_plan::SlashBuildOperation {
+                filename: "BioGame/output.bin".into(),
+                sources: vec![crate::install_plan::SlashBuildSource {
+                    filename: "piece.bin".into(), is_payload: true, size: 4,
+                }],
+                segments: vec![crate::install_plan::SlashBuildSegment {
+                    source_index: 0, offset: 0, length: 4,
+                }],
+                destination_size: 4,
+                destination_sha256: digest(b"DATA"),
+            }),
+            crate::install_plan::SlashOperation::Patch(crate::install_plan::SlashPatchOperation {
+                filename: "BioGame/package.pcc".into(),
+                patch_path: PathBuf::from("package.jpd"),
+                mode: crate::install_plan::SlashPatchMode::Package,
+                compressed: false,
+                source_file_size: 10,
+                source_file_sha256: "a".repeat(64),
+                verification: crate::installer::DeltaVerification {
+                    source_size: 10, source_sha256: "b".repeat(64),
+                    destination_size: 11, destination_sha256: "c".repeat(64),
+                },
+            }),
+        ];
+        assert!(execute_supported_raw_slash_operations(&operations, &[], &payload, &staging).is_err());
+        assert!(!staging.join("BioGame/output.bin").exists());
+        fs::remove_dir_all(payload).unwrap();
+        fs::remove_dir_all(staging).unwrap();
+    }
+
+    #[test]
     fn rejects_traversal_paths() { assert!(validate_relative_path("../outside").is_err()); }
 
     #[test]
