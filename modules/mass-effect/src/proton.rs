@@ -13,43 +13,56 @@ pub struct SteamProtonSelection {
     pub tool_name: String,
     pub selection_source: String,}
 
-/// Resolve the selected Proton version for Steam App ID 1328670.
-/// Explicit per-game mapping wins over the global mapping. When Steam omits
-/// both (its modern "Default" behaviour), use the version recorded in the
-/// game's existing prefix; if that cannot be resolved, fail rather than guess.
+/// Resolve a Proton version explicitly selected by Steam for App ID 1328670.
+/// A missing mapping means Steam's built-in "Default" selection. Its actual
+/// runtime choice is not reliably represented by config.vdf, so this resolver
+/// refuses to substitute a stale prefix version or guess a Proton release.
 pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
-    for steam_root in steam_roots() {
-        let libraries = steam_libraries(&steam_root);
-        for library in libraries {
-            let compat_data = library.join("steamapps/compatdata").join(LMP_GAME_APP_ID);
-            let config = read_compat_mapping(&steam_root.join("config/config.vdf"));
-            let (tool, source) = if let Some(tool) = config.get(LMP_GAME_APP_ID) {
-                (tool.clone(), "per-game Steam compatibility selection")
-            } else if let Some(tool) = config.get("0") {
-                (tool.clone(), "Steam global default compatibility selection")
-            } else {
-                let version_file = compat_data.join("version");
-                let Ok(version) = fs::read_to_string(&version_file) else { continue; };
-                (version.trim().to_owned(), "last Proton version recorded by this game's Steam prefix")
-            };
-            let proton = find_tool_directory(&steam_root, &libraries, &tool).ok_or_else(|| format!(
-                "Steam selected Proton tool '{tool}', but its installed Proton executable could not be located."
-            ))?;
-            let executable = proton.join("proton");
-            if !executable.is_file() {
-                return Err(format!("selected Proton tool has no proton launcher: {}", executable.display()));
-            }
-            return Ok(SteamProtonSelection {
-                steam_root,
-                steam_library: library,
-                proton_executable: executable,
-                compat_data_path: compat_data,
-                tool_name: tool,
-                selection_source: source.to_owned(),
-            });
-        }
+    let roots = steam_roots();
+    if roots.is_empty() {
+        return Err("Steam installation was not found. Install Steam or select a Proton executable manually.".into());
     }
-    Err(format!("Could not find a Steam installation and existing compatdata prefix for App ID {LMP_GAME_APP_ID}. Install and launch Legendary Edition through Steam once, then retry."))
+    let mut last_error = None;
+    for steam_root in roots {
+        let libraries = steam_libraries(&steam_root);
+        let config = read_compat_mapping(&steam_root.join("config/config.vdf"));
+        let (tool, source) = if let Some(tool) = config.get(LMP_GAME_APP_ID) {
+            (tool.clone(), "per-game Steam compatibility selection")
+        } else if let Some(tool) = config.get("0") {
+            (tool.clone(), "Steam global compatibility-tool override")
+        } else {
+            last_error = Some(format!(
+                "Steam is using its built-in Default Proton selection for App ID {LMP_GAME_APP_ID}. Steam does not expose that resolved runtime reliably in config.vdf. Ferrum will not guess from the prefix's last-used version; choose a Proton version explicitly in Steam or select its executable in Ferrum."
+            ));
+            continue;
+        };
+        let proton = find_tool_directory(&steam_root, &libraries, &tool).ok_or_else(|| format!(
+            "Steam selected Proton tool '{tool}', but its installed Proton executable could not be located."
+        ))?;
+        let executable = proton.join("proton");
+        if !executable.is_file() {
+            return Err(format!("selected Proton tool has no proton launcher: {}", executable.display()));
+        }
+        // Compatdata is per Steam library. Prefer the library containing the
+        // game; if Steam moved the game, the configured tool still resolves
+        // independently of this path and the caller supplies Ferrum's prefix.
+        let steam_library = libraries.iter()
+            .find(|library| library.join("steamapps/compatdata").is_dir())
+            .cloned()
+            .unwrap_or_else(|| steam_root.clone());
+        let compat_data_path = steam_library.join("steamapps/compatdata").join(LMP_GAME_APP_ID);
+        return Ok(SteamProtonSelection {
+            steam_root,
+            steam_library,
+            proton_executable: executable,
+            compat_data_path,
+            tool_name: tool,
+            selection_source: source.to_owned(),
+        });
+    }
+    Err(last_error.unwrap_or_else(|| format!(
+        "Could not resolve a Steam Proton selection for App ID {LMP_GAME_APP_ID}."
+    )))
 }
 
 fn steam_roots() -> Vec<PathBuf> {
