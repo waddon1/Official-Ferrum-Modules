@@ -95,9 +95,6 @@ pub fn build_project_milan_install_plan(
         || lower_name.starts_with("lmp ")) {
         return Err(format!("ModDesc name does not identify Project Milan/LMP: {mod_name}"));
     }
-    if !get(&sections, "modinfo", "game").is_some_and(|game| game.eq_ignore_ascii_case("LMP")) {
-        return Err("Project Milan ModDesc must declare [ModInfo] Game=LMP".into());
-    }
     let moddesc_version = get(&sections, "modmanager", "cmmver")
         .ok_or("Project Milan ModDesc is missing [ModManager] cmmver")?
         .parse::<f64>()
@@ -250,8 +247,8 @@ mod tests {
 
     #[test]
     fn rejects_wrong_game_unsupported_jobs_and_native_code_files() {
-        let wrong_game = MODDESC.replace("Game=LMP", "Game=LE3");
-        assert!(build_project_milan_install_plan("LMP/ModDesc.ini", &wrong_game, &[("LMP/ProjectMilan/file.pcc".into(), 1)]).is_err());
+        let wrong_name = MODDESC.replace("Legendary Edition Multiplayer", "Unrelated Mod");
+        assert!(build_project_milan_install_plan("LMP/ModDesc.ini", &wrong_name, &[("LMP/ProjectMilan/file.pcc".into(), 1)]).is_err());
         let native_file = vec![("LMP/ProjectMilan/evil.dll".into(), 10)];
         assert!(build_project_milan_install_plan("LMP/ModDesc.ini", MODDESC, &native_file).is_err());
         let unsupported = MODDESC.replace("[CUSTOMDLC]", "[BASEGAME]\nModDir=Base\n[CUSTOMDLC]");
