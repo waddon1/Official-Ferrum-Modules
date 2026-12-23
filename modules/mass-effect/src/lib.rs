@@ -380,7 +380,7 @@ fn parse_modinfo(contents: &str) -> (Option<String>, Option<String>) {
     let mut section = String::new();
     let mut name = None;
     let mut version = None;
-    for raw in contents.trim_start_matches('\\u{feff}').lines() {
+    for raw in contents.trim_start_matches('\u{feff}').lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with(';') || line.starts_with('#') { continue; }
         if line.starts_with('[') && line.ends_with(']') {
@@ -498,7 +498,7 @@ mod tests {
         fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
         fs::create_dir_all(root.join("BioGame/DLC/DLC_MOD_LMP")).unwrap();
         fs::write(root.join("Binaries/Win64/MassEffect3.exe"), b"test executable").unwrap();
-        fs::write(root.join("BioGame/DLC/DLC_MOD_LMP/ModDesc.ini"), "[ModInfo]\\nModName=Legendary Edition Multiplayer\\nModVer=1.1").unwrap();
+        fs::write(root.join("BioGame/DLC/DLC_MOD_LMP/ModDesc.ini"), "[ModInfo]\nModName=Legendary Edition Multiplayer\nModVer=1.1").unwrap();
         let result = inspect_lmp_install(&root).unwrap();
         assert_eq!(result.status, "recognized");
         assert_eq!(result.version.as_deref(), Some("1.1"));
