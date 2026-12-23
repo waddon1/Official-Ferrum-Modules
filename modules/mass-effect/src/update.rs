@@ -323,20 +323,37 @@ pub fn check_update(root: &Path, installed_version: &str, update_code: u32, forc
     build_plan(root, installed_version, &manifest, force)
 }
 
-fn lzma_decompress_payload(payload: &[u8]) -> Result<Vec<u8>, String> {
+struct LimitedWriter {
+    bytes: Vec<u8>,
+    limit: u64,
+}
+impl Write for LimitedWriter {
+    fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
+        if (self.bytes.len() as u64).saturating_add(input.len() as u64) > self.limit {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "decompressed payload exceeds manifest size"));
+        }
+        self.bytes.extend_from_slice(input);
+        Ok(input.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+fn lzma_decompress_payload(payload: &[u8], expected_size: u64) -> Result<Vec<u8>, String> {
     let mut input = Cursor::new(payload);
-    let mut output = Vec::new();
+    let mut output = LimitedWriter { bytes: Vec::new(), limit: expected_size };
     lzma_rs::lzma_decompress(&mut input, &mut output)
         .map_err(|e| format!("ME3Tweaks LZMA payload could not be decompressed: {e}"))?;
-    Ok(output)
+    Ok(output.bytes)
 }
 
 fn download_one(client: &Client, manifest: &ServerManifest, file: &ServerFile) -> Result<Vec<u8>, String> {
     let url_path = file.path.replace('\\', "/");
     let url = format!("{UPDATE_STORAGE_ROOT}{}/{url_path}.lzma", manifest.folder);
-    let response = client.get(&url).send().map_err(|e| format!("download failed for {}: {e}", file.path))?
+    let mut response = client.get(&url).send().map_err(|e| format!("download failed for {}: {e}", file.path))?
         .error_for_status().map_err(|e| format!("download returned an HTTP error for {}: {e}", file.path))?;
-    let bytes = response.bytes().map_err(|e| format!("cannot read compressed payload for {}: {e}", file.path))?.to_vec();
+    let mut bytes = Vec::new();
+    response.take(file.compressed_size.saturating_add(1)).read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read compressed payload for {}: {e}", file.path))?;
     if bytes.len() as u64 != file.compressed_size {
         return Err(format!("compressed payload size mismatch for {}: expected {}, received {}", file.path, file.compressed_size, bytes.len()));
     }
@@ -344,7 +361,7 @@ fn download_one(client: &Client, manifest: &ServerManifest, file: &ServerFile) -
     if !actual_compressed_hash.eq_ignore_ascii_case(&file.compressed_md5) {
         return Err(format!("compressed payload MD5 mismatch for {}", file.path));
     }
-    let decompressed = lzma_decompress_payload(&bytes)?;
+    let decompressed = lzma_decompress_payload(&bytes, file.size)?;
     if decompressed.len() as u64 != file.size {
         return Err(format!("decompressed file size mismatch for {}: expected {}, received {}", file.path, file.size, decompressed.len()));
     }
@@ -364,6 +381,24 @@ fn timestamp_from_ticks(ticks: i64) -> Option<filetime::FileTime> {
     Some(filetime::FileTime::from_unix_time(seconds, nanos))
 }
 
+fn remove_empty_directories(root: &Path) {
+    fn visit(path: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(path) else { return false; };
+        let mut empty = true;
+        for entry in entries.flatten() {
+            let child = entry.path();
+            if child.is_dir() && !child.file_name().is_some_and(|name| name.to_string_lossy().starts_with(".ferrum-")) {
+                if !visit(&child) { empty = false; }
+            } else {
+                empty = false;
+            }
+        }
+        if empty { let _ = fs::remove_dir(path); }
+        empty
+    }
+    let _ = visit(root);
+}
+
 fn rollback(root: &Path, stage: &Path, changed: &[(PathBuf, Option<PathBuf>)]) {
     for (target, backup) in changed.iter().rev() {
         if let Some(backup) = backup {
@@ -373,19 +408,30 @@ fn rollback(root: &Path, stage: &Path, changed: &[(PathBuf, Option<PathBuf>)]) {
         }
     }
     let _ = fs::remove_dir_all(stage);
-    let _ = root;
+    remove_empty_directories(root);
 }
 
 /// Applies an exact upstream XML manifest after explicit approval. The plan is
 /// recalculated against disk before any network payload is accepted or changed.
 pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, approved: bool) -> Result<UpdateCheck, String> {
     if !approved { return Err("update application requires explicit user approval".into()); }
-    let manifest = parse_manifest(manifest_xml, {
-        let doc = Document::parse(manifest_xml).map_err(|e| e.to_string())?;
-        doc.root_element().children().find(|n| n.is_element() && n.tag_name().name() == "mod")
-            .and_then(|n| n.attribute("updatecode")).and_then(|v| v.parse::<u32>().ok())
-            .ok_or("updater manifest does not contain a classic update code")?
-    })?;
+    let document = Document::parse(manifest_xml).map_err(|e| format!("invalid reviewed updater XML: {e}"))?;
+    let code = document.root_element().children()
+        .filter(|n| n.is_element() && n.tag_name().name() == "mod")
+        .find_map(|n| n.attribute("updatecode").and_then(|v| v.parse::<u32>().ok()))
+        .ok_or("updater manifest does not contain a classic update code")?;
+    let manifest = parse_manifest(manifest_xml, code)?;
+    // Re-fetch before applying so a stale or caller-forged manifest cannot silently
+    // replace the server's currently published update plan after approval.
+    let current_manifest = fetch_manifest(code)?;
+    if current_manifest.xml.trim() != manifest_xml.trim() {
+        return Err("the ME3Tweaks update manifest changed after it was reviewed; check for updates again before approving".into());
+    }
+    let manifest = current_manifest;
+    let original_root_metadata = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect selected mod root: {e}"))?;
+    if original_root_metadata.file_type().is_symlink() || !original_root_metadata.is_dir() {
+        return Err("selected mod root must be a real directory, not a symbolic link".into());
+    }
     let plan = build_plan(root, installed_version, &manifest, true)?;
     if plan.status != "update_available" { return Err(format!("no applicable update: {}", plan.status)); }
     let root = root.canonicalize().map_err(|e| format!("cannot resolve LMP mod root: {e}"))?;
@@ -486,6 +532,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
         return Err(error);
     }
     let _ = fs::remove_dir_all(&stage);
+    remove_empty_directories(&root);
     let completed = build_plan(&root, &manifest.version, &manifest, false)?;
     Ok(completed)
 }
