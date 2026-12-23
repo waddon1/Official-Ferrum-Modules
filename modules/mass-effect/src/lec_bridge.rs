@@ -372,6 +372,29 @@ mod tests {
     use std::{os::unix::fs::PermissionsExt, time::{SystemTime, UNIX_EPOCH}};
 
     #[test]
+    fn autotoc_runs_only_on_a_separate_staged_target() {
+        let nonce=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("ferrum-lec-autotoc-{}-{nonce}",std::process::id()));
+        let game=root.join("game");
+        let target=root.join("staging");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let runner=root.join("fake-wine");
+        let helper=root.join("Ferrum.LecBridge.exe");
+        fs::write(&helper,b"fake helper").unwrap();
+        fs::write(&runner,"#!/bin/sh\n[ \"$2\" = autotoc ] || exit 3\nprintf 'OK TOC\\n'\n").unwrap();
+        let mut permissions=fs::metadata(&runner).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&runner,permissions).unwrap();
+
+        let codec=WineLecPackageCodec::new(&runner,&helper,&game,root.join("cache"));
+        codec.run_milan_autotoc(&target).unwrap();
+        let error=codec.run_milan_autotoc(&game).unwrap_err();
+        assert!(error.contains("overlaps the original LE3 installation"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn wine_adapter_passes_package_operation_and_round_trips_files() {
         let nonce=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let root=std::env::temp_dir().join(format!("ferrum-lec-adapter-{}-{nonce}",std::process::id()));
