@@ -68,6 +68,27 @@ fn ensure_parent_directories(root: &Path, relative: &str) -> Result<(), String> 
     Ok(())
 }
 
+
+
+fn create_temporary_output(destination: &Path, label: &str) -> Result<(PathBuf, File), String> {
+    for _ in 0..128 {
+        let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let temp = destination.with_file_name(format!(
+            ".{}.ferrum-{}-{}-{}",
+            destination.file_name().unwrap_or_default().to_string_lossy(),
+            label,
+            std::process::id(),
+            sequence
+        ));
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("cannot create temporary output {}: {error}", temp.display())),
+        }
+    }
+    Err(format!("could not allocate a unique temporary output beside {}", destination.display()))
+}
+
 fn hash_file(path: &Path) -> Result<(u64, String), String> {
     let mut file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
@@ -104,8 +125,7 @@ pub fn execute_raw_builds(builds: &[SlashBuild], payload_root: &Path, game_root:
 
         ensure_parent_directories(staging_root, &build.filename)?;
         let destination = checked_path(staging_root, &build.filename, false)?;
-        let temp = destination.with_file_name(format!(".{}.ferrum-tmp-{}", destination.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
-        let mut output = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e| format!("cannot create temporary output: {e}"))?;
+        let (temp, mut output) = create_temporary_output(&destination, "build")?;
 
         let outcome = (|| -> Result<SlashBuildResult, String> {
             for segment in &build.segments {
@@ -219,13 +239,7 @@ pub fn execute_raw_patches(
         let delta_path = checked_path(payload_root, &patch.delta, true)?;
         ensure_parent_directories(staging_root, &patch.filename)?;
         let destination = checked_path(staging_root, &patch.filename, false)?;
-        let temp = destination.with_file_name(format!(
-            ".{}.ferrum-patch-tmp-{}",
-            destination.file_name().unwrap_or_default().to_string_lossy(),
-            std::process::id()
-        ));
-        let mut output = OpenOptions::new().write(true).create_new(true).open(&temp)
-            .map_err(|e| format!("cannot create temporary slash patch output: {e}"))?;
+        let (temp, mut output) = create_temporary_output(&destination, "patch")?;
         let result = (|| -> Result<SlashBuildResult, String> {
             let mut source = File::open(&source_path).map_err(|e| format!("cannot open slash source: {e}"))?;
             let mut delta = File::open(&delta_path).map_err(|e| format!("cannot open slash delta: {e}"))?;
