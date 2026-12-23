@@ -63,8 +63,10 @@ impl WineLecPackageCodec {
         }
         fs::create_dir_all(&compat_data)
             .map_err(|error| format!("cannot create Ferrum-owned Proton compatdata directory {}: {error}", compat_data.display()))?;
-        if let (Ok(game_prefix), Ok(ferrum_prefix)) = (selection.compat_data_path.canonicalize(), compat_data.canonicalize()) {
-            if ferrum_prefix == game_prefix || ferrum_prefix.starts_with(&game_prefix) || game_prefix.starts_with(&ferrum_prefix) {
+        let compat_data = compat_data.canonicalize()
+            .map_err(|error| format!("cannot resolve Ferrum Proton compatdata directory: {error}"))?;
+        if let Ok(game_prefix) = selection.compat_data_path.canonicalize() {
+            if compat_data == game_prefix || compat_data.starts_with(&game_prefix) || game_prefix.starts_with(&compat_data) {
                 return Err("Ferrum Proton compatdata resolves to a path overlapping the game's Steam compatdata directory".into());
             }
         }
