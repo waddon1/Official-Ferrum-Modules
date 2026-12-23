@@ -413,6 +413,23 @@ mod tests {
     }
 
     #[test]
+    fn optional_localizations_and_drm_exceptions_match_upstream_rules() {
+        let root=temp();
+        fs::create_dir_all(root.join("Binaries")).unwrap();
+        let manifest=CopyManifest::new(
+            "Binaries",
+            "Binaries",
+            vec!["missing.dll".into(),"Activation.dll".into(),"Voice_FRA.pcc".into(),"Voice_INT.pcc".into()],
+        );
+        let plan=CopyPlan::build(&root,&[manifest], |_| true).unwrap();
+        assert_eq!(plan.missing_required,vec!["missing.dll","Voice_INT.pcc"]);
+        assert_eq!(plan.skipped_drm_files,vec!["Activation.dll"]);
+        assert_eq!(plan.missing_optional_localizations,vec!["Voice_FRA.pcc"]);
+        assert_eq!(plan.unavailable_languages,vec!["FRA"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn stages_copy_without_touching_source_and_refuses_overwrite() {
         let root=temp(); let src=root.join("src"); let dst=root.join("dst"); fs::create_dir_all(&src).unwrap(); fs::create_dir_all(&dst).unwrap();
         fs::write(src.join("a"),b"original").unwrap(); let c=PlannedCopy{source:"a".into(),destination:"nested/a".into()};
