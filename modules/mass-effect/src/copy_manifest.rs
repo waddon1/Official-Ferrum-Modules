@@ -183,7 +183,7 @@ impl CopyPlan {
     /// must search both the installed LE3 files and the verified LE3 backup.
     /// If any optional file in a language has no vanilla source, every copied
     /// localization for that language is removed from the plan.
-    pub fn validate_optional_localization_sources<F, G>(
+    pub fn validate_optional_localization_sources<G>(
         &mut self,
         mut try_vanilla_source: G,
     ) -> Result<(), String>
@@ -400,11 +400,7 @@ mod tests {
         fs::write(root.join("Cooked/Core_FRA.pcc"), b"localized-core").unwrap();
         fs::write(root.join("Cooked/Voice_FRA.pcc"), b"modified-voice").unwrap();
         let manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec!["Core.pcc".into(),"Voice_FRA.pcc".into()]);
-        let options=CopyPlanOptions {
-            localizations: vec!["FRA".into()],
-            optional_localizations: vec!["Voice_FRA.pcc".into()],
-            ..Default::default()
-        };
+        let options=CopyPlanOptions { localizations: vec!["FRA".into()], ..Default::default() };
         let mut plan=CopyPlan::build_with_options(&root,&[manifest],&options, |_| true).unwrap();
         plan.validate_optional_localization_sources(
             |path| if path.ends_with("Voice_FRA.pcc") { Err("no backup".into()) } else { Ok(()) },
