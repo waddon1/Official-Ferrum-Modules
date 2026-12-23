@@ -202,7 +202,7 @@ mod tests {
             filename: "final.bin".into(),
             size: 8,
             sha256: format!("{:x}", Sha256::digest(b"complete")),
-            md5: Some(format!("{:x}", md5::compute(b"complete"))),
+            md5: Some(format!("{:x}", md5::Md5::digest(b"complete"))),
         };
         transaction.commit_verified(&[expectation]).unwrap();
         assert_eq!(fs::read(target.join("final.bin")).unwrap(), b"complete");
