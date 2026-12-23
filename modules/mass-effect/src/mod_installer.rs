@@ -5,10 +5,11 @@
 //! game-relative output paths. Archive extraction and the post-file-installed
 //! callback are deliberately separate from this pure planning layer.
 
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModInstallFile {
     /// Path inside the imported archive, relative to its archive root.
     pub source_path: String,
@@ -17,7 +18,7 @@ pub struct ModInstallFile {
     pub size: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModInstallPlan {
     pub mod_name: String,
     pub mod_version: Option<String>,
