@@ -291,6 +291,7 @@ pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
 
 fn read_lmp_version(root: &Path) -> (Option<String>, Option<String>) {
     let candidates = [
+        ".ferrum-lmp-version",
         "LMPVersion.txt",
         "LMP.version",
         "lmp.version",
