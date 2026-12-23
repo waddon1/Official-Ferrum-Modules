@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs,
+    io::{Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -120,6 +121,76 @@ pub struct ManifestPreflight {
     pub verified_delta_files: usize,
     pub verified_slash_payloads: usize,
     pub verified_slash_deltas: usize,
+}
+
+
+/// Expected hashes and sizes for one signed MilanDelta entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeltaVerification {
+    pub source_size: u64,
+    pub source_sha256: String,
+    pub destination_size: u64,
+    pub destination_sha256: String,
+}
+
+fn hash_seekable<R: Read + Seek>(stream: &mut R) -> Result<(u64, String), String> {
+    let original = stream.stream_position().map_err(|e| format!("cannot inspect stream position: {e}"))?;
+    let size = stream.seek(SeekFrom::End(0)).map_err(|e| format!("cannot inspect stream size: {e}"))?;
+    stream.seek(SeekFrom::Start(0)).map_err(|e| format!("cannot rewind stream: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = stream.read(&mut buffer).map_err(|e| format!("cannot hash stream: {e}"))?;
+        if count == 0 { break; }
+        hasher.update(&buffer[..count]);
+    }
+    stream.seek(SeekFrom::Start(original)).map_err(|e| format!("cannot restore stream position: {e}"))?;
+    Ok((size, format!("{:x}", hasher.finalize())))
+}
+
+/// Apply a raw-file MilanDelta after verifying its source and resulting bytes.
+///
+/// The output must be an empty seekable stream. Callers should provide a
+/// temporary file in the destination filesystem and only publish it after
+/// this function succeeds. Package entries require the separate Unreal
+/// package decompress/recompress path; TLK XML entries require TLK conversion.
+pub fn apply_verified_raw_delta<S, P, W>(
+    source: &mut S,
+    patch: &mut P,
+    output: &mut W,
+    expected: &DeltaVerification,
+) -> Result<(), String>
+where
+    S: Read + Seek,
+    P: Read + Seek,
+    W: Read + Write + Seek,
+{
+    if !valid_hex(&expected.source_sha256, 64) || !valid_hex(&expected.destination_sha256, 64) {
+        return Err("MilanDelta source or destination SHA-256 is malformed".into());
+    }
+    let (source_size, source_hash) = hash_seekable(source)?;
+    if source_size != expected.source_size {
+        return Err(format!("MilanDelta source size mismatch: expected {}, found {source_size}", expected.source_size));
+    }
+    if !source_hash.eq_ignore_ascii_case(&expected.source_sha256) {
+        return Err(format!("MilanDelta source SHA-256 mismatch: expected {}, found {source_hash}", expected.source_sha256));
+    }
+    let output_size = output.seek(SeekFrom::End(0)).map_err(|e| format!("cannot inspect output stream: {e}"))?;
+    if output_size != 0 {
+        return Err("MilanDelta output stream must be empty".into());
+    }
+    source.seek(SeekFrom::Start(0)).map_err(|e| format!("cannot rewind MilanDelta source: {e}"))?;
+    output.seek(SeekFrom::Start(0)).map_err(|e| format!("cannot rewind MilanDelta output: {e}"))?;
+    crate::jpatch::apply_jpatch(source, patch, output)?;
+
+    let (actual_size, actual_hash) = hash_seekable(output)?;
+    if actual_size != expected.destination_size {
+        return Err(format!("MilanDelta destination size mismatch: expected {}, found {actual_size}", expected.destination_size));
+    }
+    if !actual_hash.eq_ignore_ascii_case(&expected.destination_sha256) {
+        return Err(format!("MilanDelta destination SHA-256 mismatch: expected {}, found {actual_hash}", expected.destination_sha256));
+    }
+    Ok(())
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -365,6 +436,41 @@ pub fn preflight_milan_delta(milan_delta_root: &Path) -> Result<ManifestPrefligh
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn applies_raw_delta_only_after_source_and_destination_verification() {
+        use std::io::Cursor;
+        let source_bytes = b"abc".to_vec();
+        let patch_bytes = vec![crate::jpatch::ESC, crate::jpatch::MOD, b'x', b'y', b'z'];
+        let expected = DeltaVerification {
+            source_size: 3,
+            source_sha256: sha256_hex(&source_bytes),
+            destination_size: 3,
+            destination_sha256: sha256_hex(b"xyz"),
+        };
+        let mut source = Cursor::new(source_bytes);
+        let mut patch = Cursor::new(patch_bytes);
+        let mut output = Cursor::new(Vec::new());
+        apply_verified_raw_delta(&mut source, &mut patch, &mut output, &expected).unwrap();
+        assert_eq!(output.into_inner(), b"xyz");
+    }
+
+    #[test]
+    fn refuses_raw_delta_when_source_hash_does_not_match() {
+        use std::io::Cursor;
+        let mut source = Cursor::new(b"abc".to_vec());
+        let mut patch = Cursor::new(vec![crate::jpatch::ESC, crate::jpatch::MOD, b'x']);
+        let mut output = Cursor::new(Vec::new());
+        let expected = DeltaVerification {
+            source_size: 3,
+            source_sha256: "0".repeat(64),
+            destination_size: 1,
+            destination_sha256: sha256_hex(b"x"),
+        };
+        assert!(apply_verified_raw_delta(&mut source, &mut patch, &mut output, &expected).is_err());
+        assert!(output.get_ref().is_empty());
+    }
 
     #[test]
     fn rejects_absolute_traversal_drive_and_empty_segments() {
