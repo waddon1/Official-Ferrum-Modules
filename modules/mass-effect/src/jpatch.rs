@@ -180,7 +180,7 @@ mod tests {
 
     #[test]
     fn escaped_escape_is_literal() {
-        assert_eq!(run(b"", &[ESC, ESC, ESC, ESC]).unwrap(), vec![ESC, ESC]);
+        assert_eq!(run(b"xx", &[ESC, ESC, ESC, ESC]).unwrap(), vec![ESC, ESC]);
     }
 
     #[test]
