@@ -43,7 +43,7 @@ The Mass Effect module now contains a Rust implementation of the ME3Tweaks class
 - Preserves upstream timestamps, blacklisted-file handling and removal of files absent from the server manifest.
 - Stages downloads and local clones before applying them. Approval is bound to a fingerprint of the exact reviewed manifest and local file inventory; update application and obsolete-file removal require explicit user approval.
 
-The exact compatibility target and upstream source files are documented in [the updater compatibility specification](../../docs/mass-effect-me3tweaks-updater-compatibility.md).
+The exact compatibility target and upstream source files are documented in [the updater compatibility specification](../../docs/mass-effect-me3tweaks-updater-compatibility.md). The check response returns the reviewed XML manifest and a plan fingerprint; the apply request must submit both unchanged, along with explicit approval.
 
 This is an initial implementation, not yet verified against a live LMP update code or real ME3Tweaks payload fixtures. It must pass fixture-based compatibility tests and a successful build before being considered production-ready. The upstream update-check service and storage endpoints must also remain available for this workflow to function.
 
