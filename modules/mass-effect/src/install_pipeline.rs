@@ -579,9 +579,13 @@ where
         staging_root,
     )?;
 
-    // Project Milan V1 currently has no linker-patch outputs. Keep this stage conditional
-    // so the base installer does not require an unrelated merge implementation.
-    let linker_files = if context.capabilities.linker_patch_merge {
+    // Match ME3Tweaks LinkerPatchMerge.NeedsMerged: run only when DLC
+    // manifests or a pre-existing merged output directory require it.
+    let linker_merge_needed = crate::linker_patches::needs_merge(staging_root)?;
+    if linker_merge_needed && !context.capabilities.linker_patch_merge {
+        return Err("the LMP package requires linker-patch merging, but this build has no merge executor".into());
+    }
+    let linker_files = if linker_merge_needed {
         merge_linker_patches(staging_root, context.plan)?
     } else {
         Vec::new()
