@@ -22,7 +22,7 @@
   "permissions": [
     {
       "permission": "read_game_directory",
-      "reason": "Discover Steam libraries and inspect the selected Mass Effect Legendary Edition and LMP installation."
+      "reason": "Discover Steam libraries and read the user-selected LE3 source or downloaded LMP package archive for inspection and installation planning."
     },
     {
       "permission": "write_game_directory",
