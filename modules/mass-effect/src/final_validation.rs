@@ -180,6 +180,36 @@ fn collect_final_state_files(
     Ok(())
 }
 
+/// Verify paths returned by a finalization callback. Unlike
+/// `allowed_extra_files`, these are required outputs and must exist as regular
+/// files beneath the staging root.
+pub fn verify_declared_extra_files(
+    staging_root: &Path,
+    required_files: &[String],
+) -> Result<(), String> {
+    for filename in required_files {
+        let relative = validate_relative_path(&filename.replace('\\', "/"))
+            .map_err(|e| format!("unsafe declared finalization output {filename}: {e}"))?;
+        let mut current = staging_root.to_path_buf();
+        let components: Vec<_> = relative.components().collect();
+        for (index, component) in components.iter().enumerate() {
+            current.push(component.as_os_str());
+            let metadata = fs::symlink_metadata(&current)
+                .map_err(|e| format!("declared finalization output {filename} is missing or unreadable: {e}"))?;
+            if metadata.file_type().is_symlink() {
+                return Err(format!("declared finalization output traverses a symlink: {filename}"));
+            }
+            if index + 1 < components.len() && !metadata.is_dir() {
+                return Err(format!("declared finalization output parent is not a directory: {filename}"));
+            }
+            if index + 1 == components.len() && !metadata.is_file() {
+                return Err(format!("declared finalization output is not a regular file: {filename}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Verify the complete final installation, not just the manifest-listed files.
 /// Missing non-INT localization files are tolerated exactly as in upstream;
 /// unlisted files are rejected unless explicitly allowed by the caller.
@@ -228,11 +258,6 @@ pub fn verify_final_state(
     for path in &actual {
         if !actual_names.insert(path.to_ascii_lowercase()) {
             return Err(format!("final-state tree contains duplicate case-insensitive paths: {path}"));
-        }
-    }
-    for allowed in &allowed_names {
-        if !actual_names.contains(allowed) {
-            return Err(format!("declared additional final-state file is missing: {allowed}"));
         }
     }
     let unexpected: Vec<String> = actual.into_iter()
