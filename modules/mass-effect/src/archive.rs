@@ -715,7 +715,7 @@ mod tests {
             ("LMP/MilanDelta/Slash/Slash.json", b"{}".as_slice()),
             ("LMP/MilanSplash/splash.bmp", b"bitmap".as_slice()),
         ] {
-            zip.start_file(name, options).unwrap();
+            zip.start_file(name, options.clone()).unwrap();
             zip.write_all(bytes).unwrap();
         }
         zip.finish().unwrap();
