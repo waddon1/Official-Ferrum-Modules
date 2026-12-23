@@ -11,6 +11,9 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TARGET_DIR: target
+
 jobs:
   package-linux:
     name: Build and publish Linux x86_64 Mass Effect module
