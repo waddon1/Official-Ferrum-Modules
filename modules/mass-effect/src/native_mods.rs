@@ -80,7 +80,7 @@ fn download_verified(
     expected_sha256: &str,
     max_size: usize,
 ) -> Result<Vec<u8>, String> {
-    let mut response = client.get(url).send()
+    let response = client.get(url).send()
         .map_err(|e| format!("download failed for {url}: {e}"))?
         .error_for_status()
         .map_err(|e| format!("download returned an unsuccessful HTTP status for {url}: {e}"))?;
@@ -227,6 +227,41 @@ mod tests {
         let expected = format!("{:x}", Md5::digest(bytes));
         assert!(verify_md5(bytes, &expected, "fixture").is_ok());
         assert!(verify_md5(b"modified", &expected, "fixture").is_err());
+    }
+
+    #[test]
+    fn extracts_only_safe_root_level_vc_runtime_dlls() {
+        use zip::write::SimpleFileOptions;
+        let root = std::env::temp_dir().join(format!("ferrum-vc145-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        writer.start_file("vcruntime140.dll", SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"runtime").unwrap();
+        writer.start_file("msvcp140.dll", SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"cpp runtime").unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+
+        let installed = extract_vc145_runtime(&root, &bytes).unwrap();
+        assert_eq!(installed.len(), 2);
+        assert_eq!(fs::read(root.join("Binaries/Win64/vcruntime140.dll")).unwrap(), b"runtime");
+        assert_eq!(fs::read(root.join("Binaries/Win64/msvcp140.dll")).unwrap(), b"cpp runtime");
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn rejects_vc_runtime_zip_path_traversal() {
+        use zip::write::SimpleFileOptions;
+        let root = std::env::temp_dir().join(format!("ferrum-vc145-traversal-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        writer.start_file("../outside.dll", SimpleFileOptions::default()).unwrap();
+        writer.write_all(b"bad").unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+        assert!(extract_vc145_runtime(&root, &bytes).is_err());
+        assert!(!root.parent().unwrap().join("outside.dll").exists());
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
