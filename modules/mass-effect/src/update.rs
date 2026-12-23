@@ -439,14 +439,14 @@ fn download_one(client: &Client, manifest: &ServerManifest, file: &ServerFile) -
     Ok(decompressed)
 }
 
-fn timestamp_from_ticks(ticks: i64) -> Option<filetime::FileTime> {
+fn timestamp_from_ticks(ticks: i64) -> Option<SystemTime> {
     if ticks <= 0 { return None; }
     const DOTNET_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
     let unix_ticks = ticks.checked_sub(DOTNET_EPOCH_TICKS)?;
     if unix_ticks < 0 { return None; }
     let seconds = unix_ticks / 10_000_000;
     let nanos = ((unix_ticks % 10_000_000) * 100) as u32;
-    Some(filetime::FileTime::from_unix_time(seconds, nanos))
+    UNIX_EPOCH.checked_add(Duration::new(seconds as u64, nanos))
 }
 
 fn remove_empty_directories(root: &Path) {
@@ -524,7 +524,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
         })?;
 
         for (relative, bytes) in downloaded {
-            let _target = checked_target(&root, &relative)?;
+            let _ = checked_target(&root, &relative)?;
             let staged = stage.join("new").join(safe_relative(&relative)?);
             let parent = staged.parent().ok_or("staged path has no parent")?;
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -533,10 +533,10 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
             output.sync_all().map_err(|e| e.to_string())?;
             if let Some(server) = manifest.files.iter().find(|f| f.path.eq_ignore_ascii_case(&relative)) {
                 if let Some(timestamp) = timestamp_from_ticks(server.timestamp_ticks) {
-                    filetime::set_file_mtime(&staged, timestamp).map_err(|e| e.to_string())?;
+                    File::options().write(true).open(&staged).and_then(|file| file.set_times(std::fs::FileTimes::new().set_modified(timestamp)))
+                        .map_err(|e| format!("cannot apply upstream file timestamp for {}: {e}", relative))?;
                 }
             }
-            let _ = target;
         }
 
         // Prepare all local clones before changing the installation.
