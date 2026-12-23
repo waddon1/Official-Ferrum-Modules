@@ -14,8 +14,8 @@ use std::path::Path;
 
 /// Run MilanDelta against the transaction staging tree, then perform the
 /// upstream LE3-to-LMP licensee conversion over the complete staged tree.
-/// Vanilla CopyManifest files must already have been staged. TLK XML entries
-/// remain rejected by the delta executor until the exact codec is enabled.
+/// Vanilla CopyManifest files must already have been staged. Raw, package
+/// and TLK XML entries are dispatched to their verified format-specific codecs.
 /// Slash, ModInstaller and finalization are later phases, not included here.
 pub fn execute_delta_and_licensee_stage<C: crate::installer::MilanPackageCodec>(
     plan: &MilanInstallPlan,
