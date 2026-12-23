@@ -22,6 +22,11 @@ internal static class Program
                 Console.WriteLine("OK TOC");
                 return 0;
             }
+            if (command == "vdb2-verify")
+            {
+                RunVdb2Verify(Required(options, "input"));
+                return 0;
+            }
 
             var inputPath = Required(options, "input");
             var outputPath = Required(options, "output");
@@ -101,6 +106,75 @@ internal static class Program
             Console.Error.WriteLine(exception.ToString());
             return 1;
         }
+    }
+
+    private static void RunVdb2Verify(string databasePath)
+    {
+        var bytes = File.ReadAllBytes(databasePath);
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var reader = new BinaryReader(stream, Encoding.ASCII, leaveOpen: true);
+        if (Encoding.ASCII.GetString(reader.ReadBytes(4)) != "VDB2")
+            throw new InvalidDataException("Invalid VDB2 magic.");
+        var version = reader.ReadInt32();
+        if (version != 1)
+            throw new InvalidDataException($"Unsupported VDB2 version {version}.");
+        var algorithm = reader.ReadByte();
+        var hashLength = algorithm switch
+        {
+            0 => 16,
+            1 => 32,
+            _ => throw new InvalidDataException($"Unsupported VDB2 hash algorithm {algorithm}.")
+        };
+        var decompressedSize = reader.ReadInt32();
+        if (decompressedSize <= 0 || decompressedSize > 128 * 1024 * 1024)
+            throw new InvalidDataException("Invalid VDB2 decompressed table size.");
+        var compressed = reader.ReadBytes(checked((int)(stream.Length - stream.Position)));
+        var tableBytes = LZMA.Decompress(compressed, decompressedSize);
+        if (tableBytes.Length != decompressedSize)
+            throw new InvalidDataException("VDB2 decompressed table size mismatch.");
+
+        using var table = new MemoryStream(tableBytes, writable: false);
+        using var tableReader = new BinaryReader(table, Encoding.ASCII, leaveOpen: true);
+        var nameCount = tableReader.ReadInt32();
+        if (nameCount < 0 || nameCount > 1_000_000)
+            throw new InvalidDataException("Invalid VDB2 filename count.");
+        var names = new List<string>(nameCount);
+        for (var i = 0; i < nameCount; i++)
+        {
+            var nameBytes = new List<byte>();
+            while (nameBytes.Count <= 4096)
+            {
+                var value = tableReader.ReadByte();
+                if (value == 0) break;
+                if (value > 0x7f)
+                    throw new InvalidDataException("VDB2 filename contains non-ASCII bytes.");
+                nameBytes.Add(value);
+            }
+            if (nameBytes.Count > 4096)
+                throw new InvalidDataException("VDB2 filename exceeds the length limit.");
+            var name = Encoding.ASCII.GetString(nameBytes.ToArray());
+            if (string.IsNullOrWhiteSpace(name) || name.StartsWith('/') || name.Contains("../") || name.Contains("..\\"))
+                throw new InvalidDataException($"Unsafe VDB2 filename: {name}");
+            names.Add(name);
+        }
+
+        var recordCount = tableReader.ReadInt32();
+        if (recordCount != nameCount)
+            throw new InvalidDataException("VDB2 record count does not match filename count.");
+        var seen = new HashSet<int>();
+        for (var i = 0; i < recordCount; i++)
+        {
+            var index = tableReader.ReadInt32();
+            var size = tableReader.ReadInt32();
+            if (index < 0 || index >= names.Count || !seen.Add(index) || size < 0)
+                throw new InvalidDataException("Invalid VDB2 file record.");
+            var hash = tableReader.ReadBytes(hashLength);
+            if (hash.Length != hashLength)
+                throw new InvalidDataException("Truncated VDB2 file hash.");
+        }
+        if (table.Position != table.Length)
+            throw new InvalidDataException("VDB2 table contains trailing bytes.");
+        Console.WriteLine($"OK VDB2 algorithm={(algorithm == 0 ? "MD5" : "SHA256")} entries={recordCount} table={decompressedSize}");
     }
 
     private static void RunMilanAutoToc(string targetRoot)
