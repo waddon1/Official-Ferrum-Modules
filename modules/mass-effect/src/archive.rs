@@ -586,16 +586,6 @@ fn write_mod_output_from_reader<R: Read + ?Sized>(
     Ok(())
 }
 
-fn write_mod_output(
-    staging_root: &Path,
-    relative: &str,
-    bytes: &[u8],
-    post_file_installed: Option<&mut dyn FnMut(&str, &Path) -> Result<(), String>>,
-) -> Result<(), String> {
-    let mut reader = std::io::Cursor::new(bytes);
-    write_mod_output_from_reader(staging_root, relative, &mut reader, bytes.len() as u64, post_file_installed)
-}
-
 fn build_archive_mod_plan(
     archive_path: &Path,
     format: ArchiveFormat,
