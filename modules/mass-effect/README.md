@@ -1,6 +1,6 @@
 # Mass Effect Legendary Edition module
 
-The Mass Effect module is a Linux-only, independently versioned Rust process module for Ferrum. It communicates with Ferrum Core through the existing versioned JSON-lines protocol used by the Minecraft module.
+The Mass Effect module is a Linux-only, independently versioned Rust process module for Ferrum. Its manifest follows Ferrum Core's module schema and its process handshake, request envelopes, responses and declarative UI contribution follow Core protocol 1.0.
 
 ## Linux installation discovery
 
@@ -53,8 +53,10 @@ From the repository root:
 
 ```sh
 cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
-cargo build --release --manifest-path modules/mass-effect/Cargo.toml
+cargo build --release --manifest-path modules/mass-effect/Cargo.toml --bin ferrum-mass-effect-module
 ```
+
+The Mass Effect module CI workflow builds the Linux x86_64 binary and uploads a package artifact containing `module.json` and `bin/ferrum-mass-effect-module`. The separate manual publish workflow creates an immutable GitHub Release, generates SHA-256 release metadata, and adds the published version to the official module catalogue. Core will list the source and CI build before a release exists; installable versions appear after the publish workflow succeeds.
 
 ## Safety guarantees
 
@@ -74,7 +76,7 @@ Protocol: `1.0`
 
 Implemented methods:
 
-- `initialize`
+- Core startup handshake (module identity, version and protocol negotiation)
 - `module.ui.describe`
 - `mass_effect.install.discover_steam`
 - `mass_effect.install.inspect_existing`
