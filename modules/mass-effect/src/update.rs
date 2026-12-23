@@ -222,9 +222,10 @@ fn parse_manifest(xml: &str, expected_code: u32) -> Result<ServerManifest, Strin
     let node = matching[0];
     let version = attr(node, "version")?.to_owned();
     let folder = attr(node, "folder")?.to_owned();
-    if version.trim().is_empty() || folder.trim().is_empty() || folder.contains('/') || folder.contains('\\') || folder == "." || folder == ".." {
+    if version.trim().is_empty() || folder.trim().is_empty() {
         return Err("ME3Tweaks updater response contains an invalid version or storage folder".into());
     }
+    safe_relative(&folder)?;
     let changelog = node.attribute("changelog").unwrap_or_default().to_owned();
     let mut files = Vec::new();
     let mut seen = BTreeSet::new();
