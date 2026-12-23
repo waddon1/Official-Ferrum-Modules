@@ -42,6 +42,10 @@ jobs:
           fi
           $LEC_RUNNER tlk-encode --input tools/lec-bridge/tests/tlk-xml-v1-fixture.xml --output artifacts/tlk-fixture.tlk
           $LEC_RUNNER tlk-decode --input artifacts/tlk-fixture.tlk --output artifacts/tlk-fixture.roundtrip.xml
+          echo "Input XML:"
+          xxd -g 1 -l 160 tools/lec-bridge/tests/tlk-xml-v1-fixture.xml
+          echo "LEC round-trip XML:"
+          xxd -g 1 -l 160 artifacts/tlk-fixture.roundtrip.xml
           cmp tools/lec-bridge/tests/tlk-xml-v1-fixture.xml artifacts/tlk-fixture.roundtrip.xml
       - uses: actions/upload-artifact@v4
         with:
