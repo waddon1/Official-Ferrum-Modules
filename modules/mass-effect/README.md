@@ -18,7 +18,7 @@ Windows support is out of scope until explicitly planned.
 
 ## Initial scope
 
-This implementation establishes the module process boundary and safe, read-only installation discovery and inspection. It does not yet install LMP, modify game files, import archives, or connect to Nexus Mods.
+This implementation establishes the module process boundary and safe, read-only installation discovery and inspection. It does not yet install LMP, import archives, or connect to Nexus Mods. A manifest-driven incremental updater is exposed; see the update workflow below.
 
 Planned delivery order:
 
@@ -29,6 +29,20 @@ Planned delivery order:
 5. Add Nexus integration through Ferrum Core's shared provider service when public-app access is approved.
 
 Manual downloads and local archive imports are intended to work independently of Nexus account/API access.
+
+## Incremental update workflow
+
+Ferrum Core supplies a release manifest and downloads its payload files. The module does not scrape release pages, contact Nexus, or perform network requests itself.
+
+The manifest is JSON with schema version 1 and product identifier `mass-effect-legendary-edition-multiplayer`. It declares an exact source version, target version, and a list of changed files. Each entry contains a safe installation-relative target path, the expected source SHA-256 (null only for a new file), the target SHA-256, a payload-relative path, and byte size.
+
+- `mass_effect.update.check` compares the installed version and source hashes with the manifest. It is read-only and reports `update_available`, `up_to_date`, `needs_repair`, or `unsupported_update_path`.
+- `mass_effect.update.apply` requires `approved: true`, a previously reviewed manifest, and a local payload directory. It verifies all payload hashes and stages replacement files before changing the installation.
+- The updater refuses traversal paths, symlinked targets/payloads, duplicate targets, unexpected source-file states and mismatched hashes.
+- Only files listed in the manifest are downloaded/replaced; unchanged files are left alone. The module writes `.ferrum-lmp-version` after successful application.
+- The updater currently supports verified whole-file replacements of changed files. Binary JPatch/pkgdelta/TFC reconstruction, remote download/resume/chunk transport, signed-manifest authenticity, full-install repair and robust crash-recovery journaling are not implemented yet.
+
+Update detection never applies changes. Ferrum Core must display the proposed version, files and download size and obtain explicit user approval before invoking apply. The manifest must come from a trusted release source; SHA-256 validates payload integrity but does not authenticate who published the manifest.
 
 ## Build and test
 
@@ -60,3 +74,5 @@ Implemented methods:
 - `module.ui.describe`
 - `mass_effect.install.discover_steam`
 - `mass_effect.install.inspect_existing`\n- `mass_effect.lmp.inspect`
+- `mass_effect.update.check`
+- `mass_effect.update.apply`
