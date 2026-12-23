@@ -234,7 +234,7 @@ pub fn build_project_milan_install_plan(
 mod tests {
     use super::*;
 
-    const MODDESC: &str = "[ModManager]\ncmmver=9.0\n\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModDesc=Project Milan multiplayer installation\nModVer=1.1\n\n\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_Milan\n";
+    const MODDESC: &str = "[ModManager]\ncmmver=9.0\n\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModDesc=Project Milan multiplayer installation\nModVer=1.1\n\n\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_ProjectMilan\n";
 
     #[test]
     fn maps_custom_dlc_archive_files_to_lmp_game_paths() {
@@ -248,7 +248,7 @@ mod tests {
         assert_eq!(plan.mod_name, "Legendary Edition Multiplayer");
         assert_eq!(plan.mod_version.as_deref(), Some("1.1"));
         assert_eq!(plan.files.len(), 2);
-        assert!(plan.files.iter().any(|file| file.destination_path == "BioGame/DLC/DLC_MOD_Milan/BioGame.pcc"));
+        assert!(plan.files.iter().any(|file| file.destination_path == "BioGame/DLC/DLC_MOD_ProjectMilan/BioGame.pcc"));
         assert_eq!(plan.splash_source_path.as_deref(), Some("LMP/MilanSplash/splash.bmp"));
         assert!(plan.mod_outputs.contains("biogame/splash/pc/splash.bmp"));
     }
