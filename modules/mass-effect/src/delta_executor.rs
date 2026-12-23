@@ -365,6 +365,59 @@ pub fn execute_raw_delta_operations(
 }
 
 #[cfg(test)]
+mod package_executor_tests {
+    use super::*;
+    use crate::{install_plan::DeltaOperation, installer::{DeltaVerification, MilanPackageCodec}, source::{VanillaFileRecord, VanillaDatabase}};
+    use md5::{Digest as Md5Digest, Md5};
+    use sha2::{Digest, Sha256};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct IdentityCodec;
+    impl MilanPackageCodec for IdentityCodec {
+        fn decompress_package(&self, _path: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(bytes.to_vec())
+        }
+        fn serialize_package(&self, _path: &str, bytes: &[u8], compress: bool) -> Result<Vec<u8>, String> {
+            if !compress { return Err("Project Milan package deltas must be re-saved compressed".into()); }
+            Ok(bytes.to_vec())
+        }
+    }
+
+    #[test]
+    fn executes_package_delta_through_codec_and_stages_serialized_result() {
+        let nonce=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("ferrum-package-delta-{}-{nonce}",std::process::id()));
+        let game=root.join("game"); let payload=root.join("payload"); let stage=root.join("stage");
+        fs::create_dir_all(game.join("BioGame")).unwrap();
+        fs::create_dir_all(payload.join("patches")).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(game.join("BioGame/test.pcc"),b"abc").unwrap();
+        fs::write(payload.join("patches/test.jpd"),[0xA7,0xA6,b'x',b'y',b'z']).unwrap();
+
+        let mut md5=Md5::new(); md5.update(b"abc");
+        let mut db=VanillaDatabase::default();
+        db.insert("BioGame/test.pcc",VanillaFileRecord{size:3,md5:format!("{:x}",md5.finalize())}).unwrap();
+        let operation=DeltaOperation{
+            filename:"BioGame/test.pcc".into(),
+            patch_path:"patches/test.jpd".into(),
+            preprocessing:None,
+            verification:DeltaVerification{
+                source_size:3,source_sha256:format!("{:x}",Sha256::digest(b"abc")),
+                destination_size:3,destination_sha256:format!("{:x}",Sha256::digest(b"xyz")),
+            },
+        };
+        let result=execute_delta_operations_with_package_codec(
+            &[operation],&IdentityCodec,&game,None,&db,&payload,&stage,&[],b""
+        ).unwrap();
+        assert_eq!(fs::read(stage.join("BioGame/test.pcc")).unwrap(),b"xyz");
+        assert_eq!(fs::read(game.join("BioGame/test.pcc")).unwrap(),b"abc");
+        assert_eq!(result[0].decompressed_size,3);
+        assert_eq!(result[0].decompressed_sha256,format!("{:x}",Sha256::digest(b"xyz")));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{install_plan::{DeltaOperation, DeltaPreprocessing}, installer::DeltaVerification, source::{VanillaFileRecord, VanillaDatabase}};
