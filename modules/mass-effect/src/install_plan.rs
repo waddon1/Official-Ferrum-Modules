@@ -321,6 +321,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn loads_verified_empty_milan_manifests_into_plan() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("ferrum-plan-test-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let delta = DeltaManifest { milan: true, version: 0.2, deltas: vec![], signature: String::new() };
+        let delta_sig = format!("{:x}", Sha256::digest(serde_json::to_vec(&DeltaSignable { milan: true, version: 0.2, deltas: &delta.deltas }).unwrap()));
+        let delta_json = serde_json::json!({"milan":true,"version":0.2,"deltas":[],"signature":delta_sig});
+        std::fs::write(root.join("manifest.json"), serde_json::to_vec(&delta_json).unwrap()).unwrap();
+        let slash = SlashManifest { milanslash: true, version: 0.3, builds: vec![], patches: vec![], deletions: vec![], finalfiles: vec![], signature: String::new() };
+        let slash_sig = format!("{:x}", Sha256::digest(serde_json::to_vec(&SlashSignable { milanslash: true, version: 0.3, builds: &slash.builds, patches: &slash.patches, deletions: &slash.deletions, finalfiles: &slash.finalfiles }).unwrap()));
+        let slash_json = serde_json::json!({"milanslash":true,"version":0.3,"builds":[],"patches":[],"deletions":[],"finalfiles":[],"signature":slash_sig});
+        std::fs::write(root.join("slash.json"), serde_json::to_vec(&slash_json).unwrap()).unwrap();
+        let plan = load_milan_install_plan(&root).unwrap();
+        assert!(plan.delta_operations.is_empty());
+        assert!(plan.slash_operations.is_empty());
+        assert!(plan.final_files.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_manifest_changed_after_preflight_signature() {
+        let signable = DeltaSignable { milan: true, version: 0.2, deltas: &[] };
+        let bytes = serde_json::to_vec(&signable).unwrap();
+        let signature = format!("{:x}", Sha256::digest(bytes));
+        assert!(verify_manifest_signature(&signable, &"0".repeat(64), "test").is_err());
+        assert_eq!(signature.len(), 64);
+    }
+    #[test]
     fn delta_preprocessing_is_explicit() {
         assert_eq!(Some(DeltaPreprocessing::TlkXmlV1), Some(DeltaPreprocessing::TlkXmlV1));
         assert_eq!(None::<DeltaPreprocessing>, None);
