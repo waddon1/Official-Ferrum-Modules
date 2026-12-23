@@ -100,6 +100,10 @@ This document specifies the classic ME3Tweaks updater-service path. Nexus API up
 
 The reference code is a compatibility specification, not proof that every legacy endpoint remains available. Before enabling production update checks, verify current endpoint availability and obtain a real LMP update-code response and payload fixtures. Do not substitute a custom JSON manifest if the upstream protocol is unavailable.
 
+## LMP validation target
+
+The public [Legendary Edition Multiplayer Nexus page](https://www.nexusmods.com/masseffectlegendaryedition/mods/2009?tab=files) currently lists LMP 1.1 and a separate 1.0.36-to-1.1 delta update intended for ME3Tweaks Mod Manager 10.0.5 or newer. Use that version transition as the first real-world parity test. The public listing does not expose the installed ModDesc update code or the live updater XML/payload fixtures, so a local LMP ModDesc and a real update response are still required before claiming end-to-end compatibility.
+
 ## Current Ferrum implementation status
 
 The existing `modules/mass-effect/src/update.rs` implementation has been replaced with the upstream XML/MD5/LZMA workflow. The current reference extractor handles straightforward job file lists, custom-DLC source directories, additional deployment files/folders and banner images. Unsupported alternate, texture, headmorph and other complex ModDesc constructs deliberately fall back to a full directory inventory; those cases still need parity fixtures and may require additional reference extraction.
