@@ -46,9 +46,7 @@ pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
         // Compatdata is per Steam library. Prefer the library containing the
         // game; if Steam moved the game, the configured tool still resolves
         // independently of this path and the caller supplies Ferrum's prefix.
-        let steam_library = libraries.iter()
-            .find(|library| library.join("steamapps/compatdata").is_dir())
-            .cloned()
+        let steam_library = find_game_library(&libraries, LMP_GAME_APP_ID)
             .unwrap_or_else(|| steam_root.clone());
         let compat_data_path = steam_library.join("steamapps/compatdata").join(LMP_GAME_APP_ID);
         return Ok(SteamProtonSelection {
@@ -76,6 +74,12 @@ fn steam_roots() -> Vec<PathBuf> {
         }
     }
     roots
+}
+
+fn find_game_library(libraries: &[PathBuf], app_id: &str) -> Option<PathBuf> {
+    libraries.iter()
+        .find(|library| library.join("steamapps").join(format!("appmanifest_{app_id}.acf")).is_file())
+        .cloned()
 }
 
 fn steam_libraries(root: &Path) -> Vec<PathBuf> {
@@ -229,5 +233,17 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+
+    #[test]
+    fn finds_game_library_from_steam_app_manifest() {
+        let root = env::temp_dir().join(format!("ferrum-steam-library-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let first = root.join("first");
+        let second = root.join("second");
+        fs::create_dir_all(first.join("steamapps")).unwrap();
+        fs::create_dir_all(second.join("steamapps")).unwrap();
+        fs::write(second.join("steamapps/appmanifest_1328670.acf"), b"").unwrap();
+        assert_eq!(find_game_library(&[first, second.clone()], LMP_GAME_APP_ID), Some(second));
+        fs::remove_dir_all(root).unwrap();
+    }
 
 }
