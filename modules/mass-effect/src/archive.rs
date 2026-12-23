@@ -620,6 +620,30 @@ fn build_archive_mod_plan(
     )
 }
 
+/// Install an imported, content-addressed LMP package after verifying its
+/// SHA-256 before and after extraction. This is the preferred entry point for
+/// Ferrum-managed imports; the raw-path installer remains useful for tests.
+pub fn install_imported_project_milan_mod(
+    archive_path: &Path,
+    expected_sha256: &str,
+    staging_root: &Path,
+    post_file_installed: impl FnMut(&str, &Path) -> Result<(), String>,
+) -> Result<ProjectMilanInstallResult, String> {
+    if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("imported LMP archive SHA-256 is malformed".into());
+    }
+    let before = sha256_file(archive_path)?;
+    if !before.sha256.eq_ignore_ascii_case(expected_sha256) {
+        return Err("imported LMP archive failed its SHA-256 integrity check before installation".into());
+    }
+    let result = install_project_milan_mod(archive_path, staging_root, post_file_installed)?;
+    let after = sha256_file(archive_path)?;
+    if !after.sha256.eq_ignore_ascii_case(expected_sha256) || after.size != before.size {
+        return Err("imported LMP archive changed while ModInstaller was extracting it".into());
+    }
+    Ok(result)
+}
+
 /// Inspect the actual ModInstaller file mapping without writing any files.
 /// This gives the slash planner the exact ModOutputs set before installation.
 pub fn inspect_project_milan_mod_archive(
