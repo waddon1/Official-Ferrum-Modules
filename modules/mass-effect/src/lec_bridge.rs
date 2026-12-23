@@ -106,6 +106,63 @@ impl WineLecPackageCodec {
         Err("could not allocate a unique LEC workspace".into())
     }
 
+    fn invoke_tlk_decode(&self, compressed: &[u8]) -> Result<Vec<u8>, String> {
+        if !self.helper_executable.is_file() {
+            return Err(format!("LEC bridge executable is missing: {}", self.helper_executable.display()));
+        }
+        if !self.runner.is_file() && self.runner.to_string_lossy().contains('/') {
+            return Err(format!("Wine/Proton runner is missing: {}", self.runner.display()));
+        }
+        let workspace = self.workspace()?;
+        let result = (|| -> Result<Vec<u8>, String> {
+            let input_path = workspace.join("input.tlk");
+            let output_path = workspace.join("output.tlk.xml");
+            let mut input_file = OpenOptions::new().write(true).create_new(true).open(&input_path)
+                .map_err(|e| format!("cannot create LEC TLK input: {e}"))?;
+            input_file.write_all(compressed).map_err(|e| format!("cannot write LEC TLK input: {e}"))?;
+            input_file.sync_all().map_err(|e| format!("cannot sync LEC TLK input: {e}"))?;
+            drop(input_file);
+
+            let mut command = Command::new(&self.runner);
+            command.args(&self.runner_args)
+                .arg(&self.helper_executable)
+                .arg("tlk-decode")
+                .arg("--input").arg(&input_path)
+                .arg("--output").arg(&output_path);
+            if let Some(prefix) = &self.wine_prefix {
+                command.env("WINEPREFIX", prefix);
+            }
+            if let Some(path) = &self.steam_compat_data_path {
+                command.env("STEAM_COMPAT_DATA_PATH", path)
+                    .env("STEAM_COMPAT_APP_ID", crate::proton::LMP_GAME_APP_ID)
+                    .env("SteamAppId", crate::proton::LMP_GAME_APP_ID);
+            }
+            if let Some(path) = &self.steam_client_install_path {
+                command.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", path);
+            }
+
+            let output = command.output().map_err(|e| format!(
+                "could not start LEC TLK decoder through {}: {e}", self.runner.display()
+            ))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "LEC TLK decoder failed ({}): {}{}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr),
+                    String::from_utf8_lossy(&output.stdout),
+                ));
+            }
+            let metadata = fs::symlink_metadata(&output_path)
+                .map_err(|e| format!("LEC TLK decoder reported success without output: {e}"))?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0 {
+                return Err("LEC TLK decoder produced an empty or non-regular output".into());
+            }
+            fs::read(&output_path).map_err(|e| format!("cannot read LEC TLK XML output: {e}"))
+        })();
+        let _ = fs::remove_dir_all(&workspace);
+        result
+    }
+
     fn invoke_tlk_encode(&self, xml: &[u8]) -> Result<Vec<u8>, String> {
         if !self.helper_executable.is_file() {
             return Err(format!("LEC bridge executable is missing: {}", self.helper_executable.display()));
@@ -239,6 +296,11 @@ impl MilanPackageCodec for WineLecPackageCodec {
 
     fn serialize_package(&self, package_path: &str, decompressed: &[u8], compress: bool) -> Result<Vec<u8>, String> {
         self.invoke("serialize", package_path, decompressed, Some(compress))
+    }
+
+    fn decode_tlk(&self, compressed: &[u8]) -> Result<Vec<crate::tlk::TlkXmlEntry>, String> {
+        let xml = self.invoke_tlk_decode(compressed)?;
+        crate::tlk::parse_tlk_xml_v1(&xml)
     }
 
     fn encode_tlk(&self, entries: &[crate::tlk::TlkXmlEntry]) -> Result<Vec<u8>, String> {
