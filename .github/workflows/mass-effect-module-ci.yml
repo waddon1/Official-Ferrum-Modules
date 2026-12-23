@@ -36,6 +36,13 @@ jobs:
         run: cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
       - name: Build release binary
         run: cargo build --release --manifest-path modules/mass-effect/Cargo.toml
+      - name: Upload resolved Mass Effect Cargo.lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: mass-effect-cargo-lock
+          path: modules/mass-effect/Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
