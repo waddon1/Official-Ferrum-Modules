@@ -27,6 +27,6 @@ Ferrum.LecBridge.exe decompress --package-path BioGame/CookedPCConsole/Core.pcc 
 Ferrum.LecBridge.exe serialize --package-path BioGame/CookedPCConsole/Core.pcc --input patched.pcc --output serialized.pcc --compress true --game-root /path/to/LE3 --oodle-cache /path/to/ferrum/oodle
 ```
 
-The bridge writes output only after LEC completes successfully. Exit code zero and an `OK <size>` line indicate success. Errors are written to stderr and return a non-zero exit code.
+For `serialize`, the bridge reopens the exact serialized output through LEC before publishing it, so a successful save is not accepted unless the resulting compressed package can be parsed again. The bridge writes output only after LEC completes successfully. Exit code zero and an `OK <size>` line indicate success. Errors are written to stderr and return a non-zero exit code.
 
 Legendary Explorer Core is GPL-3.0. Retain its license and make the corresponding source available when distributing the bridge.
