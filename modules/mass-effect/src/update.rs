@@ -49,7 +49,7 @@ pub struct UpdateCheck {
     pub explanation: String,
 }
 
-fn valid_sha256(value: &str) -> bool {
+fn rollback_files(committed: &[(PathBuf, Option<PathBuf>)]) {\n    for (target, backup) in committed.iter().rev() {\n        let _ = fs::remove_file(target);\n        if let Some(backup) = backup { let _ = fs::rename(backup, target); }\n    }\n}\n\nfn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -237,27 +237,47 @@ pub fn apply_update(
             prepared.push((target, staged, transaction.join(format!("{index}.bak"))));
         }
 
-        let mut committed: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut committed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
         for (target, staged, backup) in &prepared {
-            if target.exists() {
-                fs::rename(target, backup).map_err(|e| format!("cannot back up {}: {e}", target.display()))?;
+            let had_original = target.exists();
+            if had_original {
+                if let Err(error) = fs::rename(target, backup) {
+                    rollback_files(&committed);
+                    return Err(format!("cannot back up {}: {error}; previous files were rolled back", target.display()));
+                }
             }
             if let Err(error) = fs::rename(staged, target) {
-                if backup.exists() { let _ = fs::rename(backup, target); }
-                for (done_target, done_backup) in committed.iter().rev() {
-                    let _ = fs::remove_file(done_target);
-                    if done_backup.exists() { let _ = fs::rename(done_backup, done_target); }
-                }
+                if had_original { let _ = fs::rename(backup, target); }
+                rollback_files(&committed);
                 return Err(format!("cannot install {}: {error}; previous files were rolled back where possible", target.display()));
             }
-            if backup.exists() { committed.push((target.clone(), backup.clone())); }
-            else { committed.push((target.clone(), PathBuf::new())); }
+            committed.push((target.clone(), if had_original { Some(backup.clone()) } else { None }));
         }
+
         // Persist the release marker only after all payload files are installed.
         let marker = root.join(".ferrum-lmp-version");
+        if fs::symlink_metadata(&marker).is_ok_and(|m| m.file_type().is_symlink()) {
+            rollback_files(&committed);
+            return Err("Ferrum version marker must not be a symbolic link".into());
+        }
         let marker_tmp = transaction.join("version.new");
-        fs::write(&marker_tmp, format!("{}\n", manifest.to_version)).map_err(|e| e.to_string())?;
-        fs::rename(&marker_tmp, &marker).map_err(|e| format!("files updated but version marker could not be written: {e}"))?;
+        if let Err(error) = fs::write(&marker_tmp, format!("{}\\n", manifest.to_version)) {
+            rollback_files(&committed);
+            return Err(format!("cannot stage release marker: {error}"));
+        }
+        let marker_backup = transaction.join("version.bak");
+        let had_marker = marker.exists();
+        if had_marker {
+            if let Err(error) = fs::rename(&marker, &marker_backup) {
+                rollback_files(&committed);
+                return Err(format!("cannot back up release marker: {error}"));
+            }
+        }
+        if let Err(error) = fs::rename(&marker_tmp, &marker) {
+            if had_marker { let _ = fs::rename(&marker_backup, &marker); }
+            rollback_files(&committed);
+            return Err(format!("cannot write release marker: {error}; updated files were rolled back"));
+        }
         Ok(())
     })();
     let _ = fs::remove_dir_all(&transaction);
