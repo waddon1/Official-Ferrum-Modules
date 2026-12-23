@@ -531,17 +531,15 @@ pub fn validate_project_milan_target(staging_root: &Path) -> Result<(), String> 
 /// performs target validation and the best-effort Bink bypass in upstream
 /// order. The final callback writes the LMP vanilla database and restores
 /// settings after final-state verification. Any error abandons staging.
-pub fn execute_project_milan_install_transactionally<C, F, G, H>(
+pub fn execute_project_milan_install_transactionally<C, F, H>(
     target: impl AsRef<Path>,
     context: MilanInstallExecutionContext<'_, C>,
     merge_linker_patches: F,
-    install_bink_bypass: G,
     after_verification: H,
 ) -> Result<(InstallCommit, crate::archive::ProjectMilanInstallResult), String>
 where
     C: crate::installer::MilanPackageCodec + MilanAutoTocRunner,
     F: FnOnce(&Path, &MilanInstallPlan) -> Result<Vec<String>, String>,
-    G: FnOnce(&Path, &MilanInstallPlan) -> Result<Vec<String>, String>,
     H: FnOnce(&Path, &MilanInstallPlan) -> Result<Vec<String>, String>,
 {
     context.plan.validate_capabilities(context.capabilities)?;
@@ -591,11 +589,11 @@ where
     crate::final_validation::verify_declared_extra_files(staging_root, &linker_files)?;
     context.codec.run_milan_autotoc(staging_root)?;
     validate_project_milan_target(staging_root)?;
-    let target_finalization_files = if context.capabilities.bink_bypass {
-        install_bink_bypass(staging_root, context.plan)?
-    } else {
-        Vec::new()
-    };
+    // A usable LMP installation needs the Bink ASI loader, the official
+    // MilanHost plugin, and the Wine/Proton VC145 runtime. All assets are
+    // pinned and hash-verified before any of them are written into staging.
+    let target_finalization_files =
+        crate::native_mods::install_required_lmp_native_support(staging_root)?;
     crate::final_validation::verify_declared_extra_files(staging_root, &target_finalization_files)?;
 
     let mut required_extra_files = linker_files.clone();
