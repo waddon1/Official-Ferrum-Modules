@@ -496,6 +496,7 @@ where
     let commit = transaction.commit_verified_final_state(
         &context.plan.final_files,
         &allowed_extra_files,
+        &required_extra_files,
     )?;
     Ok((commit, mod_result))
 }
