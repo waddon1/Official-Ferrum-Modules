@@ -315,7 +315,10 @@ mod tests {
         fs::write(root.join("unexpected.bin"), b"unexpected").unwrap();
         assert!(verify_final_state(&root, &expected, &[]).unwrap_err().contains("unexpected file"));
         assert!(verify_final_state(&root, &expected, &["unexpected.bin".into()]).is_ok());
-        assert!(verify_final_state(&root, &expected, &["missing-extra.bin".into()]).is_ok());
+        assert!(verify_final_state(
+            &root, &expected,
+            &["unexpected.bin".into(), "missing-extra.bin".into()],
+        ).is_ok());
         assert!(verify_declared_extra_files(&root, &["missing-extra.bin".into()])
             .unwrap_err().contains("is missing"));
         fs::remove_dir_all(root).unwrap();
