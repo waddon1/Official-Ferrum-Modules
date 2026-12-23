@@ -149,6 +149,7 @@ pub fn execute_scheduled_base_file_stages<C: crate::installer::MilanPackageCodec
     let mut base_plan = plan.clone();
     base_plan.delta_operations.retain(|operation| retained.contains(&normalized(&operation.filename)));
     base_plan.slash_operations = schedule.base_file_patches.iter()
+        .filter(|patch| retained.contains(&normalized(&patch.filename)))
         .cloned().map(crate::install_plan::SlashOperation::Patch).collect();
     base_plan.final_files.clear();
 
