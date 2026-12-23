@@ -4,7 +4,7 @@
 //! written. They require the LEC package/TLK codecs and must not be treated as
 //! ordinary byte streams.
 use crate::{
-    install_plan::{DeltaOperation, DeltaPreprocessing},
+    install_plan::DeltaOperation,
     installer::{apply_verified_raw_delta, validate_manifest_path},
     source::{resolve_vanilla_source, VanillaDatabase},
 };
@@ -157,7 +157,7 @@ fn allocate_temp(destination: &Path) -> Result<(PathBuf, File), String> {
 }
 
 fn hash_output(path: &Path) -> Result<(u64, String), String> {
-    use sha2::{Digest, Sha256};
+    use sha2::Sha256;
     let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if meta.file_type().is_symlink() || !meta.is_file() { return Err("delta output is not a regular file".into()); }
     let mut file = File::open(path).map_err(|e| e.to_string())?;
