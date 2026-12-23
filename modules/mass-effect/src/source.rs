@@ -28,6 +28,12 @@ impl VanillaDatabase {
         let key = normalize_key(relative_path).ok()?;
         self.files.get(&key).map(Vec::as_slice)
     }
+
+    /// Return the normalized case-insensitive vanilla path inventory used by
+    /// slash planning to distinguish LE3 sources from Project Milan outputs.
+    pub fn normalized_paths(&self) -> HashSet<String> {
+        self.files.keys().cloned().collect()
+    }
 }
 
 
