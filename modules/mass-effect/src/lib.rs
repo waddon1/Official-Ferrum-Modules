@@ -3,7 +3,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, Read},
+    io::Read,
     path::{Component, Path, PathBuf},
 };
 
@@ -38,7 +38,13 @@ pub fn validate_relative_path(value: &str) -> Result<PathBuf, String> {
 }
 
 fn reject_symlink_components(path: &Path) -> Result<(), String> {
-    let absolute = path.canonicalize().map_err(|e| format!("cannot resolve path: {e}"))?;
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("cannot determine current directory: {e}"))?
+            .join(path)
+    };
     let mut current = PathBuf::new();
     for component in absolute.components() {
         current.push(component);
@@ -52,12 +58,12 @@ fn reject_symlink_components(path: &Path) -> Result<(), String> {
 }
 
 pub fn inspect_existing_install(root: &Path) -> Result<InstallInspection, String> {
+    reject_symlink_components(root)?;
     let metadata = fs::symlink_metadata(root)
         .map_err(|e| format!("cannot inspect selected directory: {e}"))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err("selected installation must be a real directory".into());
     }
-    reject_symlink_components(root)?;
     let canonical = root.canonicalize().map_err(|e| e.to_string())?;
 
     let candidates = [
@@ -66,13 +72,11 @@ pub fn inspect_existing_install(root: &Path) -> Result<InstallInspection, String
     ];
     for (exe_relative, cooked_relative) in candidates {
         let exe = canonical.join(exe_relative);
-        let bio = exe.parent().and_then(|_| {
-            let prefix = exe_relative.strip_suffix("Binaries/Win32/MassEffect3.exe")?;
-            Some(canonical.join(format!("{prefix}BioGame")))
-        });
+        let prefix = exe_relative.strip_suffix("Binaries/Win32/MassEffect3.exe").unwrap_or("");
+        let bio = canonical.join(format!("{prefix}BioGame"));
         let cooked = canonical.join(cooked_relative);
         let exe_ok = fs::symlink_metadata(&exe).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink());
-        let bio_ok = bio.as_ref().is_some_and(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink()));
+        let bio_ok = fs::symlink_metadata(&bio).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
         let cooked_ok = fs::symlink_metadata(&cooked).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
         if exe_ok {
             let status = if bio_ok && cooked_ok { "recognized" } else { "needs_repair" };
