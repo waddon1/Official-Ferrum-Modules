@@ -111,10 +111,12 @@ pub fn build_project_milan_install_plan(
             return Err(format!("Project Milan ModDesc uses unsupported [{section}] {key} options"));
         }
     }
-    for section in ["basegame", "localization", "balance_changes"] {
-        if sections.get(section).is_some_and(|values| {
-            values.keys().any(|key| matches!(key.as_str(), "moddir" | "newfiles" | "replacefiles" | "addfiles" | "addfilestargets"))
-        }) {
+    let supported_sections = ["modinfo", "modmanager", "customdlc", "updates"];
+    let install_keys = ["moddir", "newfiles", "replacefiles", "addfiles", "addfilestargets", "sourcedirs", "destdirs"];
+    for (section, values) in &sections {
+        if !supported_sections.contains(&section.as_str())
+            && values.keys().any(|key| install_keys.contains(&key.as_str()))
+        {
             return Err(format!("Project Milan ModDesc contains an unsupported [{section}] installation job"));
         }
     }
@@ -252,8 +254,10 @@ mod tests {
         assert!(build_project_milan_install_plan("LMP/ModDesc.ini", &wrong_game, &[("LMP/ProjectMilan/file.pcc".into(), 1)]).is_err());
         let native_file = vec![("LMP/ProjectMilan/evil.dll".into(), 10)];
         assert!(build_project_milan_install_plan("LMP/ModDesc.ini", MODDESC, &native_file).is_err());
-        let unsupported = MODDESC.replace("[CUSTOMDLC]", "[BASEGAME]\nModDir=Base");
+        let unsupported = MODDESC.replace("[CUSTOMDLC]", "[BASEGAME]\nModDir=Base\n[CUSTOMDLC]");
         assert!(build_project_milan_install_plan("LMP/ModDesc.ini", &unsupported, &[("LMP/ProjectMilan/file.pcc".into(), 1)]).is_err());
+        let unknown_job = MODDESC.replace("[CUSTOMDLC]", "[LMPJOB]\nModDir=SomeFiles\n[CUSTOMDLC]");
+        assert!(build_project_milan_install_plan("LMP/ModDesc.ini", &unknown_job, &[("LMP/ProjectMilan/file.pcc".into(), 1)]).is_err());
     }
 
     #[test]
