@@ -18,13 +18,13 @@ Windows support is out of scope until explicitly planned.
 
 ## Initial scope
 
-This implementation establishes the module process boundary, read-only installation discovery and inspection, and a manifest-driven incremental updater. It does not yet install LMP packages, import archives, or connect to Nexus Mods.
+This implementation establishes the module process boundary, read-only installation discovery and inspection, and an updater prototype that is being replaced with a Rust-compatible implementation of the ME3Tweaks incremental updater. It does not yet install LMP packages, import archives, or connect to Nexus Mods.
 
 Planned delivery order:
 
 1. Detect and adopt existing Linux Steam/Proton installations without changing their files.
 2. Import manually downloaded LMP packages, Launcher Mod files and individual mod archives.
-3. Verify, repair and update LMP, including SHA-256-verified delta updates.
+3. Reimplement the ME3Tweaks incremental updater in Rust, preserving its XML update-check protocol, MD5 file matching, local file reuse, LZMA payloads and incremental downloads.
 4. Launch and manage LMP installations.
 5. Add Nexus integration through Ferrum Core's shared provider service when public-app access is approved.
 
@@ -57,10 +57,10 @@ cargo build --release --manifest-path modules/mass-effect/Cargo.toml
 
 - Steam discovery and existing-install inspection are read-only.
 - Discovery and inspection do not modify game, Steam or Proton files.
-- The update apply method can replace only manifest-listed LMP files, and only after explicit approval and SHA-256 verification.
+- Update writes must remain behind explicit user approval and safe, installation-root-confined path validation. The current updater prototype is not production-ready or ME3Tweaks-compatible.
 - Selected installation roots are canonicalised before inspection; symlinked files are not accepted as game executables or required directories.
 - Archive-relative paths reject absolute paths, traversal components and backslashes.
-- File integrity uses SHA-256.
+- Upstream-compatible updater fields use MD5 exactly where ME3Tweaks requires it; SHA-256 may be supplementary but must not replace upstream hashes.
 - No network, delete, full-repair or launch capability is currently exposed. Update writes are limited to the approved manifest-driven workflow.
 
 ## Protocol
