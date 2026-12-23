@@ -1,4 +1,4 @@
-mod archive;
+use ferrum_mass_effect_module::archive;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
