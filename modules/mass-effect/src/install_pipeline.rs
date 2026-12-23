@@ -103,6 +103,7 @@ fn resolved_slash_vanilla_sources(
                 root: copy.source_root.clone(),
                 path: copy.source.clone(),
                 effective_size: copy.source_length,
+                expected_md5s: copy.expected_md5s.clone(),
             },
         )).collect()
 }
