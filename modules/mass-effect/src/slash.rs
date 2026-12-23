@@ -712,8 +712,10 @@ mod tests {
         fs::create_dir_all(&payload).unwrap();
         fs::create_dir_all(vanilla.join("BioGame")).unwrap();
         fs::create_dir_all(staging.join("DLC_MOD")).unwrap();
+        fs::create_dir_all(staging.join("BioGame")).unwrap();
         fs::write(vanilla.join("BioGame/vanilla.bin"),b"base").unwrap();
         fs::write(staging.join("DLC_MOD/mod.bin"),b"mod!").unwrap();
+        fs::write(staging.join("BioGame/combined.bin"),b"old").unwrap();
         let build=SlashBuild{
             filename:"BioGame/combined.bin".into(),
             sources:vec![
