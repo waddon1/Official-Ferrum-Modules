@@ -213,7 +213,7 @@ pub fn stage_unmodified_copies(root: &Path, staging: &Path, copies: &[PlannedCop
 }
 
 fn key_path(value: &str) -> String {
-    value.replace('\\\\', "/").trim_start_matches("./").to_ascii_lowercase()
+    value.replace('\\', "/").trim_start_matches("./").to_ascii_lowercase()
 }
 
 fn localization_code(path: &str) -> Option<String> {
@@ -229,7 +229,7 @@ fn localization_code(path: &str) -> Option<String> {
 }
 
 fn is_basegame_tfc(path: &Path) -> bool {
-    let normalized = path.to_string_lossy().replace('\\\\', "/").to_ascii_lowercase();
+    let normalized = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
     normalized.starts_with("biogame/cookedpcconsole/") && normalized.ends_with(".tfc")
 }
 
