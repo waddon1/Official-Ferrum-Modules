@@ -70,6 +70,12 @@ Finalization order in the upstream installer is significant:
 
 Ferrum must preserve this dependency order while using a separate LMP destination. The user's ordinary Steam LE3 installation is a read-only source and must never become the installation destination.
 
+## LMP vanilla database generation
+
+The upstream `MilanBaseInstaller.WriteVanillaDatabase` builds the target database from the slash manifest's final-file list after filtering every entry through `MilanFinalState.IsExcluded`. It selects MD5 only when every included final-file entry supplies an MD5 value; otherwise it selects SHA-256 for the whole database. The database is written after final-state verification, and its own filename is excluded from the final-state comparison.
+
+Ferrum's current `source.rs` parser handles the LE3 `MD5T` table format with 16-byte MD5 records. That is not sufficient evidence that the LMP target database uses the same binary layout, particularly when the upstream writer selects SHA-256. Do not reuse the LE3 writer/parser or invent a SHA-256 variant. The exact upstream `VanillaDatabaseService.WriteTargetDatabase` serialization and `TargetDatabaseFilename` still need to be traced from the matching ME3TweaksCore dependency before implementing this step.
+
 ## Package-mode slash semantics
 
 A slash patch with mode `package` applies its JPatch stream to the LEC-decompressed package bytes, not the on-disk compressed package bytes. The upstream implementation verifies:
