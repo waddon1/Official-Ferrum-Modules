@@ -555,10 +555,26 @@ fn lzma_decompress_payload(payload: &[u8], expected_size: u64) -> Result<Vec<u8>
     Ok(output.bytes)
 }
 
+fn payload_url(manifest: &ServerManifest, file: &ServerFile) -> Result<reqwest::Url, String> {
+    let mut url = reqwest::Url::parse(UPDATE_STORAGE_ROOT)
+        .map_err(|e| format!("invalid ME3Tweaks payload base URL: {e}"))?;
+    {
+        let mut segments = url.path_segments_mut().map_err(|_| "ME3Tweaks payload URL cannot accept path segments")?;
+        segments.pop_if_empty();
+        for segment in manifest.folder.split('/') { segments.push(segment); }
+        let parts: Vec<&str> = file.path.split('/').collect();
+        for segment in parts.iter().take(parts.len().saturating_sub(1)) {
+            segments.push(segment);
+        }
+        let last = parts.last().ok_or("updater manifest contains an empty payload path")?;
+        segments.push(&format!("{last}.lzma"));
+    }
+    Ok(url)
+}
+
 fn download_one(client: &Client, manifest: &ServerManifest, file: &ServerFile) -> Result<Vec<u8>, String> {
-    let url_path = file.path.replace('\\', "/");
-    let url = format!("{UPDATE_STORAGE_ROOT}{}/{url_path}.lzma", manifest.folder);
-    let response = client.get(&url).send().map_err(|e| format!("download failed for {}: {e}", file.path))?
+    let url = payload_url(manifest, file)?;
+    let response = client.get(url).send().map_err(|e| format!("download failed for {}: {e}", file.path))?
         .error_for_status().map_err(|e| format!("download returned an HTTP error for {}: {e}", file.path))?;
     let mut bytes = Vec::new();
     response.take(file.compressed_size.saturating_add(1)).read_to_end(&mut bytes)
@@ -833,6 +849,21 @@ mod tests {
         assert!(parse_manifest(XML, 41).is_err());
         let unsafe_xml = XML.replace("BioGame/test.bin", "../outside");
         assert!(parse_manifest(&unsafe_xml, 42).is_err());
+    }
+
+    #[test]
+    fn payload_url_encodes_file_segments_without_losing_path_structure() {
+        let manifest = parse_manifest(XML, 42).unwrap();
+        let file = ServerFile {
+            path: "Folder with spaces/file #1.bin".into(),
+            md5: "900150983cd24fb0d6963f7d28e17f72".into(),
+            compressed_md5: "d41d8cd98f00b204e9800998ecf8427e".into(),
+            size: 3,
+            compressed_size: 0,
+            timestamp_ticks: 0,
+        };
+        let url = payload_url(&manifest, &file).unwrap();
+        assert!(url.as_str().ends_with("/lmp/Folder%20with%20spaces/file%20%231.bin.lzma"));
     }
 
     #[test]
