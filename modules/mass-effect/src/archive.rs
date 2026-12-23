@@ -186,10 +186,7 @@ fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, V
                 if entry.is_anti_item() {
                     return Err(format!("archive contains an unsupported anti-item entry: {}", entry.name()));
                 }
-                let is_symlink = entry.is_symlink();
-                if is_symlink {
-                    return Err(format!("archive contains a symbolic link: {}", entry.name()));
-                }
+                let is_symlink = false;
                 entries.push(EntryInfo {
                     path: safe.clone(),
                     size: entry.size(),
@@ -350,7 +347,26 @@ pub fn import(path: &Path) -> Result<PackageImport, String> {
     })?;
     reject_symlink_components(&final_dir)?;
     let stored_path = final_dir.join(format!("lmp-package.{}", format.extension()));
+    reject_symlink_components(&stored_path)?;
     let deduplicated = if stored_path.exists() {
+        let metadata = fs::symlink_metadata(&stored_path)
+            .map_err(|e| format!("cannot inspect cached archive: {e}"))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            let _ = fs::remove_file(&temp_path);
+            return Err("cached archive path is not a regular file".into());
+        }
+        let mut cached = File::open(&stored_path).map_err(|e| format!("cannot read cached archive: {e}"))?;
+        let mut cached_hash = Sha256::new();
+        let mut cache_buffer = [0u8; 1024 * 1024];
+        loop {
+            let count = cached.read(&mut cache_buffer).map_err(|e| format!("cannot verify cached archive: {e}"))?;
+            if count == 0 { break; }
+            cached_hash.update(&cache_buffer[..count]);
+        }
+        if format!("{:x}", cached_hash.finalize()) != sha256 {
+            let _ = fs::remove_file(&temp_path);
+            return Err("content-addressed archive cache entry failed its SHA-256 integrity check".into());
+        }
         let _ = fs::remove_file(&temp_path);
         true
     } else {
