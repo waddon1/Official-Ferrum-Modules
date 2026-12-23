@@ -449,10 +449,10 @@ pub fn schedule_slash_operations(
                 if write_targets.contains(&target) || !deleted_targets.insert(target.clone()) {
                     return Err(format!("slash deletion {} conflicts with another operation", deletion.filename));
                 }
-                if mod_outputs.contains(&target) {
-                    schedule.post_install_deletions.push(deletion.clone());
-                } else if base.contains(&target) {
+                if base.contains(&target) {
                     schedule.base_files_to_skip.insert(deletion.filename.clone());
+                } else if mod_outputs.contains(&target) {
+                    schedule.post_install_deletions.push(deletion.clone());
                 }
                 // Upstream ignores deletion entries for files that are not
                 // part of either the vanilla copy set or the mod's outputs.
@@ -507,9 +507,9 @@ mod tests {
         assert_eq!(schedule.post_install_builds.len(), 1);
         assert_eq!(schedule.base_file_patches.len(), 1);
         assert_eq!(schedule.mod_file_patches.len(), 1);
-        assert_eq!(schedule.post_install_deletions.len(), 2);
-        assert!(schedule.post_install_deletions.iter().any(|item| item.filename == "BioGame/replaced-by-mod.bin"));
-        assert!(!schedule.base_files_to_skip.contains("BioGame/replaced-by-mod.bin"));
+        assert_eq!(schedule.post_install_deletions.len(), 1);
+        assert!(!schedule.post_install_deletions.iter().any(|item| item.filename == "BioGame/replaced-by-mod.bin"));
+        assert!(schedule.base_files_to_skip.contains("BioGame/replaced-by-mod.bin"));
         assert!(schedule.base_files_to_skip.contains("BioGame/obsolete.bin"));
     }
 
