@@ -137,11 +137,13 @@ fn validate_entry_path(raw: &str) -> Result<String, String> {
         return Err("archive contains an empty or NUL-containing entry path".into());
     }
     let normalized = raw.replace('\\', "/");
-    if normalized.starts_with('/') || normalized.starts_with("//")
-        || normalized.split('/').any(|part| part == ".." || part.contains(':'))
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.starts_with('/')
+        || trimmed.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.contains(':'))
     {
         return Err(format!("archive contains an unsafe entry path: {raw}"));
     }
+    let normalized = trimmed.to_owned();
     let path = Path::new(&normalized);
     if path.components().any(|part| !matches!(part, Component::Normal(_))) {
         return Err(format!("archive contains a non-relative entry path: {raw}"));
