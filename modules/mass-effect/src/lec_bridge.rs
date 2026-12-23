@@ -61,6 +61,8 @@ impl WineLecPackageCodec {
         if compat_data == selection.compat_data_path || compat_data.starts_with(&selection.compat_data_path) {
             return Err("Ferrum Proton compatdata must not be inside the game's Steam compatdata directory".into());
         }
+        fs::create_dir_all(&compat_data)
+            .map_err(|error| format!("cannot create Ferrum-owned Proton compatdata directory {}: {error}", compat_data.display()))?;
         let mut codec = Self::new(&selection.proton_executable, helper_executable, game_root, oodle_cache);
         codec.runner_args.push(OsString::from("run"));
         codec.steam_compat_data_path = Some(compat_data);
