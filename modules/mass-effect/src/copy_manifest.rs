@@ -255,20 +255,20 @@ pub fn resolve_copy_sources(
     extra_unchecked: &[&str],
     mem_marker: &[u8],
 ) -> Result<ResolvedCopyPlan, String> {
-    let game_root = game_root.canonicalize().map_err(|e| format!("cannot resolve LE3 source root: {e}"))?;
-    let backup_root = backup_root.map(|root| root.canonicalize().map_err(|e| format!("cannot resolve LE3 backup root: {e}"))).transpose()?;
+    let game_root_canonical = game_root.canonicalize().map_err(|e| format!("cannot resolve LE3 source root: {e}"))?;
+    let backup_root_canonical = backup_root.map(|root| root.canonicalize().map_err(|e| format!("cannot resolve LE3 backup root: {e}"))).transpose()?;
     let mut resolved = ResolvedCopyPlan::default();
     let mut unavailable = std::collections::BTreeMap::<String, Vec<String>>::new();
     let mut required_errors = Vec::new();
 
     for copy in &plan.copies {
         let relative = copy.source.to_string_lossy().replace('\\', "/");
-        match resolve_vanilla_source(&game_root, backup_root.as_deref(), &relative, database, extra_unchecked, mem_marker) {
+        match resolve_vanilla_source(game_root, backup_root, &relative, database, extra_unchecked, mem_marker) {
             Ok(source) => {
                 let source_root = if source.origin == VanillaSourceOrigin::Backup {
-                    backup_root.as_ref().ok_or("resolver returned a backup source without a backup root")?.clone()
+                    backup_root_canonical.as_ref().ok_or("resolver returned a backup source without a backup root")?.clone()
                 } else {
-                    game_root.clone()
+                    game_root_canonical.clone()
                 };
                 resolved.copies.push(ResolvedPlannedCopy {
                     destination: copy.destination.clone(),
@@ -323,6 +323,8 @@ pub fn stage_resolved_copies(
     copies: &[ResolvedPlannedCopy],
 ) -> Result<(), String> {
     real_dir(staging, "staging root")?;
+    real_dir(game_root, "LE3 source root")?;
+    if let Some(root) = backup_root { real_dir(root, "LE3 backup root")?; }
     let staging = staging.canonicalize().map_err(|e| e.to_string())?;
     let game_root = game_root.canonicalize().map_err(|e| format!("cannot resolve LE3 source root: {e}"))?;
     let backup_root = backup_root.map(|root| root.canonicalize().map_err(|e| format!("cannot resolve LE3 backup root: {e}"))).transpose()?;
@@ -348,7 +350,8 @@ pub fn stage_resolved_copies(
         let result = (|| {
             let mut input = File::open(&source).map_err(|e| e.to_string())?;
             let mut output = File::options().write(true).create_new(true).open(&temp).map_err(|e| e.to_string())?;
-            let copied = io::copy(&mut input.by_ref().take(copy.source_length), &mut output).map_err(|e| e.to_string())?;
+            let mut limited = input.take(copy.source_length);
+            let copied = io::copy(&mut limited, &mut output).map_err(|e| e.to_string())?;
             if copied != copy.source_length {
                 return Err(format!("source changed while staging: expected {} bytes, copied {copied}", copy.source_length));
             }
