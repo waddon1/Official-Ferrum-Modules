@@ -4,7 +4,7 @@
 //! validates the archive, identifies the LMP and launcher components, and
 //! stores an immutable copy in Ferrum's module data directory. The actual
 //! Milan base-game build is a separate, explicitly planned operation.
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
@@ -20,7 +20,7 @@ use zip::ZipArchive;
 static TEMP_ID: AtomicU64 = AtomicU64::new(1);
 const MAX_MODDESC_BYTES: u64 = 2 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageComponent {
     pub kind: String,
     pub name: String,
@@ -28,7 +28,7 @@ pub struct PackageComponent {
     pub descriptor_path: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackageInspection {
     pub status: String,
     pub source_path: String,
@@ -43,7 +43,7 @@ pub struct PackageInspection {
     pub explanation: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackageImport {
     #[serde(flatten)]
     pub inspection: PackageInspection,
@@ -410,12 +410,79 @@ pub fn import(path: &Path) -> Result<PackageImport, String> {
         })?;
         false
     };
-    Ok(PackageImport {
+    let imported = PackageImport {
         inspection: copied_inspection,
         sha256,
         stored_path: stored_path.display().to_string(),
         deduplicated,
+    };
+    write_import_metadata(&final_dir, &imported)?;
+    Ok(imported)
+}
+
+fn write_import_metadata(directory: &Path, imported: &PackageImport) -> Result<(), String> {
+    let metadata_path = directory.join("package.json");
+    if metadata_path.exists() {
+        let metadata = fs::symlink_metadata(&metadata_path)
+            .map_err(|e| format!("cannot inspect imported package metadata: {e}"))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err("imported package metadata path is not a regular file".into());
+        }
+    }
+    let temp_id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+    let temp_path = directory.join(format!(".package-{}-{temp_id}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(imported)
+        .map_err(|e| format!("cannot serialize imported package metadata: {e}"))?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp_path)
+        .map_err(|e| format!("cannot create package metadata staging file: {e}"))?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("cannot persist package metadata: {error}"));
+    }
+    fs::rename(&temp_path, &metadata_path).map_err(|e| {
+        let _ = fs::remove_file(&temp_path);
+        format!("cannot finalize package metadata: {e}")
     })
+}
+
+/// Lists previously imported archives from Ferrum's private module library.
+/// Cached files are checked for path, type and size consistency; their full
+/// SHA-256 is rechecked when the installer consumes them.
+pub fn list_imports() -> Result<Vec<PackageImport>, String> {
+    let root = data_root()?;
+    if !root.exists() { return Ok(Vec::new()); }
+    reject_symlink_components(&root)?;
+    let mut imports = Vec::new();
+    let directories = fs::read_dir(&root).map_err(|e| format!("cannot list imported packages: {e}"))?;
+    for entry in directories.flatten() {
+        let directory = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) { continue; }
+        let metadata = match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => metadata,
+            _ => continue,
+        };
+        let _ = metadata;
+        let metadata_path = directory.join("package.json");
+        let metadata = match fs::symlink_metadata(&metadata_path) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => metadata,
+            _ => continue,
+        };
+        if metadata.len() > 4 * 1024 * 1024 { continue; }
+        let Ok(bytes) = fs::read(&metadata_path) else { continue; };
+        let Ok(imported) = serde_json::from_slice::<PackageImport>(&bytes) else { continue; };
+        if !imported.sha256.eq_ignore_ascii_case(&name) { continue; }
+        let expected_path = directory.join(format!("lmp-package.{}", imported.inspection.format));
+        if Path::new(&imported.stored_path) != expected_path.as_path() { continue; }
+        let archive_metadata = match fs::symlink_metadata(&expected_path) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => metadata,
+            _ => continue,
+        };
+        if archive_metadata.len() != imported.inspection.archive_size { continue; }
+        imports.push(imported);
+    }
+    imports.sort_by(|a, b| a.sha256.cmp(&b.sha256));
+    Ok(imports)
 }
 
 #[cfg(test)]
