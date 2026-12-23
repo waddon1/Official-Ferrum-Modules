@@ -14,9 +14,6 @@ pub struct SteamProtonSelection {
     pub selection_source: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum VdfValue { Scalar(String), Object(BTreeMap<String, VdfValue>) }
-
 /// Resolve the selected Proton version for Steam App ID 1328670.
 /// Explicit per-game mapping wins over the global mapping. When Steam omits
 /// both (its modern "Default" behaviour), use the version recorded in the
