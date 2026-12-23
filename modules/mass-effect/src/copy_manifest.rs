@@ -125,7 +125,7 @@ impl CopyPlan {
                         let stem = base_source.file_stem().and_then(|x| x.to_str()).unwrap_or_default();
                         let file_name = base_source.file_name().and_then(|x| x.to_str()).unwrap_or_default();
                         for language in &options.localizations {
-                            for localized_name in [format!("LOC_{language}_{file_name}"), format!("{stem}_{language}.{ext}")] {
+                            for localized_name in [format!("{stem}_LOC_{language}.{ext}"), format!("{stem}_{language}.{ext}")] {
                                 let candidate = parent.join(&localized_name);
                                 if !candidate.is_file() { continue; }
                                 let rel = candidate.strip_prefix(&root).map_err(|e| e.to_string())?.to_path_buf();
@@ -264,14 +264,14 @@ fn key_path(value: &str) -> String {
 
 fn localization_code(path: &str) -> Option<String> {
     let name = Path::new(path).file_name()?.to_str()?;
-    let upper = name.to_ascii_uppercase();
-    if let Some(rest) = upper.strip_prefix("LOC_") {
-        let (language, _) = rest.split_once('_')?;
-        if language.len() == 3 { return Some(language.to_string()); }
-    }
     let stem = Path::new(name).file_stem()?.to_str()?.to_ascii_uppercase();
-    let (_, language) = stem.rsplit_once('_')?;
-    (language.len() == 3 && language.chars().all(|c| c.is_ascii_alphabetic())).then(|| language.to_string())
+    let language = if let Some((_, suffix)) = stem.rsplit_once("_LOC_") {
+        suffix
+    } else {
+        stem.rsplit_once('_')?.1
+    };
+    matches!(language, "DEU" | "ESN" | "FRA" | "INT" | "ITA" | "JPN" | "POL" | "RUS")
+        .then(|| language.to_string())
 }
 
 fn is_basegame_tfc(path: &Path) -> bool {
@@ -351,7 +351,7 @@ mod tests {
         let root=temp();
         fs::create_dir_all(root.join("Cooked")).unwrap();
         fs::write(root.join("Cooked/Core.pcc"), b"core").unwrap();
-        fs::write(root.join("Cooked/LOC_INT_Core.pcc"), b"loc-prefix").unwrap();
+        fs::write(root.join("Cooked/Core_LOC_INT.pcc"), b"loc-prefix").unwrap();
         fs::write(root.join("Cooked/Core_INT.pcc"), b"loc-suffix").unwrap();
         fs::write(root.join("Cooked/Textures.tfc"), b"texture").unwrap();
         let mut manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec!["Core.pcc".into()]);
@@ -359,7 +359,7 @@ mod tests {
         manifest.extra_patterns=vec!["*.tfc".into()];
         let options=CopyPlanOptions {
             localizations: vec!["INT".into()],
-            mod_outputs: vec!["BioGame/CookedPCConsole/LOC_INT_Core.pcc".into()],
+            mod_outputs: vec!["BioGame/CookedPCConsole/Core_LOC_INT.pcc".into()],
             leave_basegame_tfcs_in_source: true,
             ..Default::default()
         };
