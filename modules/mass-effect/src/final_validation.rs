@@ -128,7 +128,7 @@ pub fn verify_final_files(
 
 /// Match the upstream MilanFinalState exclusions: generated TOCs, game
 /// executables, Bink bypass files, ASI support files, DRM activation DLLs,
-/// metadata and the linker-patch build record are not part of the signed
+/// metadata and the linker-patch build record are not part of the manifest-declared
 /// content state.
 pub fn is_excluded_final_state_path(relative_path: &str) -> bool {
     let normalized = relative_path.replace('\\', "/").to_ascii_lowercase();
