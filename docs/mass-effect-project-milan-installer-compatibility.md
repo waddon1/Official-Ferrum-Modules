@@ -11,6 +11,10 @@ Compatibility reference: ME3Tweaks Mod Manager source tag `10.0.5.144`.
 - `MassEffectModManagerCore/modmanager/milan/MilanDeltaManifest.cs`
 - `MassEffectModManagerCore/modmanager/milan/slash/MilanSlashManifest.cs`
 - `MassEffectModManagerCore/modmanager/milan/slash/MilanSlashApplier.cs`
+- `MassEffectModManagerCore/modmanager/milan/slash/MilanFinalState.cs`
+- `ME3TweaksCore/Targets/GameTarget.cs` (LMP target validation)
+- `ME3TweaksCore/Targets/Bink.cs` (best-effort Bink bypass)
+- `ME3TweaksCore/Services/VanillaDatabaseService.cs` (vanilla database format and generation)
 
 Nexus package: [Legendary Edition Multiplayer](https://www.nexusmods.com/masseffectlegendaryedition/mods/2009).
 
