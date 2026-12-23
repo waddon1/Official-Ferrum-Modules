@@ -87,7 +87,7 @@ On conversion back, the root must be `tlkFile`; each `String` is read in documen
 
 The current upstream reference is `ProjectMilanCore/MilanLicensee.cs` in [ME3Tweaks/ProjectMilan](https://github.com/ME3Tweaks/ProjectMilan/blob/db1160f42e1e39c33c7ee286dae0d16dc81ac977/ProjectMilanCore/MilanLicensee.cs). `RunPipeline` enumerates every `*.pcc` under the target tree, writes `MEPackage.LMPLicenseeVersion` (`206`) at byte offset `0x06`, then checks the final four bytes for the ASCII `LECL` marker. If present, it reads the signed 32-bit little-endian payload length from eight bytes before EOF and truncates the payload, length field, and marker (`payload length + 8` bytes total). The source's separate `SetGame` helper accepts only LE3/LMP package licensee values (`205`/`206`); the bulk pipeline itself performs the conversion and LECL stripping.
 
-Ferrum's `licensee.rs` mirrors this staged-tree transformation, rejects symbolic links and unsupported package licensee bytes, validates trailer lengths before truncation, and reports converted package/trailer counts. It must run only against the unpublished transaction staging tree. This is based on the current Project Milan source; fixture comparisons against actual LE3/LMP packages remain necessary.
+Ferrum's `licensee.rs` mirrors this staged-tree transformation, rejects symbolic links, mirrors the unconditional licensee-byte write, and validates trailer lengths before truncation, and reports converted package/trailer counts. It must run only against the unpublished transaction staging tree. This is based on the current Project Milan source; fixture comparisons against actual LE3/LMP packages remain necessary.
 
 ## Current Ferrum implementation boundary
 
