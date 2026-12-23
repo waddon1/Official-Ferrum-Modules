@@ -172,8 +172,8 @@ fn steam_library_paths(steam_root: &Path) -> Vec<PathBuf> {
 pub fn discover_steam_installs() -> Vec<SteamInstallCandidate> {
     let mut roots = BTreeSet::new();
     for root in steam_root_candidates() {
-        if real_directory(&root) {
-            if let Ok(canonical) = root.canonicalize() { roots.insert(canonical); }
+        if let Ok(canonical) = root.canonicalize() {
+            if canonical.is_dir() { roots.insert(canonical); }
         }
     }
 
@@ -181,12 +181,16 @@ pub fn discover_steam_installs() -> Vec<SteamInstallCandidate> {
     let mut results = Vec::new();
     for steam_root in roots {
         for library in steam_library_paths(&steam_root) {
+            let library = match library.canonicalize() {
+                Ok(path) if path.is_dir() => path,
+                _ => continue,
+            };
             let app_dir = library.join("steamapps");
             let manifest = app_dir.join(format!("appmanifest_{STEAM_APP_ID}.acf"));
             let common = app_dir.join("common");
             let game_root = common.join("Mass Effect Legendary Edition");
-            if !real_directory(&game_root) { continue; }
             let Ok(canonical_game) = game_root.canonicalize() else { continue; };
+            if !canonical_game.is_dir() { continue; }
             if !seen_games.insert(canonical_game.clone()) { continue; }
 
             let prefix_path = app_dir.join("compatdata").join(STEAM_APP_ID).join("pfx");
