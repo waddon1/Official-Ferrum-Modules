@@ -292,6 +292,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn rejects_case_insensitive_duplicate_paths_in_final_state() {
+        let root = temp_root();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("Game.bin"), b"same").unwrap();
+        fs::write(root.join("game.bin"), b"same").unwrap();
+        let error = verify_final_state(&root, &[expectation("Game.bin", b"same")], &[]).unwrap_err();
+        assert!(error.contains("duplicate case-insensitive paths"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn rejects_symlinked_directory_in_final_state_tree() {
         use std::os::unix::fs::symlink;
         let root = temp_root();
