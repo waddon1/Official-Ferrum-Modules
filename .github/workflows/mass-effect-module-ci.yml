@@ -1,0 +1,30 @@
+name: Mass Effect module CI
+
+on:
+  push:
+    branches: [Mass-Effect-Module]
+    paths:
+      - "modules/mass-effect/**"
+      - ".github/workflows/mass-effect-module-ci.yml"
+  pull_request:
+    branches: [Mass-Effect-Module]
+    paths:
+      - "modules/mass-effect/**"
+      - ".github/workflows/mass-effect-module-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test module
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run tests
+        run: cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
+      - name: Build release binary
+        run: cargo build --release --manifest-path modules/mass-effect/Cargo.toml
