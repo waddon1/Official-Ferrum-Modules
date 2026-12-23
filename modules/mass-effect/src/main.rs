@@ -34,17 +34,6 @@ fn success(id: u64, value: Value) -> Response {
 fn failure(id: u64, code: &str, message: impl Into<String>) -> Response {
     Response { protocol: PROTOCOL, id, outcome: Outcome::Error(ProtocolError { code: code.into(), message: message.into() }) }
 }
-fn manifest_text(params: &Value) -> Result<String, Response> {
-    let Some(value) = params.get("manifest") else {
-        return Err(failure(0, "invalid_params", "An update manifest is required"));
-    };
-    if value.is_string() {
-        Ok(value.as_str().unwrap_or_default().to_owned())
-    } else {
-        serde_json::to_string(value).map_err(|e| failure(0, "invalid_params", e.to_string()))
-    }
-}
-
 fn dispatch(request: Request) -> Response {
     if request.protocol.major != PROTOCOL.major {
         return failure(request.id, "protocol_mismatch", "Unsupported protocol major version");
