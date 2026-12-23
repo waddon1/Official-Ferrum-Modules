@@ -11,6 +11,7 @@ on:
     branches: [Mass-Effect-Module]
     paths:
       - "modules/mass-effect/**"
+      - "tools/lec-bridge/**"
       - ".github/workflows/mass-effect-module-ci.yml"
   workflow_dispatch:
 
