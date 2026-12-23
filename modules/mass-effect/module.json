@@ -35,6 +35,10 @@
     {
       "permission": "write_module_data",
       "reason": "Store imported LMP package archives in Ferrum's private Mass Effect module library."
+    },
+    {
+      "permission": "read_module_data",
+      "reason": "List previously imported LMP archives stored in Ferrum's private Mass Effect module library."
     }
   ],
   "game_ids": [
@@ -95,6 +99,12 @@
       "permissions": [
         "read_game_directory",
         "write_module_data"
+      ]
+    },
+    {
+      "method": "mass_effect.lmp.package.list",
+      "permissions": [
+        "read_module_data"
       ]
     }
   ]
