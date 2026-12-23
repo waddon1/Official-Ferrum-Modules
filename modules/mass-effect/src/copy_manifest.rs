@@ -1,6 +1,7 @@
 //! Safe expansion and staging for Project Milan CopyManifest entries.
 use std::{collections::HashMap, fs::{self, File}, io::{self, Read}, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
 use crate::source::{resolve_vanilla_source, VanillaDatabase, VanillaSourceOrigin};
+use md5::{Digest, Md5};
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -239,6 +240,9 @@ pub struct ResolvedPlannedCopy {
     /// the resolver strips a verified trailing MEM marker.
     pub source_length: u64,
     pub source_origin: VanillaSourceOrigin,
+    /// Accepted MD5T hashes for the effective source length; empty for TFC/AFC,
+    /// unchecked files, or paths absent from the vanilla database.
+    pub expected_md5s: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -285,6 +289,7 @@ pub fn resolve_copy_sources(
                     source_root,
                     source_length: source.length,
                     source_origin: source.origin,
+                    expected_md5s: expected_md5s(database, &relative, source.length, source.origin),
                 });
             }
             Err(problem) if is_optional_localization(&copy.destination.to_string_lossy()) => {
@@ -313,6 +318,7 @@ pub fn resolve_copy_sources(
                     source_root,
                     source_length: source.length,
                     source_origin: source.origin,
+                    expected_md5s: expected_md5s(database, &relative, source.length, source.origin),
                 });
             }
             Err(problem) => required_errors.push(problem),
@@ -386,6 +392,12 @@ pub fn stage_resolved_copies(
             }
             output.sync_all().map_err(|e| e.to_string())?;
             drop(output);
+            if !copy.expected_md5s.is_empty() {
+                let actual_md5 = hash_file_md5(&temp)?;
+                if !copy.expected_md5s.iter().any(|expected| expected.eq_ignore_ascii_case(&actual_md5)) {
+                    return Err(format!("staged source MD5 mismatch for {}: found {actual_md5}", copy.destination.display()));
+                }
+            }
             fs::rename(&temp, &destination).map_err(|e| e.to_string())
         })();
         if result.is_err() { let _ = fs::remove_file(&temp); }
@@ -419,6 +431,33 @@ pub fn stage_unmodified_copies(root: &Path, staging: &Path, copies: &[PlannedCop
         result.map_err(|e| format!("cannot stage {}: {e}", copy.destination.display()))?;
     }
     Ok(())
+}
+
+fn expected_md5s(database: &VanillaDatabase, relative: &str, length: u64, origin: VanillaSourceOrigin) -> Vec<String> {
+    if matches!(origin, VanillaSourceOrigin::Unchecked | VanillaSourceOrigin::NotInDatabase) {
+        return Vec::new();
+    }
+    let extension = Path::new(relative).extension().and_then(|value| value.to_str()).unwrap_or_default();
+    if extension.eq_ignore_ascii_case("tfc") || extension.eq_ignore_ascii_case("afc") {
+        return Vec::new();
+    }
+    database.records(relative).unwrap_or(&[])
+        .iter()
+        .filter(|record| record.size == length)
+        .map(|record| record.md5.clone())
+        .collect()
+}
+
+fn hash_file_md5(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("cannot open staged source for MD5: {e}"))?;
+    let mut hasher = Md5::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|e| format!("cannot hash staged source: {e}"))?;
+        if count == 0 { break; }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
 }
 
 fn key_path(value: &str) -> String {
@@ -718,6 +757,7 @@ mod tests {
             source_root: game.canonicalize().unwrap(),
             source_length: 4,
             source_origin: VanillaSourceOrigin::Game,
+            expected_md5s: Vec::new(),
         };
         assert!(stage_resolved_copies(&staging,&game,None,&[copy]).is_err());
         assert!(!outside.join("CookedPCConsole/Core.pcc").exists());
