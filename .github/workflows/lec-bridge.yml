@@ -5,6 +5,7 @@ on:
     paths:
       - "tools/lec-bridge/**"
       - ".gitignore"
+      - ".github/workflows/lec-bridge.yml"
   push:
     branches:
       - Mass-Effect-Module
