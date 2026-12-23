@@ -458,6 +458,77 @@ fn ensure_target_separate_from_sources(
     Ok(())
 }
 
+fn require_real_directory(root: &Path, relative: &str) -> Result<(), String> {
+    let relative = crate::validate_relative_path(relative)
+        .map_err(|e| format!("unsafe LMP target directory {relative}: {e}"))?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component.as_os_str());
+        let metadata = std::fs::symlink_metadata(&current)
+            .map_err(|e| format!("required LMP target directory {} is missing: {e}", current.display()))?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(format!("required LMP target directory is not a real directory: {}", current.display()));
+        }
+    }
+    Ok(())
+}
+
+fn require_real_file(root: &Path, relative: &str) -> Result<(), String> {
+    let relative = crate::validate_relative_path(relative)
+        .map_err(|e| format!("unsafe LMP target file {relative}: {e}"))?;
+    let mut current = root.to_path_buf();
+    let components: Vec<_> = relative.components().collect();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        let metadata = std::fs::symlink_metadata(&current)
+            .map_err(|e| format!("required LMP target file {} is missing: {e}", current.display()))?;
+        if metadata.file_type().is_symlink()
+            || (index + 1 < components.len() && !metadata.is_dir())
+            || (index + 1 == components.len() && !metadata.is_file())
+        {
+            return Err(format!("required LMP target path is not a regular file beneath real directories: {}", current.display()));
+        }
+    }
+    Ok(())
+}
+
+/// Structural validation after LEC AutoTOC and before Bink bypass/final-state verification.
+/// This is deliberately read-only; it does not register the target or alter the original LE3 install.
+pub fn validate_project_milan_target(staging_root: &Path) -> Result<(), String> {
+    let metadata = std::fs::symlink_metadata(staging_root)
+        .map_err(|e| format!("cannot inspect staged LMP target: {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("staged LMP target must be a real directory".into());
+    }
+    require_real_directory(staging_root, "Binaries/Win64")?;
+    require_real_directory(staging_root, "BioGame/CookedPCConsole")?;
+    require_real_directory(staging_root, "BioGame/DLC")?;
+    require_real_directory(staging_root, "Engine/Shaders")?;
+    require_real_file(staging_root, "Binaries/Win64/MassEffectMultiplayer.exe")?;
+    require_real_file(staging_root, "BioGame/PCConsoleTOC.bin")?;
+    let dlc_root = staging_root.join("BioGame/DLC");
+    let mut has_project_milan_dlc = false;
+    for entry in std::fs::read_dir(&dlc_root)
+        .map_err(|e| format!("cannot enumerate LMP DLC directory: {e}"))?
+    {
+        let entry = entry.map_err(|e| format!("cannot inspect LMP DLC entry: {e}"))?;
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.starts_with("dlc_") { continue; }
+        let metadata = std::fs::symlink_metadata(entry.path())
+            .map_err(|e| format!("cannot inspect LMP DLC {}: {e}", entry.path().display()))?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(format!("LMP DLC entry is not a real directory: {}", entry.path().display()));
+        }
+        if entry.path().join("ModDesc.ini").is_file() || entry.path().join("moddesc.ini").is_file() {
+            has_project_milan_dlc = true;
+        }
+    }
+    if !has_project_milan_dlc {
+        return Err("staged LMP target does not contain a custom DLC with ModDesc.ini".into());
+    }
+    Ok(())
+}
+
 /// Run the supported fresh-install workflow as one directory transaction.
 ///
 /// Linker patch merging runs before AutoTOC. The pinned LEC bridge then runs
@@ -515,6 +586,7 @@ where
     let linker_files = merge_linker_patches(staging_root, context.plan)?;
     crate::final_validation::verify_declared_extra_files(staging_root, &linker_files)?;
     context.codec.run_milan_autotoc(staging_root)?;
+    validate_project_milan_target(staging_root)?;
     let target_finalization_files = validate_and_install_bink(staging_root, context.plan)?;
     crate::final_validation::verify_declared_extra_files(staging_root, &target_finalization_files)?;
 
@@ -648,6 +720,22 @@ mod tests {
     impl crate::installer::MilanPackageCodec for NoopCodec {
         fn decompress_package(&self, _path: &str, bytes: &[u8]) -> Result<Vec<u8>, String> { Ok(bytes.to_vec()) }
         fn serialize_package(&self, _path: &str, bytes: &[u8], _compress: bool) -> Result<Vec<u8>, String> { Ok(bytes.to_vec()) }
+    }
+
+    #[test]
+    fn validates_lmp_layout_only_after_toc_and_custom_dlc_are_present() {
+        let root = temp_root();
+        fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
+        fs::create_dir_all(root.join("BioGame/CookedPCConsole")).unwrap();
+        fs::create_dir_all(root.join("BioGame/DLC/DLC_MOD_Milan")).unwrap();
+        fs::create_dir_all(root.join("Engine/Shaders")).unwrap();
+        fs::write(root.join("Binaries/Win64/MassEffectMultiplayer.exe"), b"exe").unwrap();
+        fs::write(root.join("BioGame/PCConsoleTOC.bin"), b"toc").unwrap();
+        fs::write(root.join("BioGame/DLC/DLC_MOD_Milan/ModDesc.ini"), b"[ModInfo]").unwrap();
+        validate_project_milan_target(&root).unwrap();
+        fs::remove_file(root.join("BioGame/PCConsoleTOC.bin")).unwrap();
+        assert!(validate_project_milan_target(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
