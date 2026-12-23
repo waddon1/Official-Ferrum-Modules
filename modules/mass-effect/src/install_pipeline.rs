@@ -38,7 +38,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::install_plan::{FinalFileExpectation, ManifestPreflight};
+    use crate::{install_plan::FinalFileExpectation, installer::ManifestPreflight};
     use sha2::{Digest, Sha256};
     use std::{
         fs,
