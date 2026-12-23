@@ -1,8 +1,8 @@
-//! Staged execution for the raw-file subset of signed MilanDelta operations.
+//! Staged execution for signed MilanDelta operations.
 //!
-//! Package (.pcc) and TLK XML operations are rejected before any output is
-//! written. They require the LEC package/TLK codecs and must not be treated as
-//! ordinary byte streams.
+//! Raw files use streaming JPatch, Unreal packages use the LEC package codec,
+//! and TLK XML operations use the LEC-compatible TLK codec. Each format is
+//! dispatched explicitly; none is treated as an ordinary byte stream.
 use crate::{
     install_plan::DeltaOperation,
     installer::{apply_verified_raw_delta, validate_manifest_path},
@@ -186,10 +186,12 @@ pub struct PackageDeltaResult {
     pub marker_bytes_stripped: u64,
 }
 
-/// Execute a mixed raw/package MilanDelta set. Package operations are delegated
-/// to the supplied LEC-compatible codec; raw operations retain streaming JPatch.
-/// All source files, patch files and output destinations are preflighted before
-/// the first staged file is published. TLK XML preprocessing remains gated.
+/// Execute a mixed raw/package/TLK MilanDelta set. Package operations are
+/// delegated to the supplied LEC-compatible package codec, TLK XML operations
+/// use the native LEC-compatible TLK codec, and raw operations retain streaming
+/// JPatch. All inputs and destinations are preflighted before staged outputs
+/// are published. Manifest hashes for TLK operations describe canonical XML;
+/// result output hashes describe the re-encoded compressed TLK file.
 pub fn execute_delta_operations_with_package_codec<C: crate::installer::MilanPackageCodec>(
     operations: &[DeltaOperation],
     codec: &C,
@@ -213,8 +215,10 @@ pub fn execute_delta_operations_with_package_codec<C: crate::installer::MilanPac
         if !seen.insert(relative.to_ascii_lowercase()) {
             return Err(format!("duplicate MilanDelta output path: {}", operation.filename));
         }
-        if operation.preprocessing.is_some() {
-            return Err(format!("{} requires TLK XML preprocessing, which is not enabled in this executor", operation.filename));
+        if operation.preprocessing.is_some()
+            && !Path::new(&relative).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("tlk"))
+        {
+            return Err(format!("{} declares TLK XML preprocessing but is not a .tlk file", operation.filename));
         }
         validate_manifest_path(&operation.patch_path.to_string_lossy())?;
         checked_file(manifest_root, &operation.patch_path.to_string_lossy(), "MilanDelta patch")?;
@@ -243,7 +247,16 @@ pub fn execute_delta_operations_with_package_codec<C: crate::installer::MilanPac
             let mut decompressed_size = operation.verification.destination_size;
             let mut decompressed_sha256 = operation.verification.destination_sha256.to_ascii_lowercase();
 
-            if package_mode {
+            if operation.preprocessing == Some(crate::install_plan::DeltaPreprocessing::TlkXmlV1) {
+                let encoded = crate::tlk::apply_verified_tlk_delta(
+                    &crate::tlk::LecTlkCodec,
+                    &mut source_file,
+                    &mut patch,
+                    &operation.verification,
+                )?;
+                output.write_all(&encoded)
+                    .map_err(|e| format!("cannot write re-encoded TLK {}: {e}", operation.filename))?;
+            } else if package_mode {
                 let serialized = crate::installer::apply_verified_package_patch(
                     codec, &relative, &mut source_file, &mut patch, &operation.verification, true
                 )?;
@@ -257,7 +270,7 @@ pub fn execute_delta_operations_with_package_codec<C: crate::installer::MilanPac
             output.sync_all().map_err(|e| e.to_string())?;
             drop(output);
             let (output_size, output_sha256) = hash_output(&temporary)?;
-            if !package_mode {
+            if operation.preprocessing.is_none() && !package_mode {
                 if output_size != operation.verification.destination_size
                     || !output_sha256.eq_ignore_ascii_case(&operation.verification.destination_sha256) {
                     return Err(format!("staged MilanDelta output verification failed for {}", operation.filename));
