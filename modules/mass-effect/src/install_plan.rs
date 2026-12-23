@@ -603,6 +603,85 @@ pub fn schedule_slash_operations_for_install(
 mod tests {
     use super::*;
 
+    fn empty_manifest_preflight() -> ManifestPreflight {
+        ManifestPreflight {
+            delta_version: 0.2,
+            delta_count: 0,
+            slash_version: 0.3,
+            slash_build_count: 1,
+            slash_patch_count: 0,
+            slash_deletion_count: 0,
+            final_file_count: 0,
+            verified_delta_files: 0,
+            verified_slash_payloads: 0,
+            verified_slash_deltas: 0,
+        }
+    }
+
+    fn resolved_copy(path: &str, source: &str, size: u64) -> crate::copy_manifest::ResolvedPlannedCopy {
+        crate::copy_manifest::ResolvedPlannedCopy {
+            destination: PathBuf::from(path),
+            source: PathBuf::from(source),
+            source_root: PathBuf::from("/backup/le3"),
+            source_length: size,
+            source_origin: crate::source::VanillaSourceOrigin::Backup,
+            expected_md5s: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn detailed_slash_schedule_checks_backup_source_sizes_and_delta_changes() {
+        let build = SlashBuildOperation {
+            filename: "BioGame/generated.bin".into(),
+            sources: vec![SlashBuildSource {
+                filename: "BioGame/source.bin".into(),
+                is_payload: false,
+                size: 4,
+            }],
+            segments: vec![SlashBuildSegment { source_index: 0, offset: 0, length: 4 }],
+            destination_size: 4,
+            destination_sha256: "a".repeat(64),
+        };
+        let plan = MilanInstallPlan {
+            preflight: empty_manifest_preflight(),
+            delta_operations: Vec::new(),
+            slash_operations: vec![SlashOperation::Build(build.clone())],
+            final_files: Vec::new(),
+        };
+        let resolved = crate::copy_manifest::ResolvedCopyPlan {
+            copies: vec![resolved_copy("BioGame/source.bin", "resolved/source.bin", 4)],
+            left_in_source: Vec::new(),
+            unavailable_languages: Vec::new(),
+            modified_optional_localizations: Vec::new(),
+        };
+        let schedule = schedule_slash_operations_for_install(&plan, &resolved, &HashSet::new()).unwrap();
+        assert_eq!(schedule.inline_builds, vec![build.clone()]);
+
+        let wrong_size = crate::copy_manifest::ResolvedCopyPlan {
+            copies: vec![resolved_copy("BioGame/source.bin", "resolved/source.bin", 5)],
+            ..resolved.clone()
+        };
+        assert!(schedule_slash_operations_for_install(&plan, &wrong_size, &HashSet::new())
+            .unwrap_err().contains("manifest expects 4"));
+
+        let modified = MilanInstallPlan {
+            delta_operations: vec![DeltaOperation {
+                filename: "BioGame/source.bin".into(),
+                patch_path: PathBuf::from("delta.jpd"),
+                verification: DeltaVerification {
+                    source_size: 4,
+                    source_sha256: "a".repeat(64),
+                    destination_size: 4,
+                    destination_sha256: "b".repeat(64),
+                },
+                preprocessing: None,
+            }],
+            ..plan
+        };
+        assert!(schedule_slash_operations_for_install(&modified, &resolved, &HashSet::new())
+            .unwrap_err().contains("modified by MilanDelta"));
+    }
+
     #[test]
     fn schedules_slash_operations_by_vanilla_and_modinstaller_outputs() {
         let build = |filename: &str, source: &str, payload: bool| SlashBuildOperation {
