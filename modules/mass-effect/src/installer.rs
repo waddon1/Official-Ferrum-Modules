@@ -193,6 +193,60 @@ where
     Ok(())
 }
 
+/// Backend for the package serialization operations performed by Legendary Explorer Core.
+///
+/// Production implementations must delegate these operations to LEC-compatible
+/// package handling. Treating a compressed Unreal package as an ordinary byte
+/// stream is not compatible with Project Milan's package-mode deltas.
+pub trait MilanPackageCodec {
+    /// Decompress an on-disk Unreal package into the exact byte stream exposed by
+    /// MEPackage::GetDecompressedPackageStream.
+    fn decompress_package(&self, package_path: &str, compressed: &[u8]) -> Result<Vec<u8>, String>;
+    /// Re-open patched decompressed bytes with their real path and save through
+    /// LEC's package serializer. MilanDelta callers must pass true.
+    fn serialize_package(&self, package_path: &str, decompressed: &[u8], compress: bool) -> Result<Vec<u8>, String>;
+}
+
+/// Apply a package-mode JPatch using an LEC-compatible codec. Verification is
+/// performed on decompressed source and destination bytes, before serialization.
+pub fn apply_verified_package_patch<C, S, P>(
+    codec: &C, package_path: &str, source: &mut S, patch: &mut P,
+    expected: &DeltaVerification, compress: bool,
+) -> Result<Vec<u8>, String>
+where C: MilanPackageCodec, S: Read + Seek, P: Read + Seek {
+    if !valid_hex(&expected.source_sha256, 64) || !valid_hex(&expected.destination_sha256, 64) {
+        return Err("package patch source or destination SHA-256 is malformed".into());
+    }
+    source.seek(SeekFrom::Start(0)).map_err(|e| format!("cannot rewind package source: {e}"))?;
+    let mut compressed = Vec::new();
+    source.read_to_end(&mut compressed).map_err(|e| format!("cannot read package source: {e}"))?;
+    let decompressed = codec.decompress_package(package_path, &compressed)?;
+    let (source_size, source_hash) = hash_seekable(&mut std::io::Cursor::new(&decompressed))?;
+    if source_size != expected.source_size {
+        return Err(format!("package patch source size mismatch: expected {}, found {source_size}", expected.source_size));
+    }
+    if !source_hash.eq_ignore_ascii_case(&expected.source_sha256) {
+        return Err(format!("package patch source SHA-256 mismatch: expected {}, found {source_hash}", expected.source_sha256));
+    }
+    patch.seek(SeekFrom::Start(0)).map_err(|e| format!("cannot rewind package patch: {e}"))?;
+    let mut patch_bytes = Vec::new();
+    patch.read_to_end(&mut patch_bytes).map_err(|e| format!("cannot read package patch: {e}"))?;
+    let mut source_cursor = std::io::Cursor::new(decompressed);
+    let mut patch_cursor = std::io::Cursor::new(patch_bytes);
+    let mut patched = Vec::new();
+    crate::jpatch::apply_jpatch(&mut source_cursor, &mut patch_cursor, &mut patched)?;
+    let (destination_size, destination_hash) = hash_seekable(&mut std::io::Cursor::new(&patched))?;
+    if destination_size != expected.destination_size {
+        return Err(format!("package patch destination size mismatch: expected {}, found {destination_size}", expected.destination_size));
+    }
+    if !destination_hash.eq_ignore_ascii_case(&expected.destination_sha256) {
+        return Err(format!("package patch destination SHA-256 mismatch: expected {}, found {destination_hash}", expected.destination_sha256));
+    }
+    let serialized = codec.serialize_package(package_path, &patched, compress)?;
+    if serialized.is_empty() { return Err("package codec returned an empty serialized package".into()); }
+    Ok(serialized)
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -431,6 +485,43 @@ pub fn preflight_milan_delta(milan_delta_root: &Path) -> Result<ManifestPrefligh
         verified_slash_payloads: verified_payloads,
         verified_slash_deltas,
     })
+}
+
+#[cfg(test)]
+mod package_codec_tests {
+    use super::*;
+    use std::io::Cursor;
+    struct IdentityCodec;
+    impl MilanPackageCodec for IdentityCodec {
+        fn decompress_package(&self, _path: &str, bytes: &[u8]) -> Result<Vec<u8>, String> { Ok(bytes.to_vec()) }
+        fn serialize_package(&self, _path: &str, bytes: &[u8], compress: bool) -> Result<Vec<u8>, String> {
+            assert!(compress);
+            Ok(bytes.to_vec())
+        }
+    }
+    #[test]
+    fn package_patch_verifies_decompressed_source_and_result() {
+        let mut source = Cursor::new(b"abc".to_vec());
+        let mut patch = Cursor::new(vec![0xA7, 0xA6, b'x', b'y', b'z']);
+        let expected = DeltaVerification {
+            source_size: 3,
+            source_sha256: format!("{:x}", Sha256::digest(b"abc")),
+            destination_size: 3,
+            destination_sha256: format!("{:x}", Sha256::digest(b"xyz")),
+        };
+        let result = apply_verified_package_patch(&IdentityCodec, "BioGame/test.pcc", &mut source, &mut patch, &expected, true).unwrap();
+        assert_eq!(result, b"xyz");
+    }
+    #[test]
+    fn package_patch_rejects_bad_decompressed_source_hash() {
+        let mut source = Cursor::new(b"abc".to_vec());
+        let mut patch = Cursor::new(vec![0xA7, 0xA6, b'x', b'y', b'z']);
+        let expected = DeltaVerification {
+            source_size: 3, source_sha256: "0".repeat(64),
+            destination_size: 3, destination_sha256: format!("{:x}", Sha256::digest(b"xyz")),
+        };
+        assert!(apply_verified_package_patch(&IdentityCodec, "BioGame/test.pcc", &mut source, &mut patch, &expected, true).is_err());
+    }
 }
 
 #[cfg(test)]
