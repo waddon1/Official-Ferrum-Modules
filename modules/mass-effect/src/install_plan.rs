@@ -439,10 +439,10 @@ pub fn schedule_slash_operations(
             }
             SlashOperation::Delete(deletion) => {
                 let target = key(&deletion.filename);
-                if base.contains(&target) {
-                    schedule.base_files_to_skip.insert(deletion.filename.clone());
-                } else if mod_outputs.contains(&target) {
+                if mod_outputs.contains(&target) {
                     schedule.post_install_deletions.push(deletion.clone());
+                } else if base.contains(&target) {
+                    schedule.base_files_to_skip.insert(deletion.filename.clone());
                 }
                 // Upstream ignores deletion entries for files that are not
                 // part of either the vanilla copy set or the mod's outputs.
@@ -485,10 +485,11 @@ mod tests {
             SlashOperation::Patch(patch("DLC_MOD/ModFile.pcc")),
             SlashOperation::Delete(SlashDeleteOperation { filename: "BioGame/obsolete.bin".into(), expected_size: 4 }),
             SlashOperation::Delete(SlashDeleteOperation { filename: "DLC_MOD/old.bin".into(), expected_size: 4 }),
+            SlashOperation::Delete(SlashDeleteOperation { filename: "BioGame/replaced-by-mod.bin".into(), expected_size: 4 }),
         ];
-        let base = ["BioGame/base.tfc", "BioGame/base.pcc", "BioGame/obsolete.bin"]
+        let base = ["BioGame/base.tfc", "BioGame/base.pcc", "BioGame/obsolete.bin", "BioGame/replaced-by-mod.bin"]
             .into_iter().map(str::to_string).collect();
-        let mod_outputs = ["DLC_MOD/ModSource.bin", "DLC_MOD/ModFile.pcc", "DLC_MOD/old.bin"]
+        let mod_outputs = ["DLC_MOD/ModSource.bin", "DLC_MOD/ModFile.pcc", "DLC_MOD/old.bin", "BioGame/replaced-by-mod.bin"]
             .into_iter().map(str::to_string).collect();
 
         let schedule = schedule_slash_operations(&operations, &base, &mod_outputs).unwrap();
@@ -496,7 +497,9 @@ mod tests {
         assert_eq!(schedule.post_install_builds.len(), 1);
         assert_eq!(schedule.base_file_patches.len(), 1);
         assert_eq!(schedule.mod_file_patches.len(), 1);
-        assert_eq!(schedule.post_install_deletions.len(), 1);
+        assert_eq!(schedule.post_install_deletions.len(), 2);
+        assert!(schedule.post_install_deletions.iter().any(|item| item.filename == "BioGame/replaced-by-mod.bin"));
+        assert!(!schedule.base_files_to_skip.contains("BioGame/replaced-by-mod.bin"));
         assert!(schedule.base_files_to_skip.contains("BioGame/obsolete.bin"));
     }
 
