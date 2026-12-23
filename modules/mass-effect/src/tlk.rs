@@ -38,6 +38,198 @@ pub trait MilanTlkEncoder {
     fn encode_tlk(&self, entries: &[TlkXmlEntry]) -> Result<Vec<u8>, String>;
 }
 
+/// Native Rust Huffman writer for the LEC TLK v3 container.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LecTlkEncoder;
+
+impl MilanTlkEncoder for LecTlkEncoder {
+    fn encode_tlk(&self, entries: &[TlkXmlEntry]) -> Result<Vec<u8>, String> {
+        encode_lec_tlk(entries)
+    }
+}
+
+#[derive(Clone)]
+struct HuffmanBuildNode {
+    frequency: u64,
+    order: usize,
+    symbol: Option<u16>,
+    left: Option<usize>,
+    right: Option<usize>,
+}
+
+fn encode_lec_tlk(entries: &[TlkXmlEntry]) -> Result<Vec<u8>, String> {
+    use std::collections::{HashMap, HashSet};
+
+    if entries.is_empty() {
+        return Err("LEC TLK encoder requires at least one entry".into());
+    }
+
+    // LEC orders entries by CalculatedID before splitting duplicate IDs into
+    // male/female tables. Preserve source order for equal calculated IDs.
+    let mut ordered: Vec<(i64, usize)> = entries.iter().enumerate().map(|(index, entry)| {
+        let calculated = if entry.id >= 0 { i64::from(entry.id) }
+            else { i64::from(entry.id) - i64::from(i32::MIN) };
+        (calculated, index)
+    }).collect();
+    ordered.sort_by_key(|(calculated, index)| (*calculated, *index));
+
+    let mut frequencies = HashMap::<u16, u64>::new();
+    for entry in entries.iter().filter(|entry| entry.id >= 0) {
+        for unit in entry.text.encode_utf16().chain(std::iter::once(0)) {
+            if unit == 0 && entry.text.encode_utf16().any(|ch| ch == 0) {
+                return Err("TLK strings cannot contain embedded UTF-16 NUL characters".into());
+            }
+            *frequencies.entry(unit).or_default() += 1;
+        }
+    }
+    if frequencies.is_empty() {
+        return Err("LEC TLK cannot be encoded without at least one non-negative string entry".into());
+    }
+
+    let mut nodes = Vec::<HuffmanBuildNode>::new();
+    let mut active = Vec::<usize>::new();
+    let mut next_order = 0usize;
+    let mut symbols: Vec<(u16, u64)> = frequencies.into_iter().collect();
+    symbols.sort_by_key(|(symbol, _)| *symbol);
+    for (symbol, frequency) in symbols {
+        let index = nodes.len();
+        nodes.push(HuffmanBuildNode { frequency, order: next_order, symbol: Some(symbol), left: None, right: None });
+        active.push(index);
+        next_order += 1;
+    }
+    // A one-symbol alphabet (for example, a TLK containing only empty
+    // strings) needs a real bit per symbol; add an unused leaf to form a
+    // decodable internal root.
+    if active.len() == 1 {
+        let existing = nodes[active[0]].symbol.expect("leaf");
+        let dummy = if existing == u16::MAX { 1 } else { existing + 1 };
+        let index = nodes.len();
+        nodes.push(HuffmanBuildNode { frequency: 1, order: next_order, symbol: Some(dummy), left: None, right: None });
+        active.push(index);
+        next_order += 1;
+    }
+    while active.len() > 1 {
+        active.sort_by_key(|index| (nodes[*index].frequency, nodes[*index].order));
+        let left = active.remove(0);
+        let right = active.remove(0);
+        let frequency = nodes[left].frequency.checked_add(nodes[right].frequency)
+            .ok_or("TLK Huffman frequency overflow")?;
+        let index = nodes.len();
+        nodes.push(HuffmanBuildNode { frequency, order: next_order, symbol: None, left: Some(left), right: Some(right) });
+        active.push(index);
+        next_order += 1;
+    }
+    let root = active[0];
+
+    let mut codes = HashMap::<u16, Vec<bool>>::new();
+    let mut pending = vec![(root, Vec::<bool>::new())];
+    while let Some((index, code)) = pending.pop() {
+        let node = &nodes[index];
+        if let Some(symbol) = node.symbol {
+            codes.insert(symbol, code);
+        } else {
+            let left = node.left.ok_or("invalid Huffman left branch")?;
+            let right = node.right.ok_or("invalid Huffman right branch")?;
+            let mut right_code = code.clone();
+            right_code.push(true);
+            pending.push((right, right_code));
+            let mut left_code = code;
+            left_code.push(false);
+            pending.push((left, left_code));
+        }
+    }
+
+    // The on-disk tree is breadth-first and stores only internal nodes.
+    let mut queue = std::collections::VecDeque::new();
+    let mut internal_indices = HashMap::<usize, usize>::new();
+    let mut internal_order = Vec::<usize>::new();
+    queue.push_back(root);
+    while let Some(index) = queue.pop_front() {
+        if nodes[index].symbol.is_none() {
+            let disk_index = internal_order.len();
+            internal_indices.insert(index, disk_index);
+            internal_order.push(index);
+            queue.push_back(nodes[index].left.ok_or("invalid Huffman left branch")?);
+            queue.push_back(nodes[index].right.ok_or("invalid Huffman right branch")?);
+        }
+    }
+    let child_id = |index: usize| -> Result<i32, String> {
+        if let Some(symbol) = nodes[index].symbol {
+            Ok(-1 - i32::from(symbol))
+        } else {
+            i32::try_from(*internal_indices.get(&index).ok_or("missing Huffman node index")?)
+                .map_err(|_| "too many Huffman nodes".to_string())
+        }
+    };
+    let mut tree = Vec::<(i32, i32)>::with_capacity(internal_order.len());
+    for index in &internal_order {
+        tree.push((
+            child_id(nodes[*index].left.ok_or("invalid Huffman left branch")?)?,
+            child_id(nodes[*index].right.ok_or("invalid Huffman right branch")?)?,
+        ));
+    }
+
+    let mut male = Vec::<(i32, i32)>::new();
+    let mut female = Vec::<(i32, i32)>::new();
+    let mut seen = HashSet::<i32>::new();
+    let mut female_seen = HashSet::<i32>::new();
+    let mut bit_data = Vec::<u8>::new();
+    let mut bit_offset = 0usize;
+
+    for (_, original_index) in ordered {
+        let entry = &entries[original_index];
+        let value = if entry.id < 0 {
+            entry.text.trim().parse::<i32>()
+                .map_err(|_| format!("negative TLK ID {} must contain an invariant integer offset", entry.id))?
+        } else {
+            let offset = i32::try_from(bit_offset).map_err(|_| "TLK bit offset exceeds i32".to_string())?;
+            for unit in entry.text.encode_utf16().chain(std::iter::once(0)) {
+                let code = codes.get(&unit).ok_or("missing Huffman code for TLK character")?;
+                for bit in code {
+                    if bit_offset / 8 == bit_data.len() {
+                        bit_data.push(0);
+                    }
+                    if *bit {
+                        bit_data[bit_offset / 8] |= 1 << (bit_offset % 8);
+                    }
+                    bit_offset = bit_offset.checked_add(1).ok_or("TLK bitstream length overflow")?;
+                }
+            }
+            offset
+        };
+
+        let target = if seen.insert(entry.id) {
+            &mut male
+        } else {
+            if !female_seen.insert(entry.id) {
+                return Err(format!("TLK contains more than two entries for string ID {}", entry.id));
+            }
+            &mut female
+        };
+        target.push((entry.id, value));
+    }
+
+    let mut output = Vec::new();
+    let write_i32 = |out: &mut Vec<u8>, value: i32| out.extend_from_slice(&value.to_le_bytes());
+    write_i32(&mut output, 0x006b6c54);
+    write_i32(&mut output, 3);
+    write_i32(&mut output, 2);
+    write_i32(&mut output, i32::try_from(male.len()).map_err(|_| "too many male TLK entries")?);
+    write_i32(&mut output, i32::try_from(female.len()).map_err(|_| "too many female TLK entries")?);
+    write_i32(&mut output, i32::try_from(tree.len()).map_err(|_| "too many TLK Huffman nodes")?);
+    write_i32(&mut output, i32::try_from(bit_data.len()).map_err(|_| "TLK data section too large")?);
+    for (id, offset) in male.into_iter().chain(female) {
+        write_i32(&mut output, id);
+        write_i32(&mut output, offset);
+    }
+    for (left, right) in tree {
+        write_i32(&mut output, left);
+        write_i32(&mut output, right);
+    }
+    output.extend_from_slice(&bit_data);
+    Ok(output)
+}
+
 /// Full adapter required to apply a TLK delta end-to-end.
 pub trait MilanTlkCodec: MilanTlkDecoder + MilanTlkEncoder {}
 impl<T: MilanTlkDecoder + MilanTlkEncoder> MilanTlkCodec for T {}
@@ -303,6 +495,27 @@ mod tests {
         }
         bytes.push(0b0000_0010);
         assert!(decode_lec_tlk(&bytes).is_err());
+    }
+
+    #[test]
+    fn native_encoder_round_trips_text_and_negative_reference() {
+        let entries = vec![
+            TlkXmlEntry { id: 10, text: "Mass Effect".into() },
+            TlkXmlEntry { id: -1, text: "-7".into() },
+            TlkXmlEntry { id: 11, text: "Legendary Edition".into() },
+        ];
+        let encoded = encode_lec_tlk(&entries).unwrap();
+        assert_eq!(decode_lec_tlk(&encoded).unwrap(), entries);
+    }
+
+    #[test]
+    fn native_encoder_handles_single_symbol_alphabet() {
+        let entries = vec![
+            TlkXmlEntry { id: 1, text: "".into() },
+            TlkXmlEntry { id: 2, text: "".into() },
+        ];
+        let encoded = encode_lec_tlk(&entries).unwrap();
+        assert_eq!(decode_lec_tlk(&encoded).unwrap(), entries);
     }
 
     #[test]
