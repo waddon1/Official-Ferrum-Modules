@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::installer::{preflight_milan_delta, DeltaVerification, ManifestPreflight};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MilanInstallPlan {
     pub preflight: ManifestPreflight,
     pub delta_operations: Vec<DeltaOperation>,
