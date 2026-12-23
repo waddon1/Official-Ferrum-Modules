@@ -376,7 +376,9 @@ pub struct MilanInstallExecutionContext<'a, C> {
 /// The finalizer is where linker merging, AutoTOC, target validation and Bink
 /// bypass must be performed. The post-verification callback is where the
 /// vanilla database is written and user settings are restored, matching the
-/// upstream ordering. If any stage fails, the transaction is not published.
+/// upstream ordering. It returns any new relative files allowed in the final
+/// tree; signed files are reverified after those outputs are written. If any
+/// stage fails, the transaction is not published.
 pub fn execute_project_milan_install_transactionally<C, F, G>(
     target: impl AsRef<Path>,
     context: MilanInstallExecutionContext<'_, C>,
