@@ -214,6 +214,12 @@ pub fn apply_update(
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let transaction = std::env::temp_dir().join(format!("ferrum-lmp-update-{nonce}"));
     fs::create_dir(&transaction).map_err(|e| format!("cannot create update transaction: {e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&transaction, fs::Permissions::from_mode(0o700))
+            .map_err(|e| format!("cannot secure update transaction directory: {e}"))?;
+    }
     let mut staged_paths: Vec<PathBuf> = Vec::new();
     let marker_tmp = root.join(format!(".ferrum-lmp-version-{nonce}.new"));
     let result = (|| -> Result<(), String> {
@@ -232,9 +238,9 @@ pub fn apply_update(
             let parent = target.parent().ok_or("update target has no parent directory")?;
             if !parent.is_dir() { return Err(format!("target directory does not exist: {}", parent.display())); }
             let staged = parent.join(format!(".ferrum-update-{nonce}-{index}.new"));
-            staged_paths.push(staged.clone());
             let mut input = File::open(&payload).map_err(|e| e.to_string())?;
             let mut output = OpenOptions::new().write(true).create_new(true).open(&staged).map_err(|e| e.to_string())?;
+            staged_paths.push(staged.clone());
             std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
             if let Ok(metadata) = fs::metadata(&target) {
                 fs::set_permissions(&staged, metadata.permissions()).map_err(|e| e.to_string())?;
@@ -285,7 +291,14 @@ pub fn apply_update(
             rollback_files(&committed);
             return Err("Ferrum version marker must not be a symbolic link".into());
         }
-        if let Err(error) = fs::write(&marker_tmp, format!("{}\n", manifest.to_version)) {
+        let marker_write = (|| -> Result<(), String> {
+            let mut file = OpenOptions::new().write(true).create_new(true).open(&marker_tmp)
+                .map_err(|e| format!("cannot create release marker staging file: {e}"))?;
+            use std::io::Write;
+            file.write_all(format!("{}\n", manifest.to_version).as_bytes()).map_err(|e| e.to_string())?;
+            file.sync_all().map_err(|e| e.to_string())
+        })();
+        if let Err(error) = marker_write {
             rollback_files(&committed);
             return Err(format!("cannot stage release marker: {error}"));
         }
