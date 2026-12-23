@@ -90,7 +90,8 @@ pub fn parse_tlk_xml_v1(xml: &[u8]) -> Result<Vec<TlkXmlEntry>, String> {
         if element.children().any(|n| n.is_element() || n.is_comment() || n.is_pi()) {
             return Err(format!("TLK String {id} must contain text only"));
         }
-        entries.push(TlkXmlEntry { id, text: element.text().unwrap_or("").to_owned() });
+        let text = element.children().filter_map(|node| node.text()).collect::<String>();
+        entries.push(TlkXmlEntry { id, text });
     }
     Ok(entries)
 }
