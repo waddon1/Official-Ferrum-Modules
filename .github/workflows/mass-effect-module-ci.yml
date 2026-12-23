@@ -16,6 +16,9 @@ on:
 permissions:
   contents: read
 
+env:
+  CARGO_TARGET_DIR: target
+
 jobs:
   test:
     name: Test module
