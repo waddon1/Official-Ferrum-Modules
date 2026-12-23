@@ -48,6 +48,39 @@ fn checked_path(root: &Path, relative: &str, must_exist: bool) -> Result<PathBuf
     Ok(current)
 }
 
+/// Resolve a slash-build destination while allowing an existing regular
+/// file to be replaced. Project Milan post-install builds can intentionally
+/// replace files that ModInstaller has just installed.
+fn checked_replaceable_output(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let relative = validate_relative_path(relative)?;
+    let meta = fs::symlink_metadata(root)
+        .map_err(|e| format!("cannot inspect root {}: {e}", root.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(format!("root is not a real directory: {}", root.display()));
+    }
+    let components: Vec<_> = relative.components().collect();
+    let mut current = root.to_path_buf();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        let last = index + 1 == components.len();
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(format!("slash output traverses a symbolic link: {}", current.display()));
+            }
+            Ok(meta) if !last && !meta.is_dir() => {
+                return Err(format!("slash output parent is not a directory: {}", current.display()));
+            }
+            Ok(meta) if last && !meta.is_file() => {
+                return Err(format!("slash output destination is not a regular file: {}", current.display()));
+            }
+            Ok(_) => {}
+            Err(error) if last && error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot inspect slash output {}: {error}", current.display())),
+        }
+    }
+    Ok(current)
+}
+
 fn ensure_parent_directories(root: &Path, relative: &str) -> Result<(), String> {
     let relative = validate_relative_path(relative)?;
     let components: Vec<_> = relative.components().collect();
@@ -121,7 +154,7 @@ pub fn execute_raw_builds(builds: &[SlashBuild], payload_root: &Path, game_root:
         if total != build.destination_size { return Err(format!("slash build {} segment lengths do not match destination size", build.filename)); }
 
         ensure_parent_directories(staging_root, &build.filename)?;
-        let destination = checked_path(staging_root, &build.filename, false)?;
+        let destination = checked_replaceable_output(staging_root, &build.filename)?;
         let (temp, mut output) = create_temporary_output(&destination, "build")?;
 
         let outcome = (|| -> Result<SlashBuildResult, String> {
