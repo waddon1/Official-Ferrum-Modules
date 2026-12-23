@@ -212,3 +212,46 @@ fn main() {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_the_ferrum_core_initialization_message() {
+        let request = json!({
+            "module_id": MODULE_ID,
+            "module_version": MODULE_VERSION,
+            "supported_protocols": [{"major": 1, "min_minor": 0, "max_minor": 0}],
+            "host_version": "1.0.39"
+        });
+        let parsed: InitializeRequest = serde_json::from_value(request).unwrap();
+        assert_eq!(parsed.module_id, MODULE_ID);
+        assert_eq!(parsed.module_version, MODULE_VERSION);
+        assert!(parsed.supported_protocols.iter().any(|range| {
+            range.major == PROTOCOL.major
+                && range.min_minor <= PROTOCOL.minor
+                && range.max_minor >= PROTOCOL.minor
+        }));
+        assert_eq!(parsed.host_version, "1.0.39");
+    }
+
+    #[test]
+    fn module_ui_description_uses_core_declarative_ui_schema() {
+        let response = dispatch(Request {
+            protocol: PROTOCOL,
+            id: 7,
+            method: "module.ui.describe".into(),
+            params: Value::Null,
+        });
+        let encoded = serde_json::to_value(response).unwrap();
+        let contribution: Value = encoded
+            .pointer("/outcome/data")
+            .cloned()
+            .expect("successful UI response must include data");
+        assert_eq!(contribution["schema_version"], 1);
+        assert_eq!(contribution["module_id"], MODULE_ID);
+        assert!(contribution["screens"].as_array().is_some_and(|screens| !screens.is_empty()));
+        assert_eq!(contribution["screens"][0]["nodes"][1]["action"]["method"], "mass_effect.install.discover_steam");
+    }
+}
