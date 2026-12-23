@@ -451,18 +451,19 @@ fn parse_dotnet_version(value: &str) -> Option<Vec<u64>> {
 }
 
 fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
-    let a = parse_dotnet_version(left)?;
-    let b = parse_dotnet_version(right)?;
-    let length = a.len().max(b.len());
-    for index in 0..length {
-        let av = *a.get(index).unwrap_or(&0);
-        let bv = *b.get(index).unwrap_or(&0);
-        match av.cmp(&bv) {
-            std::cmp::Ordering::Equal => {}
-            other => return Some(other),
+    fn parts(value: &str) -> Option<[i64; 4]> {
+        let components: Vec<&str> = value.split('.').collect();
+        if !(2..=4).contains(&components.len()) { return None; }
+        let mut parsed = [-1i64; 4];
+        for (index, component) in components.iter().enumerate() {
+            if component.is_empty() || !component.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            parsed[index] = component.parse::<i64>().ok()?;
         }
+        Some(parsed)
     }
-    Some(std::cmp::Ordering::Equal)
+    Some(parts(left)?.cmp(&parts(right)?))
 }
 
 fn reference_inventory(root: &Path, all_files: &[LocalFile]) -> Vec<LocalFile> {
@@ -1031,7 +1032,7 @@ mod tests {
     #[test]
     fn version_comparison_matches_dotnet_version_parsing() {
         assert_eq!(compare_versions("1.2", "1.1"), Some(std::cmp::Ordering::Greater));
-        assert_eq!(compare_versions("1.2.0", "1.2"), Some(std::cmp::Ordering::Equal));
+        assert_eq!(compare_versions("1.2.0", "1.2"), Some(std::cmp::Ordering::Greater));
         assert_eq!(compare_versions("1.2.3.4", "1.2.3.3"), Some(std::cmp::Ordering::Greater));
         assert_eq!(compare_versions("1.2-beta", "1.2.0"), None);
         assert_eq!(compare_versions("1", "1.0"), None);
