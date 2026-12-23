@@ -1,0 +1,37 @@
+name: Mass Effect module
+
+on:
+  push:
+    branches: [Mass-Effect-Module]
+    paths:
+      - "modules/mass-effect/**"
+      - ".github/workflows/mass-effect-module.yml"
+  pull_request:
+    branches: [Mass-Effect-Module]
+    paths:
+      - "modules/mass-effect/**"
+      - ".github/workflows/mass-effect-module.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust format, tests and build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --manifest-path modules/mass-effect/Cargo.toml -- --check
+      - name: Run tests
+        run: cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
+      - name: Build release
+        run: cargo build --release --manifest-path modules/mass-effect/Cargo.toml
+      - name: Run Clippy
+        run: cargo clippy --manifest-path modules/mass-effect/Cargo.toml --all-targets -- -D warnings
