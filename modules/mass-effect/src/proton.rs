@@ -151,14 +151,25 @@ fn read_compat_mapping(path: &Path) -> BTreeMap<String, String> {
     mapping
 }
 
+fn compatibility_tool_roots(steam_root: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    let mut roots = vec![steam_root.join("compatibilitytools.d")];
+    if let Some(home) = home {
+        roots.push(home.join(".steam/root/compatibilitytools.d"));
+        roots.push(home.join(".local/share/Steam/compatibilitytools.d"));
+        // Flatpak Steam keeps its user data tree separately from its XDG
+        // config tree; custom compatibility tools may be installed here.
+        roots.push(home.join(".var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d"));
+    }
+    roots
+}
+
 fn find_tool_directory(steam_root: &Path, libraries: &[PathBuf], internal_name: &str) -> Option<PathBuf> {
     let normalized = internal_name.to_ascii_lowercase().replace([' ', '-', '_', '.'], "");
     let mut roots = libraries.iter().map(|library| library.join("steamapps/common")).collect::<Vec<_>>();
-    roots.push(steam_root.join("compatibilitytools.d"));
-    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
-        roots.push(home.join(".steam/root/compatibilitytools.d"));
-        roots.push(home.join(".local/share/Steam/compatibilitytools.d"));
-    }
+    roots.extend(compatibility_tool_roots(
+        steam_root,
+        env::var_os("HOME").map(PathBuf::from).as_deref(),
+    ));
     for root in roots {
         let Ok(entries) = fs::read_dir(root) else { continue; };
         for entry in entries.flatten() {
@@ -191,6 +202,17 @@ fn find_tool_directory(steam_root: &Path, libraries: &[PathBuf], internal_name: 
 mod tests {
     use super::*;
     use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+    #[test]
+    fn includes_flatpak_steam_custom_compatibility_tool_directory() {
+        let home = Path::new("/home/tester");
+        let roots = compatibility_tool_roots(
+            &home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+            Some(home),
+        );
+        assert!(roots.contains(&home.join(".var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d")));
+        assert!(roots.contains(&home.join(".steam/root/compatibilitytools.d")));
+    }
+
     #[test]
     fn reads_per_game_and_global_compat_tool_mappings() {
         let root = env::temp_dir().join(format!("ferrum-vdf-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
