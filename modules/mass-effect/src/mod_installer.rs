@@ -149,7 +149,7 @@ pub fn build_project_milan_install_plan(
         };
         let destination_dir = destination_dir.trim();
         if !destination_dir.to_ascii_uppercase().starts_with("DLC_MOD_")
-            || destination_dir.contains(['/', '\\', ':'])
+            || destination_dir.chars().any(|character| matches!(character, '/' | '\\' | ':'))
             || destination_dir.contains("..")
         {
             return Err(format!("Project Milan custom DLC destination must be a safe DLC_MOD_* folder: {destination_dir}"));
