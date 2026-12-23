@@ -307,7 +307,6 @@ fn read_json(path: &Path, label: &str) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("cannot read {label} {}: {e}", path.display()))
 }
 
-// Upstream names this field `signature`, but its value is a SHA-256 digest of the serialized body, not an asymmetric signature.\n// This detects accidental corruption; it does not authenticate the publisher against an attacker who can rewrite the manifest.\n// Upstream names this field `signature`, but its value is a SHA-256 digest of the serialized body, not an asymmetric signature.
 // This detects accidental corruption; it does not authenticate the publisher against an attacker who can rewrite the manifest.
 fn verify_signature<T: Serialize>(body: &T, signature: &str, label: &str) -> Result<(), String> {
     let bytes = serde_json::to_vec(body)
