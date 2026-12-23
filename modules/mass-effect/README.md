@@ -80,6 +80,7 @@ Implemented methods:
 - Core startup handshake (module identity, version and protocol negotiation)
 - mass_effect.lmp.package.inspect (read-only 7z/ZIP signature, entry and ModDesc inspection)
 - mass_effect.lmp.package.import (content-addressed archive import into Ferrum module data)
+- mass_effect.lmp.package.list (list previously imported package archives)
 - `module.ui.describe`
 - `mass_effect.install.discover_steam`
 - `mass_effect.install.inspect_existing`
