@@ -4,6 +4,7 @@ pub mod jpatch;
 pub mod source;
 pub mod slash;
 pub mod update;
+pub mod tlk;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
