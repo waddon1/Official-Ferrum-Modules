@@ -1,0 +1,171 @@
+//! Single publication boundary for a complete Project Milan fresh install.
+//!
+//! The operation-specific executors remain deliberately separate. The caller
+//! supplies one staging callback that runs them in upstream order (vanilla
+//! copy, MilanDelta, licensee conversion, slash, ModInstaller, finalization).
+//! No output becomes visible at the target until the callback succeeds and
+//! every signed final-file expectation has been verified.
+
+use crate::{
+    install_plan::{ExecutionCapabilities, MilanInstallPlan},
+    transaction::{InstallCommit, InstallTransaction},
+};
+use std::path::Path;
+
+/// Execute a fully prepared Milan plan inside one directory transaction.
+///
+/// Capability validation happens before a staging directory is created.
+/// The stage callback must write every operation's output beneath the supplied
+/// staging root and must not modify the source game, backup, or final target.
+/// Returning an error abandons staging and leaves any existing installation
+/// untouched. Publication is permitted only after the signed final-file list
+/// passes size, SHA-256, and optional MD5 verification.
+pub fn execute_install_transactionally<F>(
+    target: impl AsRef<Path>,
+    plan: &MilanInstallPlan,
+    capabilities: ExecutionCapabilities,
+    stage: F,
+) -> Result<InstallCommit, String>
+where
+    F: FnOnce(&Path, &MilanInstallPlan) -> Result<(), String>,
+{
+    plan.validate_capabilities(capabilities)?;
+    let transaction = InstallTransaction::begin(target)?;
+    stage(transaction.staging_root(), plan)?;
+    transaction.commit_verified(&plan.final_files)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::install_plan::{FinalFileExpectation, ManifestPreflight};
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    fn temp_root() -> PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!(
+            "ferrum-install-pipeline-{}-{nonce}",
+            std::process::id()
+        ))
+    }
+
+    fn plan(bytes: &[u8]) -> MilanInstallPlan {
+        MilanInstallPlan {
+            preflight: ManifestPreflight {
+                delta_version: 0.2,
+                delta_count: 0,
+                slash_version: 0.3,
+                slash_build_count: 0,
+                slash_patch_count: 0,
+                slash_deletion_count: 0,
+                final_file_count: 1,
+                verified_delta_files: 0,
+                verified_slash_payloads: 0,
+                verified_slash_deltas: 0,
+            },
+            delta_operations: Vec::new(),
+            slash_operations: Vec::new(),
+            final_files: vec![FinalFileExpectation {
+                filename: "BioGame/marker.bin".into(),
+                size: bytes.len() as u64,
+                sha256: format!("{:x}", Sha256::digest(bytes)),
+                md5: None,
+            }],
+        }
+    }
+
+    fn complete_capabilities() -> ExecutionCapabilities {
+        ExecutionCapabilities {
+            package_codec: true,
+            tlk_xml_v1_codec: true,
+            lmp_licensee_conversion: true,
+            project_milan_mod_installer: true,
+            linker_patch_merge: true,
+            autotoc: true,
+            bink_bypass: true,
+        }
+    }
+
+    #[test]
+    fn stages_and_publishes_only_after_signed_outputs_verify() {
+        let parent = temp_root();
+        fs::create_dir_all(&parent).unwrap();
+        let target = parent.join("LMP");
+        let expected = b"complete";
+        let result = execute_install_transactionally(
+            &target,
+            &plan(expected),
+            complete_capabilities(),
+            |staging, _| {
+                fs::create_dir_all(staging.join("BioGame")).map_err(|e| e.to_string())?;
+                fs::write(staging.join("BioGame/marker.bin"), expected)
+                    .map_err(|e| e.to_string())
+            },
+        ).unwrap();
+        assert_eq!(result.target, target);
+        assert_eq!(fs::read(target.join("BioGame/marker.bin")).unwrap(), expected);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn staging_failure_preserves_existing_install() {
+        let parent = temp_root();
+        fs::create_dir_all(parent.join("LMP")).unwrap();
+        fs::write(parent.join("LMP/old.marker"), b"old").unwrap();
+        let result = execute_install_transactionally(
+            parent.join("LMP"),
+            &plan(b"new"),
+            complete_capabilities(),
+            |_staging, _| Err("executor failed".into()),
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(parent.join("LMP/old.marker")).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn missing_capability_fails_before_staging_or_target_changes() {
+        let parent = temp_root();
+        fs::create_dir_all(parent.join("LMP")).unwrap();
+        fs::write(parent.join("LMP/old.marker"), b"old").unwrap();
+        let mut capabilities = complete_capabilities();
+        capabilities.project_milan_mod_installer = false;
+        let result = execute_install_transactionally(
+            parent.join("LMP"),
+            &plan(b"new"),
+            capabilities,
+            |_staging, _| panic!("staging must not begin without required capabilities"),
+        );
+        assert!(result.unwrap_err().contains("Project Milan mod installer"));
+        assert_eq!(fs::read(parent.join("LMP/old.marker")).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn final_verification_failure_does_not_publish() {
+        let parent = temp_root();
+        fs::create_dir_all(parent.join("LMP")).unwrap();
+        fs::write(parent.join("LMP/old.marker"), b"old").unwrap();
+        let result = execute_install_transactionally(
+            parent.join("LMP"),
+            &plan(b"expected"),
+            complete_capabilities(),
+            |staging, _| {
+                fs::create_dir_all(staging.join("BioGame")).map_err(|e| e.to_string())?;
+                fs::write(staging.join("BioGame/marker.bin"), b"tampered")
+                    .map_err(|e| e.to_string())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(fs::read(parent.join("LMP/old.marker")).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+        fs::remove_dir_all(parent).unwrap();
+    }
+}
