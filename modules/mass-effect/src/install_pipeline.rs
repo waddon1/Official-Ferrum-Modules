@@ -36,6 +36,36 @@ pub fn execute_delta_and_licensee_stage<C: crate::installer::MilanPackageCodec>(
     Ok(results)
 }
 
+/// Execute the complete supported file-transformation sequence in staging:
+/// MilanDelta, LMP licensee conversion, then Milan slash operations.
+///
+/// CopyManifest files must be staged first. The caller remains responsible for
+/// Project Milan ModInstaller, linker merge, AutoTOC and Bink bypass before
+/// committing the transaction. Any failure leaves publication to the caller
+/// uncommitted, so the enclosing InstallTransaction can discard staging.
+pub fn execute_core_milan_file_stages<C: crate::installer::MilanPackageCodec>(
+    plan: &MilanInstallPlan,
+    codec: &C,
+    game_root: &Path,
+    backup_root: Option<&Path>,
+    database: &crate::source::VanillaDatabase,
+    manifest_root: &Path,
+    slash_payload_root: &Path,
+    staging_root: &Path,
+    extra_unchecked: &[&str],
+    mem_marker: &[u8],
+) -> Result<(), String> {
+    execute_delta_and_licensee_stage(
+        plan, codec, game_root, backup_root, database, manifest_root,
+        staging_root, extra_unchecked, mem_marker,
+    )?;
+    crate::slash::execute_supported_slash_operations_with_package_codec(
+        &plan.slash_operations, &plan.final_files, codec,
+        slash_payload_root, staging_root,
+    )?;
+    Ok(())
+}
+
 /// Execute a fully prepared Milan plan inside one directory transaction.
 ///
 /// Capability validation happens before a staging directory is created.
