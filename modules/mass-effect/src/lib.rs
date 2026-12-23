@@ -7,6 +7,7 @@ pub mod update;
 pub mod tlk;
 pub mod transaction;
 pub mod install_plan;
+pub mod licensee;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
