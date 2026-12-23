@@ -63,7 +63,8 @@ pub struct ClassicModMetadata {
 
 fn split_moddesc_list(value: Option<&String>) -> Vec<String> {
     value.into_iter().flat_map(|value| value.split(';'))
-        .map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned).collect()
+        .map(str::trim).filter(|value| !value.is_empty())
+        .map(|value| value.replace('\\', "/")).collect()
 }
 
 fn moddesc_relative(directory: &str, file: &str) -> Result<String, String> {
