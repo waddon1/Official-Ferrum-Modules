@@ -137,6 +137,31 @@ fn valid_sha256(value: &str) -> bool { value.len() == 64 && value.bytes().all(|b
 /// come from payload_root; all other sources come from game_root. Game files
 /// are read-only. Each output is verified before atomic publication in staging.
 pub fn execute_raw_builds(builds: &[SlashBuild], payload_root: &Path, game_root: &Path, staging_root: &Path) -> Result<Vec<SlashBuildResult>, String> {
+    execute_raw_builds_with_source_roots(builds, payload_root, game_root, staging_root, None)
+}
+
+/// Assemble post-install builds using ModInstaller outputs from staging and
+/// vanilla source files from the read-only LE3 root. Payload segments continue
+/// to come from the signed slash payload directory.
+pub fn execute_scheduled_raw_builds(
+    builds: &[SlashBuild],
+    payload_root: &Path,
+    vanilla_root: &Path,
+    staging_source_paths: &std::collections::HashSet<String>,
+    staging_root: &Path,
+) -> Result<Vec<SlashBuildResult>, String> {
+    execute_raw_builds_with_source_roots(
+        builds, payload_root, vanilla_root, staging_root, Some(staging_source_paths),
+    )
+}
+
+fn execute_raw_builds_with_source_roots(
+    builds: &[SlashBuild],
+    payload_root: &Path,
+    game_root: &Path,
+    staging_root: &Path,
+    staging_source_paths: Option<&std::collections::HashSet<String>>,
+) -> Result<Vec<SlashBuildResult>, String> {
     let meta = fs::symlink_metadata(staging_root).map_err(|e| format!("cannot inspect staging root: {e}"))?;
     if meta.file_type().is_symlink() || !meta.is_dir() { return Err("staging root must be an existing real directory".into()); }
     let mut results = Vec::with_capacity(builds.len());
@@ -160,7 +185,15 @@ pub fn execute_raw_builds(builds: &[SlashBuild], payload_root: &Path, game_root:
         let outcome = (|| -> Result<SlashBuildResult, String> {
             for segment in &build.segments {
                 let source = &build.sources[segment.source_index];
-                let root = if source.payload { payload_root } else { game_root };
+                let root = if source.payload {
+                    payload_root
+                } else if staging_source_paths.is_some_and(|paths| {
+                    paths.contains(&source.filename.replace('\\', "/").to_ascii_lowercase())
+                }) {
+                    staging_root
+                } else {
+                    game_root
+                };
                 let path = checked_path(root, &source.filename, true)?;
                 let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
                 if metadata.len() != source.size { return Err(format!("slash source {} size mismatch", source.filename)); }
