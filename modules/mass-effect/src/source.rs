@@ -105,7 +105,7 @@ pub fn parse_md5t_table(bytes: &[u8]) -> Result<VanillaDatabase, String> {
             raw.push(byte[0]);
         }
         let name = String::from_utf8(raw).map_err(|e| format!("invalid vanilla database filename: {e}"))?;
-        names.push(name.replace('/', "\\\\").trim_start_matches('\\\\').to_owned());
+        names.push(name.replace('/', "\\").trim_start_matches('\\').to_owned());
     }
 
     let data_count = read_count(&mut cursor, "data count")?;
