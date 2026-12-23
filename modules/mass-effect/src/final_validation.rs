@@ -294,7 +294,7 @@ mod tests {
         fs::create_dir_all(&outside).unwrap();
         fs::write(outside.join("hidden.bin"), b"hidden").unwrap();
         symlink(&outside, root.join("linked")).unwrap();
-        assert!(verify_final_state(&root, &[expectation("expected.bin", b"missing")], &[]).is_err());
+        assert!(verify_final_state(&root, &[expectation("linked/hidden.bin", b"hidden")], &[]).is_err());
         fs::remove_dir_all(root).unwrap();
         fs::remove_dir_all(outside).unwrap();
     }
