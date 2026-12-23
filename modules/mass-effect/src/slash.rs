@@ -1,6 +1,6 @@
 //! Project Milan slash build execution for raw file assembly.
 use sha2::{Digest, Sha256};
-use std::{fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::{Component, Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
+use std::{fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -20,14 +20,8 @@ pub struct SlashBuild {
 pub struct SlashBuildResult { pub filename: String, pub size: u64, pub sha256: String }
 
 pub fn validate_relative_path(value: &str) -> Result<PathBuf, String> {
-    if value.is_empty() || value.contains('\0') { return Err("slash path is empty or contains NUL".into()); }
-    let normalized = value.replace('\\', "/");
-    if normalized.starts_with('/') || normalized.split('/').any(|p| p.is_empty() || p == "." || p == ".." || p.contains(':')) {
-        return Err(format!("unsafe slash path: {value}"));
-    }
-    let path = Path::new(&normalized);
-    if path.components().any(|p| !matches!(p, Component::Normal(_))) { return Err(format!("unsafe slash path: {value}")); }
-    Ok(path.to_path_buf())
+    crate::installer::validate_manifest_path(value)
+        .map_err(|error| format!("unsafe slash path {value:?}: {error}"))
 }
 
 fn checked_path(root: &Path, relative: &str, must_exist: bool) -> Result<PathBuf, String> {
