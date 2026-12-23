@@ -179,18 +179,18 @@ pub fn execute_scheduled_base_file_stages<C: crate::installer::MilanPackageCodec
             destination_sha256: build.destination_sha256.clone(),
         }
     }).collect();
+    if !base_plan.slash_operations.is_empty() {
+        crate::slash::execute_supported_slash_operations_with_package_codec(
+            &base_plan.slash_operations, &[], codec, slash_payload_root, staging_root,
+        )?;
+    }
+
     let vanilla_sources = resolved_slash_vanilla_sources(resolved_copies);
     let no_mod_outputs = std::collections::HashSet::new();
     crate::slash::execute_scheduled_raw_builds_with_sources(
         &inline_builds, slash_payload_root, &no_mod_outputs,
         &vanilla_sources, staging_root,
     )?;
-
-    if !base_plan.slash_operations.is_empty() {
-        crate::slash::execute_supported_slash_operations_with_package_codec(
-            &base_plan.slash_operations, &[], codec, slash_payload_root, staging_root,
-        )?;
-    }
     Ok(delta_results)
 }
 
