@@ -226,6 +226,12 @@ pub fn verify_final_state(
         .collect();
     let mut actual = Vec::new();
     collect_final_state_files(staging_root, staging_root, &mut actual)?;
+    let mut actual_names = HashSet::new();
+    for path in &actual {
+        if !actual_names.insert(path.to_ascii_lowercase()) {
+            return Err(format!("final-state tree contains duplicate case-insensitive paths: {path}"));
+        }
+    }
     let unexpected: Vec<String> = actual.into_iter()
         .filter(|path| !is_excluded_final_state_path(path))
         .filter(|path| {
