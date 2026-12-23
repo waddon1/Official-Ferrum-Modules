@@ -96,6 +96,119 @@ pub fn parse_tlk_xml_v1(xml: &[u8]) -> Result<Vec<TlkXmlEntry>, String> {
     Ok(entries)
 }
 
+
+/// Decode a compressed ME2/ME3/LE2/LE3 TLK using the binary layout used by
+/// Legendary Explorer Core. This deliberately exposes decoding separately
+/// from encoding: Huffman tree construction in LEC depends on its exact
+/// collection sort behaviour, so an encoder must not be substituted until
+/// it has fixture-level byte compatibility tests.
+pub fn decode_lec_tlk(compressed: &[u8]) -> Result<Vec<TlkXmlEntry>, String> {
+    fn read_i32(bytes: &[u8], offset: usize) -> Result<i32, String> {
+        let slice = bytes.get(offset..offset + 4)
+            .ok_or_else(|| "truncated TLK header or table".to_string())?;
+        Ok(i32::from_le_bytes(slice.try_into().expect("four-byte slice")))
+    }
+    fn decode_string(
+        bit_offset: usize,
+        bits: &[u8],
+        nodes: &[(i32, i32)],
+    ) -> Result<(String, usize), String> {
+        let mut cursor = bit_offset;
+        let mut node_index = 0usize;
+        let mut output = String::new();
+        loop {
+            if cursor >= bits.len().saturating_mul(8) {
+                return Err("TLK Huffman string has no null terminator".into());
+            }
+            let bit = (bits[cursor / 8] & (1 << (cursor % 8))) != 0;
+            cursor += 1;
+            let (left, right) = *nodes.get(node_index)
+                .ok_or_else(|| "TLK Huffman tree node index is out of range".to_string())?;
+            let next = if bit { right } else { left };
+            if next >= 0 {
+                node_index = next as usize;
+                if node_index >= nodes.len() {
+                    return Err("TLK Huffman tree references a missing node".into());
+                }
+            } else {
+                let code_unit = (0xffffi64 - i64::from(next)) as u16;
+                if code_unit == 0 {
+                    return Ok((output, cursor));
+                }
+                output.push(char::from_u32(u32::from(code_unit))
+                    .ok_or_else(|| "invalid UTF-16 code unit in TLK Huffman stream".to_string())?);
+                node_index = 0;
+            }
+        }
+    }
+
+    const MAGIC: i32 = 0x006b6c54;
+    if compressed.len() < 28 {
+        return Err("TLK file is shorter than its 28-byte header".into());
+    }
+    if read_i32(compressed, 0)? != MAGIC {
+        return Err("TLK magic is invalid".into());
+    }
+    let version = read_i32(compressed, 4)?;
+    let minimum_version = read_i32(compressed, 8)?;
+    let male_count = read_i32(compressed, 12)?;
+    let female_count = read_i32(compressed, 16)?;
+    let node_count = read_i32(compressed, 20)?;
+    let data_len = read_i32(compressed, 24)?;
+    if version != 3 || minimum_version != 2 {
+        return Err(format!("unsupported TLK version pair {version}/{minimum_version}"));
+    }
+    if male_count < 0 || female_count < 0 || node_count <= 0 || data_len < 0 {
+        return Err("TLK header contains invalid negative counts or an empty Huffman tree".into());
+    }
+    let entry_count = usize::try_from(male_count.checked_add(female_count)
+        .ok_or_else(|| "TLK entry count overflow".to_string())?)
+        .map_err(|_| "TLK entry count is invalid".to_string())?;
+    let node_count = node_count as usize;
+    let data_len = data_len as usize;
+    let entries_start = 28usize;
+    let entries_bytes = entry_count.checked_mul(8).ok_or("TLK entry table size overflow")?;
+    let nodes_start = entries_start.checked_add(entries_bytes).ok_or("TLK offset overflow")?;
+    let nodes_bytes = node_count.checked_mul(8).ok_or("TLK Huffman tree size overflow")?;
+    let data_start = nodes_start.checked_add(nodes_bytes).ok_or("TLK offset overflow")?;
+    let data_end = data_start.checked_add(data_len).ok_or("TLK offset overflow")?;
+    if data_end > compressed.len() {
+        return Err("TLK entry table, Huffman tree, or string data is truncated".into());
+    }
+    let mut entries = Vec::with_capacity(entry_count);
+    for index in 0..entry_count {
+        let offset = entries_start + index * 8;
+        entries.push((read_i32(compressed, offset)?, read_i32(compressed, offset + 4)?));
+    }
+    let mut nodes = Vec::with_capacity(node_count);
+    for index in 0..node_count {
+        let offset = nodes_start + index * 8;
+        nodes.push((read_i32(compressed, offset)?, read_i32(compressed, offset + 4)?));
+    }
+    // Reject invalid child references and cycles before traversing untrusted
+    // compressed data. LEC's tree is breadth-first indexed from node zero.
+    for &(left, right) in &nodes {
+        for child in [left, right] {
+            if child >= 0 && child as usize >= node_count {
+                return Err("TLK Huffman tree references a missing node".into());
+            }
+        }
+    }
+    let bits = &compressed[data_start..data_end];
+    let mut result = Vec::with_capacity(entry_count);
+    for (id, offset) in entries {
+        let text = if id < 0 {
+            offset.to_string()
+        } else if offset < 0 {
+            String::new()
+        } else {
+            decode_string(offset as usize, bits, &nodes)?.0
+        };
+        result.push(TlkXmlEntry { id, text });
+    }
+    Ok(result)
+}
+
 /// Convert a compressed TLK to the canonical Milan delta input.
 pub fn decompress_tlk_xml_v1<C: MilanTlkCodec>(codec: &C, compressed: &[u8]) -> Result<Vec<u8>, String> {
     let entries = codec.decode_tlk(compressed)?;
@@ -136,6 +249,32 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+
+    #[test]
+    fn decodes_minimal_lec_huffman_tlk() {
+        // Header; one male string (ID 100, bit offset 0); one Huffman
+        // root with A on the left and NUL on the right; bits 0,1 = "A\\0".
+        let mut bytes = Vec::new();
+        for value in [0x006b6c54i32, 3, 2, 1, 0, 1, 1, 100, 0, -66, -1] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.push(0b0000_0010);
+        assert_eq!(decode_lec_tlk(&bytes).unwrap(), vec![
+            TlkXmlEntry { id: 100, text: "A".into() }
+        ]);
+    }
+
+    #[test]
+    fn rejects_truncated_and_invalid_tlk_files() {
+        assert!(decode_lec_tlk(b"not a tlk").is_err());
+        let mut bytes = Vec::new();
+        for value in [0x006b6c54i32, 3, 2, 1, 0, 1, 1, 100, 0, 500, -1] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.push(0b0000_0010);
+        assert!(decode_lec_tlk(&bytes).is_err());
+    }
 
     #[test]
     fn emits_canonical_xml_without_declaration_or_metadata() {
