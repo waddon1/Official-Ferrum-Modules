@@ -892,6 +892,7 @@ mod tests {
         let mut callbacks = Vec::new();
         let result = install_imported_project_milan_mod(
             &archive_path, &archive_hash, &staging, |relative, _| {
+                assert!(!staging.join("BioGame/Splash/PC/splash.bmp").exists());
                 callbacks.push(relative.to_owned());
                 Ok(())
             },
