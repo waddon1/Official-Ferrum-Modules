@@ -10,7 +10,7 @@ use crate::{
     install_plan::{ExecutionCapabilities, MilanInstallPlan},
     transaction::{InstallCommit, InstallTransaction},
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Run MilanDelta against the transaction staging tree, then perform the
 /// upstream LE3-to-LMP licensee conversion over the complete staged tree.
