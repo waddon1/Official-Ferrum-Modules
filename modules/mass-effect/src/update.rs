@@ -151,13 +151,15 @@ pub fn detect_update(root: &Path, installed_version: &str, manifest_json: &str) 
     let mut needs_repair = false;
     for entry in &manifest.files {
         let target = checked_path(root, &entry.path)?;
-        let actual = if target.exists() { digest(&target).ok() } else { None };
-        let state = match (&entry.source_sha256, &actual) {
-            (Some(expected), Some(found)) if expected.eq_ignore_ascii_case(found) => "replace",
-            (None, None) => "add",
-            (Some(_), None) => { needs_repair = true; "missing_source" },
-            (Some(_), Some(_)) => { needs_repair = true; "modified_source" },
-            (None, Some(_)) => { needs_repair = true; "unexpected_existing_file" },
+        let target_exists = target.exists();
+        let actual = if target_exists { digest(&target).ok() } else { None };
+        let state = match (&entry.source_sha256, target_exists, &actual) {
+            (Some(expected), true, Some(found)) if expected.eq_ignore_ascii_case(found) => "replace",
+            (None, false, None) => "add",
+            (Some(_), false, None) => { needs_repair = true; "missing_source" },
+            (Some(_), true, _) => { needs_repair = true; "modified_source" },
+            (None, true, _) => { needs_repair = true; "unexpected_existing_file" },
+            _ => { needs_repair = true; "modified_source" },
         };
         statuses.push(UpdateFileStatus {
             path: entry.path.clone(),
