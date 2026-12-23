@@ -23,6 +23,16 @@ pub trait MilanTlkDecoder {
     fn decode_tlk(&self, compressed: &[u8]) -> Result<Vec<TlkXmlEntry>, String>;
 }
 
+/// Native Rust reader for the LEC-compatible ME2/ME3/LE2/LE3 TLK format.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LecTlkDecoder;
+
+impl MilanTlkDecoder for LecTlkDecoder {
+    fn decode_tlk(&self, compressed: &[u8]) -> Result<Vec<TlkXmlEntry>, String> {
+        decode_lec_tlk(compressed)
+    }
+}
+
 pub trait MilanTlkEncoder {
     /// Encode entries using LEC's HuffmanCompression.SaveToTlkStream semantics.
     fn encode_tlk(&self, entries: &[TlkXmlEntry]) -> Result<Vec<u8>, String>;
@@ -258,6 +268,17 @@ where
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn decoder_preserves_negative_string_ref_offset_for_milan_xml() {
+        let mut bytes = Vec::new();
+        for value in [0x006b6c54i32, 3, 2, 1, 0, 1, 1, -1, -7, -66, -1] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.push(0b0000_0010);
+        let entries = decode_lec_tlk(&bytes).unwrap();
+        assert_eq!(entries, vec![TlkXmlEntry { id: -1, text: "-7".into() }]);
+    }
 
     #[test]
     fn decodes_minimal_lec_huffman_tlk() {
