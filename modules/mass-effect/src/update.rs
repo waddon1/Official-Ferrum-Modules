@@ -569,7 +569,7 @@ pub fn check_update(root: &Path, installed_version: &str, update_code: u32, forc
         return Ok(UpdateCheck {
             status: "up_to_date".into(), installed_version: installed_version.into(),
             target_version: installed_version.into(), update_code,
-            plan_id: md5_bytes(format!("{}|{}|{}|no-update", canonical.display(), installed_version, update_code).as_bytes()),
+            plan_id: sha256_bytes(format!("{}|{}|{}|no-update", canonical.display(), installed_version, update_code).as_bytes()),
             server_folder: String::new(), changelog: String::new(), changed_files: 0, reused_files: 0,
             files_to_delete: Vec::new(), delete_file_md5: BTreeMap::new(), download_size: 0,
             files: Vec::new(), manifest_xml: String::new(),
