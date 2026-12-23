@@ -162,6 +162,9 @@ pub struct SlashVanillaSource {
     pub root: std::path::PathBuf,
     pub path: std::path::PathBuf,
     pub effective_size: u64,
+    /// Accepted MD5T hashes for the effective source bytes; empty for
+    /// unchecked files and TFC/AFC sources absent from MD5T.
+    pub expected_md5s: Vec<String>,
 }
 
 /// Execute post-install builds using the exact source roots selected by
@@ -179,6 +182,30 @@ pub fn execute_scheduled_raw_builds_with_sources(
     )
 }
 
+fn verify_resolved_vanilla_source(
+    path: &Path,
+    effective_size: u64,
+    expected_md5s: &[String],
+) -> Result<(), String> {
+    if expected_md5s.is_empty() { return Ok(()); }
+    let mut file = File::open(path).map_err(|e| format!("cannot open resolved vanilla source: {e}"))?;
+    let mut hasher = Md5::new();
+    let mut remaining = effective_size;
+    let mut buffer = [0u8; 64 * 1024];
+    while remaining > 0 {
+        let count = remaining.min(buffer.len() as u64) as usize;
+        file.read_exact(&mut buffer[..count])
+            .map_err(|e| format!("cannot read resolved vanilla source for MD5T verification: {e}"))?;
+        hasher.update(&buffer[..count]);
+        remaining -= count as u64;
+    }
+    let actual = format!("{:x}", hasher.finalize());
+    if !expected_md5s.iter().any(|expected| expected.eq_ignore_ascii_case(&actual)) {
+        return Err(format!("resolved vanilla source MD5T mismatch: {actual}"));
+    }
+    Ok(())
+}
+
 fn execute_raw_builds_with_source_roots(
     builds: &[SlashBuild],
     payload_root: &Path,
@@ -190,6 +217,7 @@ fn execute_raw_builds_with_source_roots(
     let meta = fs::symlink_metadata(staging_root).map_err(|e| format!("cannot inspect staging root: {e}"))?;
     if meta.file_type().is_symlink() || !meta.is_dir() { return Err("staging root must be an existing real directory".into()); }
     let mut results = Vec::with_capacity(builds.len());
+    let mut verified_vanilla_sources = std::collections::HashSet::new();
     for build in builds {
         if !valid_sha256(&build.destination_sha256) { return Err(format!("slash build {} has invalid SHA-256", build.filename)); }
         if build.sources.is_empty() || build.segments.is_empty() { return Err(format!("slash build {} has no sources or segments", build.filename)); }
@@ -220,7 +248,12 @@ fn execute_raw_builds_with_source_roots(
                         return Err(format!("slash source {} effective size differs from its resolved vanilla size", source.filename));
                     }
                     let relative = resolved.path.to_string_lossy();
-                    (checked_path(&resolved.root, &relative, true)?, true)
+                    let path = checked_path(&resolved.root, &relative, true)?;
+                    let verification_key = format!("{}|{}|{}", resolved.root.display(), relative, resolved.effective_size);
+                    if verified_vanilla_sources.insert(verification_key) {
+                        verify_resolved_vanilla_source(&path, resolved.effective_size, &resolved.expected_md5s)?;
+                    }
+                    (path, true)
                 } else if vanilla_source_overrides.is_some() {
                     return Err(format!("slash source {} has no resolved vanilla source mapping", source.filename));
                 } else {
