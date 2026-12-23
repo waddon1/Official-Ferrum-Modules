@@ -382,7 +382,7 @@ fn parse_manifest(xml: &str, expected_code: u32) -> Result<ServerManifest, Strin
     })
 }
 
-fn fetch_manifest(update_code: u32) -> Result<ServerManifest, String> {
+fn fetch_manifest(update_code: u32) -> Result<Option<ServerManifest>, String> {
     if update_code == 0 { return Err("ME3Tweaks classic update code must be greater than zero".into()); }
     let client = Client::builder().timeout(Duration::from_secs(45)).user_agent("Ferrum-Mass-Effect-Module/0.3").build()
         .map_err(|e| format!("cannot create updater HTTP client: {e}"))?;
@@ -391,7 +391,15 @@ fn fetch_manifest(update_code: u32) -> Result<ServerManifest, String> {
         .map_err(|e| format!("ME3Tweaks update check failed: {e}"))?
         .error_for_status().map_err(|e| format!("ME3Tweaks update check returned an HTTP error: {e}"))?;
     let xml = response.text().map_err(|e| format!("cannot read ME3Tweaks update manifest: {e}"))?;
-    parse_manifest(&xml, update_code)
+    let document = Document::parse(&xml).map_err(|e| format!("invalid ME3Tweaks updater XML: {e}"))?;
+    let matching_count = document.root_element().children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "mod")
+        .filter(|node| node.attribute("updatecode").and_then(|value| value.parse::<u32>().ok()) == Some(update_code))
+        .count();
+    if matching_count == 0 {
+        return Ok(None);
+    }
+    parse_manifest(&xml, update_code).map(Some)
 }
 
 fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
@@ -542,7 +550,22 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
 /// Checks the upstream ME3Tweaks classic updater endpoint and builds a read-only
 /// incremental plan using the installed mod's complete file inventory.
 pub fn check_update(root: &Path, installed_version: &str, update_code: u32, force: bool) -> Result<UpdateCheck, String> {
-    let manifest = fetch_manifest(update_code)?;
+    let Some(manifest) = fetch_manifest(update_code)? else {
+        let metadata = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect selected mod root: {e}"))?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err("selected mod root must be a real directory, not a symbolic link".into());
+        }
+        let canonical = root.canonicalize().map_err(|e| format!("cannot resolve LMP mod root: {e}"))?;
+        return Ok(UpdateCheck {
+            status: "up_to_date".into(), installed_version: installed_version.into(),
+            target_version: installed_version.into(), update_code,
+            plan_id: md5_bytes(format!("{}|{}|{}|no-update", canonical.display(), installed_version, update_code).as_bytes()),
+            server_folder: String::new(), changelog: String::new(), changed_files: 0, reused_files: 0,
+            files_to_delete: Vec::new(), delete_file_md5: BTreeMap::new(), download_size: 0,
+            files: Vec::new(), manifest_xml: String::new(),
+            explanation: "ME3Tweaks returned no update entry for this classic update code.".into(),
+        });
+    };
     build_plan(root, installed_version, &manifest, force)
 }
 
@@ -660,7 +683,8 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
     let _reviewed_manifest = parse_manifest(manifest_xml, code)?;
     // Re-fetch before applying so a stale or caller-forged manifest cannot silently
     // replace the server's currently published update plan after approval.
-    let current_manifest = fetch_manifest(code)?;
+    let current_manifest = fetch_manifest(code)?
+        .ok_or("ME3Tweaks no longer advertises an update for this classic update code")?;
     if current_manifest.xml.trim() != manifest_xml.trim() {
         return Err("the ME3Tweaks update manifest changed after it was reviewed; check for updates again before approving".into());
     }
