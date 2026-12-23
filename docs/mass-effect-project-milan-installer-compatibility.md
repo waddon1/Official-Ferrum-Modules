@@ -27,7 +27,7 @@ The Nexus page currently distinguishes the full 1.1 package (5.2 GB) from the 1.
 7. Only after the full preflight succeeds, prepare a new, dedicated destination. Copy planned vanilla LE3 files, apply deltas, and apply the slash plan in the upstream order.
 8. Rename the copied `Binaries/Win64/MassEffect3.exe` to `Binaries/Win64/MassEffectMultiplayer.exe`.
 9. Install the LMP mod using its ModDesc job mappings and ModInstaller-equivalent semantics. Include its splash file when present. Do not hand-copy an assumed list of DLC files.
-10. Finish any post-install slash operations, run AutoTOC, validate the LMP target, install the Bink bypass, verify the signed final-file state, and write the LMP vanilla database.
+10. Finish any post-install slash operations, run AutoTOC, validate the LMP target, install the Bink bypass, verify the manifest-declared final-file state, and write the LMP vanilla database.
 11. The optional Project Milan Launcher is a separate mod. If present in the user's imported/managed mod library, ME3Tweaks installs it into the sibling `Game/Launcher` target. It is not assumed to be bundled inside the LMP archive.
 12. Register the new LMP target only after verification succeeds.
 
@@ -48,6 +48,6 @@ The Nexus page currently distinguishes the full 1.1 package (5.2 GB) from the 1.
 - Implemented: manual 7z/ZIP archive selection, inspection, ModDesc discovery, content-addressed import and persistent package listing.
 - Implemented: Steam LE3 discovery and LMP-specific installation inspection.
 - Implemented in the fresh-install foundation: ordered CopyManifest planning, vanilla MD5T/backup resolution, JPatch, MilanDelta and slash parsing/application, licensee conversion, TLK bridge integration, Project Milan ModInstaller mapping/extraction, transactional staging/publication and final-state verification.
-- Still required before a usable release: wire the installer into the module protocol/UI, complete linker patch merging, AutoTOC, target validation and Bink bypass, implement vanilla database generation and GamerSettings restoration, and validate actual LMP ModDesc/archive/LEC fixtures.
+- Implemented since the initial installer foundation: the pinned LEC bridge now exposes the upstream `TOCCreator` for staged LMP targets, with symlink/reparse-point rejection and a Rust Proton adapter. The transactional sequence places it after optional linker merging and before target validation/Bink bypass.\n- Still required before a usable release: wire the installer into the module protocol/UI, detect and conditionally handle linker patch outputs (Project Milan V1 currently has none), implement target validation and the upstream Bink bypass using a distributable asset source, implement vanilla database generation and GamerSettings restoration, and validate actual LMP ModDesc/archive/LEC fixtures.
 - Existing non-empty targets are refused rather than overwritten; managed reinstall and settings-preserving replacement remain future work.
 - Live validation against the actual Nexus full 1.1 archive is still required before claiming package compatibility.
