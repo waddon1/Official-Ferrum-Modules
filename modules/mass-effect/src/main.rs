@@ -304,5 +304,11 @@ mod tests {
         assert!(nodes.iter().any(|node| node["id"] == "inspect-lmp"
             && node["action"]["method"] == "mass_effect.lmp.inspect"
             && node["action"]["params"]["path"]["$input"] == "lmp-path"));
+        let install_nodes = contribution["screens"][1]["nodes"].as_array().unwrap();
+        assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));
+        assert!(install_nodes.iter().any(|node| node["id"] == "inspect-lmp-package"
+            && node["action"]["method"] == "mass_effect.lmp.package.inspect"));
+        assert!(install_nodes.iter().any(|node| node["id"] == "import-lmp-package"
+            && node["action"]["method"] == "mass_effect.lmp.package.import"));
     }
 }
