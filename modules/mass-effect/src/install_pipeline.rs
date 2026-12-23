@@ -416,6 +416,17 @@ pub struct MilanInstallExecutionContext<'a, C> {
     pub capabilities: ExecutionCapabilities,
 }
 
+/// Runs the exact pinned Legendary Explorer TOCCreator for an unpublished LMP target.
+pub trait MilanAutoTocRunner {
+    fn run_milan_autotoc(&self, target_root: &Path) -> Result<(), String>;
+}
+
+impl MilanAutoTocRunner for crate::lec_bridge::WineLecPackageCodec {
+    fn run_milan_autotoc(&self, target_root: &Path) -> Result<(), String> {
+        crate::lec_bridge::WineLecPackageCodec::run_milan_autotoc(self, target_root)
+    }
+}
+
 fn ensure_target_separate_from_sources(
     target: &Path,
     game_root: &Path,
@@ -447,32 +458,25 @@ fn ensure_target_separate_from_sources(
     Ok(())
 }
 
-/// Run the supported fresh-install workflow as one directory transaction:
-/// resolved CopyManifest files, MilanDelta/licensee, inline slash builds and
-/// base-file patches, Project Milan ModInstaller with its post-file callback,
-/// deferred slash builds/deletions, caller-supplied game finalization,
-/// exact final-state verification, post-verification database/settings work,
-/// and publication.
+/// Run the supported fresh-install workflow as one directory transaction.
 ///
-/// The finalizer is where linker merging, AutoTOC, target validation and Bink
-/// bypass must be performed. It returns exact relative paths for required
-/// non-manifest outputs such as the linker build record. The post-verification
-/// callback writes the vanilla database and restores user settings in upstream
-/// order, returning any additional required relative files it creates. These
-/// declared outputs must exist; optional system-specific extras remain in the
-/// context allowlist. Manifest-declared files and the complete tree are reverified after
-/// those outputs are written. If any stage fails, the transaction is not
-/// published.
-pub fn execute_project_milan_install_transactionally<C, F, G>(
+/// Linker patch merging runs before AutoTOC. The pinned LEC bridge then runs
+/// the upstream TOCCreator against the staged LMP target. The next callback
+/// performs target validation and the best-effort Bink bypass in upstream
+/// order. The final callback writes the LMP vanilla database and restores
+/// settings after final-state verification. Any error abandons staging.
+pub fn execute_project_milan_install_transactionally<C, F, G, H>(
     target: impl AsRef<Path>,
     context: MilanInstallExecutionContext<'_, C>,
-    finalize: F,
-    after_verification: G,
+    merge_linker_patches: F,
+    validate_and_install_bink: G,
+    after_verification: H,
 ) -> Result<(InstallCommit, crate::archive::ProjectMilanInstallResult), String>
 where
-    C: crate::installer::MilanPackageCodec,
+    C: crate::installer::MilanPackageCodec + MilanAutoTocRunner,
     F: FnOnce(&Path, &MilanInstallPlan) -> Result<Vec<String>, String>,
     G: FnOnce(&Path, &MilanInstallPlan) -> Result<Vec<String>, String>,
+    H: FnOnce(&Path, &MilanInstallPlan) -> Result<Vec<String>, String>,
 {
     context.plan.validate_capabilities(context.capabilities)?;
     ensure_target_separate_from_sources(target.as_ref(), context.game_root, context.backup_root)?;
@@ -507,19 +511,26 @@ where
         context.resolved_copies,
         staging_root,
     )?;
-    let finalizer_extra_files = finalize(staging_root, context.plan)?;
-    crate::final_validation::verify_declared_extra_files(staging_root, &finalizer_extra_files)?;
-    let mut required_extra_files = finalizer_extra_files.clone();
+
+    let linker_files = merge_linker_patches(staging_root, context.plan)?;
+    crate::final_validation::verify_declared_extra_files(staging_root, &linker_files)?;
+    context.codec.run_milan_autotoc(staging_root)?;
+    let target_finalization_files = validate_and_install_bink(staging_root, context.plan)?;
+    crate::final_validation::verify_declared_extra_files(staging_root, &target_finalization_files)?;
+
+    let mut required_extra_files = linker_files.clone();
+    required_extra_files.extend(target_finalization_files.clone());
     let mut allowed_extra_files = context.allowed_extra_files.to_vec();
-    allowed_extra_files.extend(finalizer_extra_files);
+    allowed_extra_files.extend(linker_files);
+    allowed_extra_files.extend(target_finalization_files);
     crate::final_validation::verify_final_state(
         staging_root,
         &context.plan.final_files,
         &allowed_extra_files,
     )?;
+
     // Upstream writes the vanilla database and restores user settings only
-    // after final-state verification. Keep those post-verification writes in
-    // a separate callback so they cannot affect the signed content comparison.
+    // after final-state verification. Keep those writes in a separate callback.
     let post_verification_files = after_verification(staging_root, context.plan)?;
     crate::final_validation::verify_declared_extra_files(staging_root, &post_verification_files)?;
     required_extra_files.extend(post_verification_files.clone());
