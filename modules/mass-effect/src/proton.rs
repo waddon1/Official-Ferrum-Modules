@@ -210,7 +210,7 @@ mod tests {
         fs::create_dir_all(&custom).unwrap();
         fs::write(valve.join("proton"), b"#!/bin/sh").unwrap();
         fs::write(custom.join("proton"), b"#!/bin/sh").unwrap();
-        fs::write(custom.join("compatibilitytool.vdf"), r#"\"compat_tools\" { \"my_custom_tool\" { \"display_name\" \"Custom\" } }"#).unwrap();
+        fs::write(custom.join("compatibilitytool.vdf"), r#""compat_tools" { "my_custom_tool" { "display_name" "Custom" } }"#).unwrap();
         assert_eq!(find_tool_directory(&root, std::slice::from_ref(&library), "proton_experimental"), Some(valve));
         assert_eq!(find_tool_directory(&root, std::slice::from_ref(&library), "my_custom_tool"), Some(custom));
         fs::remove_dir_all(root).unwrap();
