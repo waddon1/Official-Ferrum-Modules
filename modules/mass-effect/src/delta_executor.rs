@@ -248,8 +248,9 @@ pub fn execute_delta_operations_with_package_codec<C: crate::installer::MilanPac
             let mut decompressed_sha256 = operation.verification.destination_sha256.to_ascii_lowercase();
 
             if operation.preprocessing == Some(crate::install_plan::DeltaPreprocessing::TlkXmlV1) {
+                let tlk_codec = crate::installer::PackageTlkCodecAdapter(codec);
                 let encoded = crate::tlk::apply_verified_tlk_delta(
-                    &crate::tlk::LecTlkCodec,
+                    &tlk_codec,
                     &mut source_file,
                     &mut patch,
                     &operation.verification,
