@@ -17,8 +17,8 @@ use zip::ZipArchive;
 
 const BINK_PROXY_URL: &str = "https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/ece907abbe587442c43058203958eeeeb7f83e20/ME3TweaksCore/GameFilesystem/Bink/64/bink2w64.dll";
 const BINK_ENHANCED_URL: &str = "https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/ece907abbe587442c43058203958eeeeb7f83e20/ME3TweaksCore/GameFilesystem/Bink/64/bink2w64_enhanced.dll";
-const BINK_PROXY_SHA256: &str = "PENDING_BINK_PROXY_SHA256";
-const BINK_ENHANCED_SHA256: &str = "PENDING_BINK_ENHANCED_SHA256";
+const BINK_PROXY_SHA256: &str = "cb819e040f04ca4633993b6d877c7813daba9f0fbb5999b5d59dbeaf8a760c2c";
+const BINK_ENHANCED_SHA256: &str = "59db3ee4dc7ff3a4cb74bbf4261baf24b40c4109f23883e81061164ed904a04a";
 const BINK_PROXY_MD5: &str = "f748fbf1a07c311f357e863937cd41a9";
 const MILAN_HOST_URL: &str = "https://github.com/ME3Tweaks/MilanClientServer/releases/download/MilanHost-v25.0/LMPMilanHost-v25.0.asi";
 const MILAN_HOST_SHA256: &str = "eb5fd3a1dd90a43e62dc6f58468f0ae01f9e2e538f08e55ccd00858810064927";
