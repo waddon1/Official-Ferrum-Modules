@@ -49,7 +49,17 @@ pub struct UpdateCheck {
     pub explanation: String,
 }
 
-fn rollback_files(committed: &[(PathBuf, Option<PathBuf>)]) {\n    for (target, backup) in committed.iter().rev() {\n        let _ = fs::remove_file(target);\n        if let Some(backup) = backup { let _ = fs::rename(backup, target); }\n    }\n}\n\nfn valid_sha256(value: &str) -> bool {
+fn rollback_files(committed: &[(PathBuf, Option<PathBuf>)]) {
+    for (target, backup) in committed.iter().rev() {
+        if let Some(backup) = backup {
+            let _ = fs::copy(backup, target);
+        } else {
+            let _ = fs::remove_file(target);
+        }
+    }
+}
+
+fn valid_sha256(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
