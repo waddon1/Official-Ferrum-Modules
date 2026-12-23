@@ -462,6 +462,15 @@ mod tests {
         ).unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(fs::read(staging.join("BioGame/output.bin")).unwrap(), b"DATA");
+        let bad_md5 = vec![crate::install_plan::FinalFileExpectation {
+            filename: "BioGame/output.bin".into(),
+            size: 4,
+            sha256: digest,
+            md5: Some("0".repeat(32)),
+        }];
+        assert!(execute_supported_raw_slash_operations(
+            &operations, &bad_md5, &payload, &staging,
+        ).is_err());
         fs::remove_dir_all(payload).unwrap();
         fs::remove_dir_all(staging).unwrap();
     }
