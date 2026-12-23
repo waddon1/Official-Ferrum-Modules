@@ -28,6 +28,18 @@ pub struct InstallInspection {
     pub explanation: String,
 }
 
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct LmpInspection {
+    pub status: String,
+    pub root: String,
+    pub version: Option<String>,
+    pub version_source: Option<String>,
+    pub multiplayer_content_found: bool,
+    pub executable: Option<String>,
+    pub explanation: String,
+}
+
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SteamInstallCandidate {
     pub source: String,
@@ -221,6 +233,106 @@ pub fn discover_steam_installs() -> Vec<SteamInstallCandidate> {
     results
 }
 
+
+/// Inspects a selected standalone Legendary Edition Multiplayer (LMP) directory.
+/// Recognition requires the ME3 executable and the original LE3 multiplayer DLC
+/// layout used by LMP. Version is only reported when explicit LMP metadata exists.
+pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
+    let canonical = root.canonicalize().map_err(|e| format!("cannot resolve selected directory: {e}"))?;
+    let metadata = fs::symlink_metadata(&canonical).map_err(|e| format!("cannot inspect selected directory: {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("selected LMP installation must be a real directory".into());
+    }
+
+    let layouts = [
+        ("Binaries/Win32/MassEffect3.exe", "BioGame/DLC"),
+        ("Game/ME3/Binaries/Win32/MassEffect3.exe", "Game/ME3/BioGame/DLC"),
+    ];
+    for (exe_relative, dlc_relative) in layouts {
+        let exe = canonical.join(exe_relative);
+        if !regular_file(&exe) { continue; }
+        let dlc = canonical.join(dlc_relative);
+        // These are the multiplayer DLC identifiers. LE3 itself does not ship
+        // multiplayer; require at least one of them to avoid mistaking vanilla LE3.
+        let multiplayer_content_found = ["DLC_CON_MP1", "DLC_CON_MP2"]
+            .iter().any(|name| real_directory(&dlc.join(name)));
+        if !multiplayer_content_found { continue; }
+
+        let (version, version_source) = read_lmp_version(&canonical);
+        return Ok(LmpInspection {
+            status: if version.is_some() { "recognized".into() } else { "recognized_version_unknown".into() },
+            root: canonical.display().to_string(),
+            version,
+            version_source,
+            multiplayer_content_found: true,
+            executable: Some(exe_relative.into()),
+            explanation: if version_source.is_some() {
+                "Standalone Mass Effect Legendary Edition Multiplayer content was detected. Version was read from explicit LMP metadata; files were not modified.".into()
+            } else {
+                "Standalone LMP multiplayer content was detected, but no supported explicit version metadata was found. The game executable version is not treated as the LMP version.".into()
+            },
+        });
+    }
+
+    Ok(LmpInspection {
+        status: "not_lmp".into(),
+        root: canonical.display().to_string(),
+        version: None,
+        version_source: None,
+        multiplayer_content_found: false,
+        executable: None,
+        explanation: "No supported standalone LMP layout was detected. An ordinary Legendary Edition installation is not considered an LMP installation.".into(),
+    })
+}
+
+fn read_lmp_version(root: &Path) -> (Option<String>, Option<String>) {
+    let candidates = [
+        "LMPVersion.txt",
+        "LMP.version",
+        "lmp.version",
+        "LMP/version.txt",
+        "version.txt",
+    ];
+    for relative in candidates {
+        let path = root.join(relative);
+        if !regular_file(&path) { continue; }
+        let Ok(contents) = fs::read_to_string(&path) else { continue; };
+        let trimmed = contents.trim();
+        if trimmed.is_empty() { continue; }
+        let lower = trimmed.to_ascii_lowercase();
+        let explicit_lmp = relative.to_ascii_lowercase().contains("lmp")
+            || lower.contains("lmp")
+            || lower.contains("legendary edition multiplayer");
+        if !explicit_lmp { continue; }
+
+        // Accept a plain version only from an explicitly LMP-named file.
+        if relative.to_ascii_lowercase().contains("lmp") {
+            if let Some(version) = first_version_token(trimmed) {
+                return (Some(version), Some(relative.into()));
+            }
+        }
+        for line in trimmed.lines() {
+            let line = line.trim();
+            let lower_line = line.to_ascii_lowercase();
+            if lower_line.starts_with("version=") || lower_line.starts_with("version:") || lower_line.starts_with("lmp_version=") {
+                if let Some(version) = line.split_once(['=', ':']).map(|(_, value)| value.trim()) {
+                    if let Some(version) = first_version_token(version) {
+                        return (Some(version), Some(relative.into()));
+                    }
+                }
+            }
+        }
+    }
+    (None, None)
+}
+
+fn first_version_token(value: &str) -> Option<String> {
+    let token = value.split_whitespace()
+        .find(|part| part.chars().next().is_some_and(|c| c.is_ascii_digit()))?;
+    let token = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '-');
+    if token.is_empty() || !token.chars().any(|c| c.is_ascii_digit()) { None } else { Some(token.to_string()) }
+}
+
 pub fn sha256_file(path: &Path) -> Result<FileDigest, String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
@@ -261,6 +373,34 @@ mod tests {
     fn parses_steam_library_paths() {
         assert_eq!(parse_vdf_quoted_value(r#"    "path" "/mnt/games/SteamLibrary""#, "path").as_deref(), Some("/mnt/games/SteamLibrary"));
         assert_eq!(parse_vdf_quoted_value(r#"    "apps" { "#, "path"), None);
+    }
+
+
+    #[test]
+    fn identifies_lmp_only_when_multiplayer_dlc_is_present() {
+        let root = env::temp_dir().join(format!("ferrum-me-lmp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("Binaries/Win32")).unwrap();
+        fs::create_dir_all(root.join("BioGame/DLC/DLC_CON_MP1")).unwrap();
+        fs::write(root.join("Binaries/Win32/MassEffect3.exe"), b"test executable").unwrap();
+        fs::write(root.join("LMPVersion.txt"), "1.1").unwrap();
+        let result = inspect_lmp_install(&root).unwrap();
+        assert_eq!(result.status, "recognized");
+        assert_eq!(result.version.as_deref(), Some("1.1"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ordinary_le3_is_not_misidentified_as_lmp() {
+        let root = env::temp_dir().join(format!("ferrum-me-not-lmp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("Binaries/Win32")).unwrap();
+        fs::create_dir_all(root.join("BioGame/DLC/DLC_MOD_SOME_SINGLEPLAYER_MOD")).unwrap();
+        fs::write(root.join("Binaries/Win32/MassEffect3.exe"), b"test executable").unwrap();
+        let result = inspect_lmp_install(&root).unwrap();
+        assert_eq!(result.status, "not_lmp");
+        assert_eq!(result.version, None);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
