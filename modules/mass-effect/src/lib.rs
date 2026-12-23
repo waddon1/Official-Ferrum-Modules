@@ -238,6 +238,7 @@ pub fn discover_steam_installs() -> Vec<SteamInstallCandidate> {
 /// Recognition requires the ME3 executable and the original LE3 multiplayer DLC
 /// layout used by LMP. Version is only reported when explicit LMP metadata exists.
 pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
+    reject_symlink_components(root)?;
     let canonical = root.canonicalize().map_err(|e| format!("cannot resolve selected directory: {e}"))?;
     let metadata = fs::symlink_metadata(&canonical).map_err(|e| format!("cannot inspect selected directory: {e}"))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -259,6 +260,12 @@ pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
         if !multiplayer_content_found { continue; }
 
         let (version, version_source) = read_lmp_version(&canonical);
+        let version_detected = version.is_some();
+        let explanation = if version_detected {
+            "Standalone Mass Effect Legendary Edition Multiplayer content was detected. Version was read from explicit LMP metadata; files were not modified.".into()
+        } else {
+            "Standalone LMP multiplayer content was detected, but no supported explicit version metadata was found. The game executable version is not treated as the LMP release version.".into()
+        };
         return Ok(LmpInspection {
             status: if version.is_some() { "recognized".into() } else { "recognized_version_unknown".into() },
             root: canonical.display().to_string(),
@@ -266,11 +273,7 @@ pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
             version_source,
             multiplayer_content_found: true,
             executable: Some(exe_relative.into()),
-            explanation: if version_source.is_some() {
-                "Standalone Mass Effect Legendary Edition Multiplayer content was detected. Version was read from explicit LMP metadata; files were not modified.".into()
-            } else {
-                "Standalone LMP multiplayer content was detected, but no supported explicit version metadata was found. The game executable version is not treated as the LMP version.".into()
-            },
+            explanation,
         });
     }
 
