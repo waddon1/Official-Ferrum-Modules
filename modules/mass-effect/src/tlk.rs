@@ -18,12 +18,19 @@ pub struct TlkXmlEntry {
 }
 
 /// Adapter implemented by the LEC-compatible backend.
-pub trait MilanTlkCodec {
+pub trait MilanTlkDecoder {
     /// Decode compressed ME2/ME3/LE2/LE3 TLK bytes to entries in source order.
     fn decode_tlk(&self, compressed: &[u8]) -> Result<Vec<TlkXmlEntry>, String>;
+}
+
+pub trait MilanTlkEncoder {
     /// Encode entries using LEC's HuffmanCompression.SaveToTlkStream semantics.
     fn encode_tlk(&self, entries: &[TlkXmlEntry]) -> Result<Vec<u8>, String>;
 }
+
+/// Full adapter required to apply a TLK delta end-to-end.
+pub trait MilanTlkCodec: MilanTlkDecoder + MilanTlkEncoder {}
+impl<T: MilanTlkDecoder + MilanTlkEncoder> MilanTlkCodec for T {}
 
 fn escape_xml_text(value: &str, out: &mut String) {
     for ch in value.chars() {
@@ -115,7 +122,7 @@ pub fn decode_lec_tlk(compressed: &[u8]) -> Result<Vec<TlkXmlEntry>, String> {
     ) -> Result<(String, usize), String> {
         let mut cursor = bit_offset;
         let mut node_index = 0usize;
-        let mut output = String::new();
+        let mut output = Vec::<u16>::new();
         loop {
             if cursor >= bits.len().saturating_mul(8) {
                 return Err("TLK Huffman string has no null terminator".into());
@@ -133,10 +140,11 @@ pub fn decode_lec_tlk(compressed: &[u8]) -> Result<Vec<TlkXmlEntry>, String> {
             } else {
                 let code_unit = (0xffffi64 - i64::from(next)) as u16;
                 if code_unit == 0 {
-                    return Ok((output, cursor));
+                    let decoded = String::from_utf16(&output)
+                        .map_err(|_| "TLK Huffman string contains invalid UTF-16".to_string())?;
+                    return Ok((decoded, cursor));
                 }
-                output.push(char::from_u32(u32::from(code_unit))
-                    .ok_or_else(|| "invalid UTF-16 code unit in TLK Huffman stream".to_string())?);
+                output.push(code_unit);
                 node_index = 0;
             }
         }
@@ -210,13 +218,13 @@ pub fn decode_lec_tlk(compressed: &[u8]) -> Result<Vec<TlkXmlEntry>, String> {
 }
 
 /// Convert a compressed TLK to the canonical Milan delta input.
-pub fn decompress_tlk_xml_v1<C: MilanTlkCodec>(codec: &C, compressed: &[u8]) -> Result<Vec<u8>, String> {
+pub fn decompress_tlk_xml_v1<C: MilanTlkDecoder>(codec: &C, compressed: &[u8]) -> Result<Vec<u8>, String> {
     let entries = codec.decode_tlk(compressed)?;
     Ok(serialize_tlk_xml_v1(&entries))
 }
 
 /// Convert canonical Milan XML back into the compressed TLK representation.
-pub fn compress_tlk_xml_v1<C: MilanTlkCodec>(codec: &C, xml: &[u8]) -> Result<Vec<u8>, String> {
+pub fn compress_tlk_xml_v1<C: MilanTlkEncoder>(codec: &C, xml: &[u8]) -> Result<Vec<u8>, String> {
     let entries = parse_tlk_xml_v1(xml)?;
     codec.encode_tlk(&entries)
 }
