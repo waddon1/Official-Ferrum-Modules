@@ -709,6 +709,25 @@ mod tests {
     }
 
     #[test]
+    fn resolved_staging_rechecks_md5_after_preflight() {
+        let root=temp();
+        let game=root.join("game");
+        let staging=root.join("staging");
+        fs::create_dir_all(game.join("Cooked")).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(game.join("Cooked/Core.pcc"),b"vanilla").unwrap();
+        let manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec!["Core.pcc".into()]);
+        let plan=CopyPlan::build(&game,&[manifest], |_| true).unwrap();
+        let mut database=VanillaDatabase::default();
+        database.insert("Cooked/Core.pcc",vanilla_record(b"vanilla")).unwrap();
+        let resolved=resolve_copy_sources(&plan,&game,None,&database,&[],b"").unwrap();
+        fs::write(game.join("Cooked/Core.pcc"),b"changed").unwrap();
+        assert!(stage_resolved_copies(&staging,&game,None,&resolved.copies).is_err());
+        assert!(!staging.join("BioGame/CookedPCConsole/Core.pcc").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn resolves_retained_slash_tfcs_and_keeps_delta_tfcs_in_copy_plan() {
         let root=temp();
         let game=root.join("game");
