@@ -5,6 +5,7 @@
 //! the staged tree fails after the old target has been moved aside, the old
 //! target is restored before the error is returned.
 
+use crate::install_plan::FinalFileExpectation;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -70,6 +71,14 @@ impl InstallTransaction {
     /// Directory into which all installation work must be written.
     pub fn staging_root(&self) -> &Path {
         &self.staging
+    }
+
+    /// Verify every signed final-file expectation before publishing the staging tree.
+    /// Any verification failure drops this transaction and removes staging while
+    /// leaving an existing installation untouched.
+    pub fn commit_verified(self, expectations: &[FinalFileExpectation]) -> Result<InstallCommit, String> {
+        final_validation::verify_final_files(&self.staging, expectations)?;
+        self.commit()
     }
 
     /// Atomically publish the staged directory, preserving the previous
@@ -178,6 +187,45 @@ mod tests {
             fs::write(transaction.staging_root().join("marker"), b"incomplete").unwrap();
         }
         assert_eq!(fs::read(parent.join("LMP/marker")).unwrap(), b"old");
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn verified_commit_publishes_only_matching_final_files() {
+        use sha2::{Digest, Sha256};
+        let parent = temp_root();
+        fs::create_dir_all(&parent).unwrap();
+        let target = parent.join("LMP");
+        let transaction = InstallTransaction::begin(&target).unwrap();
+        fs::write(transaction.staging_root().join("final.bin"), b"complete").unwrap();
+        let expectation = FinalFileExpectation {
+            filename: "final.bin".into(),
+            size: 8,
+            sha256: format!("{:x}", Sha256::digest(b"complete")),
+            md5: Some(format!("{:x}", md5::compute(b"complete"))),
+        };
+        transaction.commit_verified(&[expectation]).unwrap();
+        assert_eq!(fs::read(target.join("final.bin")).unwrap(), b"complete");
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn failed_verified_commit_preserves_previous_install() {
+        use sha2::{Digest, Sha256};
+        let parent = temp_root();
+        fs::create_dir_all(parent.join("LMP")).unwrap();
+        fs::write(parent.join("LMP/marker"), b"old").unwrap();
+        let transaction = InstallTransaction::begin(parent.join("LMP")).unwrap();
+        fs::write(transaction.staging_root().join("final.bin"), b"corrupt").unwrap();
+        let expectation = FinalFileExpectation {
+            filename: "final.bin".into(),
+            size: 8,
+            sha256: format!("{:x}", Sha256::digest(b"complete")),
+            md5: None,
+        };
+        assert!(transaction.commit_verified(&[expectation]).is_err());
+        assert_eq!(fs::read(parent.join("LMP/marker")).unwrap(), b"old");
+        assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
         fs::remove_dir_all(parent).unwrap();
     }
 
