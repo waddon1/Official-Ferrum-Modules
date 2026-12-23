@@ -513,6 +513,7 @@ mod tests {
         fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
         fs::create_dir_all(root.join("BioGame/DLC/DLC_MOD_SOME_SINGLEPLAYER_MOD")).unwrap();
         fs::write(root.join("Binaries/Win64/MassEffect3.exe"), b"test executable").unwrap();
+        fs::write(root.join("BioGame/DLC/DLC_MOD_SOME_SINGLEPLAYER_MOD/ModDesc.ini"), "[ModInfo]\nModName=Unrelated Single Player Mod\nModVer=1.0").unwrap();
         let result = inspect_lmp_install(&root).unwrap();
         assert_eq!(result.status, "not_lmp");
         assert_eq!(result.version, None);
