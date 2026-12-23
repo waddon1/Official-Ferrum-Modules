@@ -1,0 +1,34 @@
+name: LEC package bridge
+
+on:
+  pull_request:
+    paths:
+      - "tools/lec-bridge/**"
+      - ".gitignore"
+  push:
+    branches:
+      - Mass-Effect-Module
+      - feature/lmp-installer-manifest-preflight
+    paths:
+      - "tools/lec-bridge/**"
+      - ".gitignore"
+
+jobs:
+  build:
+    name: Build self-contained LEC bridge (win-x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Fetch pinned Legendary Explorer Core source
+        run: bash tools/lec-bridge/prepare-lec.sh
+      - name: Publish helper
+        run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r win-x64 --self-contained true -o artifacts/lec-bridge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ferrum-lec-bridge-win-x64
+          path: artifacts/lec-bridge/
+          if-no-files-found: error
+          retention-days: 30
