@@ -1,5 +1,6 @@
 //! Linux-first discovery and management for Mass Effect Legendary Edition.
 pub mod installer;
+pub mod lec_bridge;
 pub mod jpatch;
 pub mod source;
 pub mod slash;

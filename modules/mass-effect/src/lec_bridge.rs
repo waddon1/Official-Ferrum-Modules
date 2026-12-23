@@ -1,0 +1,167 @@
+//! Process adapter for the pinned LEC helper. The helper is a self-contained
+//! win-x64 .NET executable and is launched through Wine/Proton on Linux.
+use crate::{installer::MilanPackageCodec, validate_relative_path};
+use std::{
+    ffi::OsString,
+    fs::{self, OpenOptions},
+    io::Write,
+    path::PathBuf,
+    process::Command,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static WORKSPACE_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone)]
+pub struct WineLecPackageCodec {
+    /// Wine, Proton, or a compatible runner executable.
+    pub runner: PathBuf,
+    /// Optional runner arguments, e.g. `run` for a Proton wrapper.
+    pub runner_args: Vec<OsString>,
+    /// Path to the self-contained Ferrum.LecBridge.exe.
+    pub helper_executable: PathBuf,
+    /// Selected LE3 root, normally the directory containing Binaries/Win64.
+    pub game_root: PathBuf,
+    /// Writable Ferrum-owned cache directory for the Oodle DLL copied by LEC.
+    pub oodle_cache: PathBuf,
+    /// Optional WINEPREFIX. Leave unset to inherit the current environment.
+    pub wine_prefix: Option<PathBuf>,
+}
+
+impl WineLecPackageCodec {
+    pub fn new(runner: impl Into<PathBuf>, helper_executable: impl Into<PathBuf>,
+        game_root: impl Into<PathBuf>, oodle_cache: impl Into<PathBuf>) -> Self {
+        Self {
+            runner: runner.into(),
+            runner_args: Vec::new(),
+            helper_executable: helper_executable.into(),
+            game_root: game_root.into(),
+            oodle_cache: oodle_cache.into(),
+            wine_prefix: None,
+        }
+    }
+
+    fn workspace(&self) -> Result<PathBuf, String> {
+        for _ in 0..128 {
+            let id = WORKSPACE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("ferrum-lec-{}-{id}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(format!("cannot create LEC workspace {}: {error}", path.display())),
+            }
+        }
+        Err("could not allocate a unique LEC workspace".into())
+    }
+
+    fn invoke(&self, operation: &str, package_path: &str, input: &[u8], compress: Option<bool>) -> Result<Vec<u8>, String> {
+        let relative = validate_relative_path(package_path)
+            .map_err(|error| format!("invalid package path for LEC: {error}"))?;
+        if !self.helper_executable.is_file() {
+            return Err(format!("LEC bridge executable is missing: {}", self.helper_executable.display()));
+        }
+        if !self.runner.is_file() && self.runner.to_string_lossy().contains('/') {
+            return Err(format!("Wine/Proton runner is missing: {}", self.runner.display()));
+        }
+
+        let workspace = self.workspace()?;
+        let result = (|| -> Result<Vec<u8>, String> {
+            let input_path = workspace.join("input.package");
+            let output_path = workspace.join("output.package");
+            let mut input_file = OpenOptions::new().write(true).create_new(true).open(&input_path)
+                .map_err(|e| format!("cannot create LEC input file: {e}"))?;
+            input_file.write_all(input).map_err(|e| format!("cannot write LEC input: {e}"))?;
+            input_file.sync_all().map_err(|e| format!("cannot sync LEC input: {e}"))?;
+            drop(input_file);
+            fs::create_dir_all(&self.oodle_cache)
+                .map_err(|e| format!("cannot create LEC Oodle cache: {e}"))?;
+
+            let mut command = Command::new(&self.runner);
+            command.args(&self.runner_args)
+                .arg(&self.helper_executable)
+                .arg(operation)
+                .arg("--package-path").arg(relative.to_string_lossy().as_ref())
+                .arg("--input").arg(&input_path)
+                .arg("--output").arg(&output_path)
+                .arg("--game-root").arg(&self.game_root)
+                .arg("--oodle-cache").arg(&self.oodle_cache);
+            if let Some(compress) = compress {
+                command.arg("--compress").arg(if compress { "true" } else { "false" });
+            }
+            if let Some(prefix) = &self.wine_prefix {
+                command.env("WINEPREFIX", prefix);
+            }
+
+            let output = command.output().map_err(|e| format!(
+                "could not start LEC bridge through {}: {e}", self.runner.display()
+            ))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "LEC bridge {operation} failed ({}): {}{}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr),
+                    String::from_utf8_lossy(&output.stdout),
+                ));
+            }
+            let metadata = fs::symlink_metadata(&output_path)
+                .map_err(|e| format!("LEC bridge reported success without an output file: {e}"))?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0 {
+                return Err("LEC bridge produced an empty or non-regular package output".into());
+            }
+            fs::read(&output_path).map_err(|e| format!("cannot read LEC output: {e}"))
+        })();
+        let _ = fs::remove_dir_all(&workspace);
+        result
+    }
+}
+
+impl MilanPackageCodec for WineLecPackageCodec {
+    fn decompress_package(&self, package_path: &str, compressed: &[u8]) -> Result<Vec<u8>, String> {
+        self.invoke("decompress", package_path, compressed, None)
+    }
+
+    fn serialize_package(&self, package_path: &str, decompressed: &[u8], compress: bool) -> Result<Vec<u8>, String> {
+        self.invoke("serialize", package_path, decompressed, Some(compress))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{os::unix::fs::PermissionsExt, time::{SystemTime, UNIX_EPOCH}};
+
+    #[test]
+    fn wine_adapter_passes_package_operation_and_round_trips_files() {
+        let nonce=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("ferrum-lec-adapter-{}-{nonce}",std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let runner=root.join("fake-wine");
+        let helper=root.join("Ferrum.LecBridge.exe");
+        let game=root.join("game");
+        let cache=root.join("cache");
+        fs::write(&helper,b"fake helper").unwrap();
+        let script=r#"#!/bin/sh
+shift
+operation="$1"
+shift
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --input) input="$2"; shift 2 ;;
+    --output) output="$2"; shift 2 ;;
+    --compress) compress="$2"; shift 2 ;;
+    *) shift 2 ;;
+  esac
+done
+cp "$input" "$output"
+"#;
+        fs::write(&runner,script).unwrap();
+        let mut permissions=fs::metadata(&runner).unwrap().permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&runner,permissions).unwrap();
+        let codec=WineLecPackageCodec::new(&runner,&helper,&game,&cache);
+        assert_eq!(codec.decompress_package("BioGame/Test.pcc",b"package").unwrap(),b"package");
+        assert_eq!(codec.serialize_package("BioGame/Test.pcc",b"patched",true).unwrap(),b"patched");
+        assert!(codec.decompress_package("../outside.pcc",b"x").is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
