@@ -13,10 +13,10 @@ pub struct SteamProtonSelection {
     pub tool_name: String,
     pub selection_source: String,}
 
-/// Resolve a Proton version explicitly selected by Steam for App ID 1328670.
-/// A missing mapping means Steam's built-in "Default" selection. Its actual
-/// runtime choice is not reliably represented by config.vdf, so this resolver
-/// refuses to substitute a stale prefix version or guess a Proton release.
+/// Resolve Steam's Proton choice for App ID 1328670.
+/// Explicit per-game mapping wins, then the global mapping. If neither exists,
+/// use Steam's current built-in Default (Proton Experimental), not a stale
+/// version recorded in the game's compatdata prefix.
 pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
     let roots = steam_roots();
     if roots.is_empty() {
