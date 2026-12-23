@@ -18,7 +18,7 @@ Windows support is out of scope until explicitly planned.
 
 ## Initial scope
 
-This implementation establishes the module process boundary and safe, read-only installation discovery and inspection. It does not yet install LMP, import archives, or connect to Nexus Mods. A manifest-driven incremental updater is exposed; see the update workflow below.
+This implementation establishes the module process boundary, read-only installation discovery and inspection, and a manifest-driven incremental updater. It does not yet install LMP packages, import archives, or connect to Nexus Mods.
 
 Planned delivery order:
 
@@ -56,11 +56,12 @@ cargo build --release --manifest-path modules/mass-effect/Cargo.toml
 ## Safety guarantees
 
 - Steam discovery and existing-install inspection are read-only.
-- No game, Steam or Proton files are created, moved, replaced or deleted.
+- Discovery and inspection do not modify game, Steam or Proton files.
+- The update apply method can replace only manifest-listed LMP files, and only after explicit approval and SHA-256 verification.
 - Selected installation roots are canonicalised before inspection; symlinked files are not accepted as game executables or required directories.
 - Archive-relative paths reject absolute paths, traversal components and backslashes.
 - File integrity uses SHA-256.
-- No network, write, delete, repair or launch capability is currently exposed.
+- No network, delete, full-repair or launch capability is currently exposed. Update writes are limited to the approved manifest-driven workflow.
 
 ## Protocol
 
