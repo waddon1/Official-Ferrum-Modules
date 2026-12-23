@@ -941,7 +941,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let first_manifest = parse_manifest(XML, 42).unwrap();
-        let changed_manifest_xml = XML.replace("changelog=\\"Update\\"", "changelog=\\"Updated\\"");
+        let changed_manifest_xml = XML.replace(r#"changelog="Update""#, r#"changelog="Updated""#);
         let changed_manifest = parse_manifest(&changed_manifest_xml, 42).unwrap();
         let first = build_plan(&root, "1.0.0", &first_manifest, false).unwrap().plan_id;
         let second = build_plan(&root, "1.0.0", &changed_manifest, false).unwrap().plan_id;
