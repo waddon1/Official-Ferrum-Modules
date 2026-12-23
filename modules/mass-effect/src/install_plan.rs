@@ -454,6 +454,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn schedules_slash_operations_by_vanilla_and_modinstaller_outputs() {
+        let build = |filename: &str, source: &str, payload: bool| SlashBuildOperation {
+            filename: filename.into(),
+            sources: vec![SlashBuildSource { filename: source.into(), is_payload: payload, size: 4 }],
+            segments: vec![SlashBuildSegment { source_index: 0, offset: 0, length: 4 }],
+            destination_size: 4,
+            destination_sha256: "a".repeat(64),
+        };
+        let patch = |filename: &str| SlashPatchOperation {
+            filename: filename.into(),
+            patch_path: PathBuf::from("patches/test.jpd"),
+            mode: SlashPatchMode::Raw,
+            compressed: false,
+            source_file_size: 4,
+            source_file_sha256: "b".repeat(64),
+            verification: DeltaVerification {
+                source_size: 4, source_sha256: "b".repeat(64),
+                destination_size: 4, destination_sha256: "c".repeat(64),
+            },
+        };
+        let operations = vec![
+            SlashOperation::Build(build("BioGame/rebuilt.tfc", "BioGame/base.tfc", false)),
+            SlashOperation::Build(build("BioGame/mod-built.bin", "DLC_MOD/ModSource.bin", false)),
+            SlashOperation::Patch(patch("BioGame/base.pcc")),
+            SlashOperation::Patch(patch("DLC_MOD/ModFile.pcc")),
+            SlashOperation::Delete(SlashDeleteOperation { filename: "BioGame/obsolete.bin".into(), expected_size: 4 }),
+            SlashOperation::Delete(SlashDeleteOperation { filename: "DLC_MOD/old.bin".into(), expected_size: 4 }),
+        ];
+        let base = ["BioGame/base.tfc", "BioGame/base.pcc", "BioGame/obsolete.bin"]
+            .into_iter().map(str::to_string).collect();
+        let mod_outputs = ["DLC_MOD/ModSource.bin", "DLC_MOD/ModFile.pcc", "DLC_MOD/old.bin"]
+            .into_iter().map(str::to_string).collect();
+
+        let schedule = schedule_slash_operations(&operations, &base, &mod_outputs).unwrap();
+        assert_eq!(schedule.inline_builds.len(), 1);
+        assert_eq!(schedule.post_install_builds.len(), 1);
+        assert_eq!(schedule.base_file_patches.len(), 1);
+        assert_eq!(schedule.mod_file_patches.len(), 1);
+        assert_eq!(schedule.post_install_deletions.len(), 1);
+        assert!(schedule.base_files_to_skip.contains("BioGame/obsolete.bin"));
+    }
+
+    #[test]
+    fn rejects_slash_builds_with_unavailable_non_payload_sources() {
+        let operation = SlashOperation::Build(SlashBuildOperation {
+            filename: "BioGame/output.bin".into(),
+            sources: vec![SlashBuildSource { filename: "BioGame/missing.bin".into(), is_payload: false, size: 1 }],
+            segments: vec![SlashBuildSegment { source_index: 0, offset: 0, length: 1 }],
+            destination_size: 1,
+            destination_sha256: "a".repeat(64),
+        });
+        assert!(schedule_slash_operations(&[operation], &HashSet::new(), &HashSet::new()).is_err());
+    }
+
+    #[test]
     fn loads_verified_empty_milan_manifests_into_plan() {
         use std::time::{SystemTime, UNIX_EPOCH};
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
