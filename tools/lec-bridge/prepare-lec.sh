@@ -12,6 +12,7 @@ fi
 
 git -C "$DEST" fetch --depth=1 origin "$PINNED_COMMIT"
 git -C "$DEST" checkout --detach "$PINNED_COMMIT"
+git -C "$DEST" submodule update --init --recursive
 
 actual="$(git -C "$DEST" rev-parse HEAD)"
 if [[ "$actual" != "$PINNED_COMMIT" ]]; then
