@@ -147,9 +147,7 @@ pub fn is_excluded_final_state_path(relative_path: &str) -> bool {
     {
         return true;
     }
-    normalized.contains("/linkerpatch")
-        && filename.contains("build")
-        && filename.contains("record")
+false
 }
 
 /// Recursively enumerate regular files without following symbolic links.
