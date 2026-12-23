@@ -608,18 +608,27 @@ where
     // ASIManager installs the Wine VC runtime and required MilanHost ASI after
     // the base-game final-state check. This keeps runtime DLLs out of the
     // vanilla database comparison while still making them required commit files.
+    // Match MilanBaseInstaller.WriteVanillaDatabase: VDB2 is generated from
+    // the slash manifest final-file list only after the base state verifies.
+    let target_database_file =
+        crate::target_database::write_target_database(staging_root, &context.plan.final_files)?;
+    crate::final_validation::verify_declared_extra_files(staging_root, &[target_database_file.clone()])?;
+    required_extra_files.push(target_database_file.clone());
+    allowed_extra_files.push(target_database_file);
+
+    // Preserve any existing managed-target settings only after the VDB2 write.
+    let post_verification_files = after_verification(staging_root, context.plan)?;
+    crate::final_validation::verify_declared_extra_files(staging_root, &post_verification_files)?;
+    required_extra_files.extend(post_verification_files.clone());
+    allowed_extra_files.extend(post_verification_files);
+
+    // ASIManager's Wine support is applied after the base-game final state and
+    // VDB2 database are complete. The runtime files are allowed commit extras.
     let milan_host_files =
         crate::native_mods::install_milan_host_asi_and_vc145(staging_root)?;
     crate::final_validation::verify_declared_extra_files(staging_root, &milan_host_files)?;
     required_extra_files.extend(milan_host_files.clone());
     allowed_extra_files.extend(milan_host_files);
-
-    // Upstream writes the vanilla database and restores user settings only
-    // after final-state verification. Keep those writes in a separate callback.
-    let post_verification_files = after_verification(staging_root, context.plan)?;
-    crate::final_validation::verify_declared_extra_files(staging_root, &post_verification_files)?;
-    required_extra_files.extend(post_verification_files.clone());
-    allowed_extra_files.extend(post_verification_files);
     crate::final_validation::verify_declared_extra_files(staging_root, &required_extra_files)?;
     let commit = transaction.commit_verified_final_state(
         &context.plan.final_files,
