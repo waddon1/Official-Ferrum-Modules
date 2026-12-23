@@ -842,6 +842,49 @@ mod tests {
     }
 
     #[test]
+    fn streams_project_milan_7z_payloads_and_invokes_callbacks() {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+        let root = env::temp_dir().join(format!("ferrum-milan-7z-modinstall-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("lmp-package.7z");
+        let descriptor = b"[ModManager]\ncmmver=9.0\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModDesc=Project Milan multiplayer installation\nModVer=1.1\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_Milan\n";
+        let entries: [(&str, &[u8]); 5] = [
+            ("LMP/ModDesc.ini", descriptor),
+            ("LMP/ProjectMilan/test.pcc", b"package payload"),
+            ("LMP/MilanDelta/manifest.json", b"{}"),
+            ("LMP/MilanDelta/Slash/Slash.json", b"{}"),
+            ("LMP/MilanSplash/splash.bmp", b"bitmap"),
+        ];
+        let mut writer = ArchiveWriter::create(&archive_path).unwrap();
+        for (name, bytes) in entries {
+            writer.push_archive_entry(
+                ArchiveEntry::new_file(name),
+                Some(bytes),
+            ).unwrap();
+        }
+        writer.finish().unwrap();
+
+        let staging = root.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        let archive_hash = crate::sha256_file(&archive_path).unwrap().sha256;
+        let mut callbacks = Vec::new();
+        let result = install_imported_project_milan_mod(
+            &archive_path, &archive_hash, &staging, |relative, _| {
+                callbacks.push(relative.to_owned());
+                Ok(())
+            },
+        ).unwrap();
+        assert_eq!(result.installed_file_count, 1);
+        assert!(result.splash_installed);
+        assert_eq!(callbacks, vec!["BioGame/DLC/DLC_MOD_Milan/test.pcc"]);
+        assert_eq!(fs::read(staging.join("BioGame/DLC/DLC_MOD_Milan/test.pcc")).unwrap(), b"package payload");
+        assert_eq!(fs::read(staging.join("BioGame/Splash/PC/splash.bmp")).unwrap(), b"bitmap");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn detects_7z_and_zip_by_signature_not_extension() {
         assert_eq!(detect_signature(b"7z\xBC\xAF\x27\x1C\x00\x04").unwrap(), ArchiveFormat::SevenZip);
         assert_eq!(detect_signature(b"PK\x03\x04rest").unwrap(), ArchiveFormat::Zip);
