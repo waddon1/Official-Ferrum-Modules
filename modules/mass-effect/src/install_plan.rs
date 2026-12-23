@@ -101,7 +101,7 @@ struct DeltaManifest {
     signature: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct DeltaEntry {
     comment: Option<String>,
     filename: String,
@@ -114,7 +114,7 @@ struct DeltaEntry {
     format: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct SlashManifest {
     milanslash: bool,
     version: f64,
@@ -125,7 +125,7 @@ struct SlashManifest {
     signature: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct BuildEntry {
     filename: String,
     sources: Vec<SourceEntry>,
@@ -134,7 +134,7 @@ struct BuildEntry {
     desthash: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct SourceEntry {
     filename: String,
     #[serde(default)]
@@ -142,7 +142,7 @@ struct SourceEntry {
     size: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct PatchEntry {
     comment: Option<String>,
     filename: String,
@@ -158,14 +158,14 @@ struct PatchEntry {
     desthash: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct DeleteEntry {
     comment: Option<String>,
     filename: String,
     size: u64,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct FinalEntry {
     filename: String,
     size: u64,
