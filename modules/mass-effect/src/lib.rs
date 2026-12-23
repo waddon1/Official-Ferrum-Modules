@@ -304,11 +304,17 @@ pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
         let dlc = canonical.join(dlc_relative);
         // These are the multiplayer DLC identifiers. LE3 itself does not ship
         // multiplayer; require at least one of them to avoid mistaking vanilla LE3.
-        let multiplayer_content_found = ["DLC_CON_MP1", "DLC_CON_MP2"]
-            .iter().any(|name| real_directory(&dlc.join(name)));
-        if !multiplayer_content_found { continue; }
-
-        let (version, version_source) = read_lmp_version(&canonical);
+        // Project Milan is installed as a custom DLC mod. Do not guess its
+        // DLC folder name or confuse ordinary LE3 DLC with an LMP install:
+        // identify the installed mod by its own ModDesc metadata.
+        let Some((descriptor_path, descriptor_version)) = find_lmp_dlc_descriptor(&dlc) else {
+            continue;
+        };
+        let multiplayer_content_found = true;
+        let (version, version_source) = match descriptor_version {
+            Some(version) => (Some(version), Some(descriptor_path)),
+            None => read_lmp_version(&canonical),
+        };
         let version_detected = version.is_some();
         let explanation = if version_detected {
             "Standalone Mass Effect Legendary Edition Multiplayer content was detected. Version was read from explicit LMP metadata; files were not modified.".into()
@@ -335,6 +341,62 @@ pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
         executable: None,
         explanation: "No supported standalone LMP layout was detected. An ordinary Legendary Edition installation is not considered an LMP installation.".into(),
     })
+}
+
+fn find_lmp_dlc_descriptor(dlc_root: &Path) -> Option<(String, Option<String>)> {
+    let entries = fs::read_dir(dlc_root).ok()?;
+    for entry in entries.flatten() {
+        let directory = entry.path();
+        if !real_directory(&directory) { continue; }
+        let mut descriptor = None;
+        if let Ok(files) = fs::read_dir(&directory) {
+            for file in files.flatten() {
+                if file.file_name().to_string_lossy().eq_ignore_ascii_case("ModDesc.ini")
+                    && regular_file(&file.path()) {
+                    descriptor = Some(file.path());
+                    break;
+                }
+            }
+        }
+        let Some(descriptor) = descriptor else { continue; };
+        let Ok(metadata) = fs::metadata(&descriptor) else { continue; };
+        if metadata.len() > 2 * 1024 * 1024 { continue; }
+        let Ok(contents) = fs::read_to_string(&descriptor) else { continue; };
+        let (name, version) = parse_modinfo(&contents);
+        let Some(name) = name else { continue; };
+        let lower = name.to_ascii_lowercase();
+        let is_lmp = lower.contains("legendary edition multiplayer")
+            || lower.contains("project milan")
+            || lower == "lmp"
+            || lower.starts_with("lmp ");
+        if !is_lmp { continue; }
+        let relative = descriptor.strip_prefix(dlc_root.parent()?.parent()?).ok()?;
+        return Some((relative.to_string_lossy().replace('\\', "/"), version));
+    }
+    None
+}
+
+fn parse_modinfo(contents: &str) -> (Option<String>, Option<String>) {
+    let mut section = String::new();
+    let mut name = None;
+    let mut version = None;
+    for raw in contents.trim_start_matches('\\u{feff}').lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') { continue; }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            continue;
+        }
+        if section != "modinfo" { continue; }
+        let Some((key, value)) = line.split_once('=') else { continue; };
+        let value = value.trim().trim_matches('"').to_owned();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "modname" => name = Some(value),
+            "modver" | "modversion" => version = Some(value),
+            _ => {}
+        }
+    }
+    (name.filter(|v| !v.is_empty()), version.filter(|v| !v.is_empty()))
 }
 
 fn read_lmp_version(root: &Path) -> (Option<String>, Option<String>) {
@@ -434,12 +496,13 @@ mod tests {
         let root = env::temp_dir().join(format!("ferrum-me-lmp-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
-        fs::create_dir_all(root.join("BioGame/DLC/DLC_CON_MP1")).unwrap();
+        fs::create_dir_all(root.join("BioGame/DLC/DLC_MOD_LMP")).unwrap();
         fs::write(root.join("Binaries/Win64/MassEffect3.exe"), b"test executable").unwrap();
-        fs::write(root.join("LMPVersion.txt"), "1.1").unwrap();
+        fs::write(root.join("BioGame/DLC/DLC_MOD_LMP/ModDesc.ini"), "[ModInfo]\\nModName=Legendary Edition Multiplayer\\nModVer=1.1").unwrap();
         let result = inspect_lmp_install(&root).unwrap();
         assert_eq!(result.status, "recognized");
         assert_eq!(result.version.as_deref(), Some("1.1"));
+        assert_eq!(result.version_source.as_deref(), Some("BioGame/DLC/DLC_MOD_LMP/ModDesc.ini"));
         fs::remove_dir_all(root).unwrap();
     }
 
