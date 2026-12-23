@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text;
+using System.Xml;
 using LegendaryExplorerCore.Compression;
 using LegendaryExplorerCore.Packages;
 using LegendaryExplorerCore.TLK;
@@ -15,6 +17,15 @@ internal static class Program
             var command = options.Remove("command", out var value) ? value : throw new ArgumentException("Missing command.");
             var inputPath = Required(options, "input");
             var outputPath = Required(options, "output");
+
+            if (command == "tlk-decode")
+            {
+                var compressed = File.ReadAllBytes(inputPath);
+                using var tlkStream = new MemoryStream(compressed, writable: false);
+                var tlk = new ME2ME3TalkFile(tlkStream, "delta.tlk");
+                WriteOutput(outputPath, SerializeTlkXml(tlk));
+                return 0;
+            }
 
             if (command == "tlk-encode")
             {
@@ -82,6 +93,32 @@ internal static class Program
             Console.Error.WriteLine(exception.ToString());
             return 1;
         }
+    }
+
+    private static byte[] SerializeTlkXml(ME2ME3TalkFile tlk)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = XmlWriter.Create(stream, new XmlWriterSettings
+        {
+            Encoding = new UTF8Encoding(false),
+            Indent = true,
+            NewLineChars = "\n",
+            NewLineHandling = NewLineHandling.Entitize
+        }))
+        {
+            writer.WriteStartElement("tlkFile");
+            foreach (var entry in tlk.StringRefs)
+            {
+                writer.WriteStartElement("String");
+                writer.WriteAttributeString("id", entry.StringID.ToString(CultureInfo.InvariantCulture));
+                writer.WriteString(entry.StringID < 0
+                    ? entry.Flags.ToString(CultureInfo.InvariantCulture)
+                    : entry.Data ?? string.Empty);
+                writer.WriteEndElement();
+            }
+            writer.WriteEndElement();
+        }
+        return stream.ToArray();
     }
 
     private static void WriteOutput(string outputPath, byte[] outputBytes)
