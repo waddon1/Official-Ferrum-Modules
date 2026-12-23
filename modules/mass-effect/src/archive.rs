@@ -794,8 +794,10 @@ pub(crate) fn install_project_milan_mod(
             return Err("staged Project Milan splash must be a regular file".into());
         }
         let destination = checked_install_destination(staging_root, "BioGame/Splash/PC/splash.bmp")?;
-        if fs::symlink_metadata(&destination).is_ok() {
-            return Err("Project Milan splash destination already exists".into());
+        match fs::symlink_metadata(&destination) {
+            Ok(_) => return Err("Project Milan splash destination already exists".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot inspect Project Milan splash destination: {error}")),
         }
         fs::rename(&staged_splash, &destination)
             .map_err(|e| format!("cannot publish Project Milan splash asset: {e}"))?;
