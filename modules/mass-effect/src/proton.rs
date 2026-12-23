@@ -104,9 +104,16 @@ fn quoted_pair(line: &str) -> Option<(String, String)> {
 }
 
 fn selected_compat_tool(mapping: &BTreeMap<String, String>) -> Option<(&str, &'static str)> {
-    mapping.get(LMP_GAME_APP_ID).map(|tool| (tool.as_str(), "per-game Steam compatibility selection"))
-        .or_else(|| mapping.get("0").map(|tool| (tool.as_str(), "Steam global compatibility-tool override")))
-        .filter(|(tool, _)| !tool.trim().is_empty())
+    // An empty per-game mapping means "use the global/default selection";
+    // it must not mask a configured global override.
+    mapping.get(LMP_GAME_APP_ID)
+        .filter(|tool| !tool.trim().is_empty())
+        .map(|tool| (tool.as_str(), "per-game Steam compatibility selection"))
+        .or_else(|| {
+            mapping.get("0")
+                .filter(|tool| !tool.trim().is_empty())
+                .map(|tool| (tool.as_str(), "Steam global compatibility-tool override"))
+        })
 }
 
 fn read_compat_mapping(path: &Path) -> BTreeMap<String, String> {
