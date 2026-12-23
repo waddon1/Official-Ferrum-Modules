@@ -1,6 +1,6 @@
 //! Final-file verification for a staged Project Milan installation.
 //!
-//! The signed slash manifest's finalfiles list is the publication gate: every
+//! The manifest-declared slash content's finalfiles list is the publication gate: every
  //! declared file must exist in staging and match its exact size, SHA-256 and,
  //! when supplied, MD5 before the install transaction may commit.
 use crate::{install_plan::FinalFileExpectation, validate_relative_path};
@@ -23,7 +23,7 @@ pub struct VerifiedFinalFile {
 
 /// Verify every manifest-declared final file without following symlinks.
 ///
-/// This intentionally verifies only files named by the signed manifest; it
+/// This intentionally verifies only files named by the manifest; it
 /// does not reject additional files because Project Milan may install files
 /// whose lifecycle is governed by its ModInstaller rather than slash.json.
 pub fn verify_final_files(
