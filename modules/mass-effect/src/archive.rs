@@ -534,7 +534,7 @@ fn checked_install_destination(root: &Path, relative: &str) -> Result<PathBuf, S
     Ok(current)
 }
 
-fn write_mod_output_from_reader<R: Read>(
+fn write_mod_output_from_reader<R: Read + ?Sized>(
     staging_root: &Path,
     relative: &str,
     reader: &mut R,
