@@ -227,8 +227,10 @@ pub struct ExecutionCapabilities {
     pub tlk_xml_v1_codec: bool,
     pub lmp_licensee_conversion: bool,
     pub project_milan_mod_installer: bool,
+    /// Optional capability: upstream Project Milan V1 currently has no linker-patch outputs.
     pub linker_patch_merge: bool,
     pub autotoc: bool,
+    /// Optional best-effort capability; upstream invokes Bink installation without throwing on failure.
     pub bink_bypass: bool,
 }
 
@@ -249,9 +251,7 @@ impl MilanInstallPlan {
         }
         if !capabilities.lmp_licensee_conversion { return Err("install plan requires LMP licensee conversion".into()); }
         if !capabilities.project_milan_mod_installer { return Err("install plan requires the Project Milan mod installer".into()); }
-        if !capabilities.linker_patch_merge { return Err("install plan requires linker patch merge support".into()); }
         if !capabilities.autotoc { return Err("install plan requires AutoTOC support".into()); }
-        if !capabilities.bink_bypass { return Err("install plan requires Bink bypass installation".into()); }
         Ok(())
     }
 }
@@ -803,6 +803,31 @@ mod tests {
             bink_bypass: true,
         };
         assert!(plan.validate_capabilities(capabilities).unwrap_err().contains("package codec"));
+    }
+
+    #[test]
+    fn linker_merge_and_bink_bypass_are_optional_for_milan_v1() {
+        let plan = MilanInstallPlan {
+            preflight: ManifestPreflight {
+                delta_version: 0.2, delta_count: 0, slash_version: 0.3,
+                slash_build_count: 0, slash_patch_count: 0, slash_deletion_count: 0,
+                final_file_count: 0, verified_delta_files: 0,
+                verified_slash_payloads: 0, verified_slash_deltas: 0,
+            },
+            delta_operations: vec![],
+            slash_operations: vec![],
+            final_files: vec![],
+        };
+        let capabilities = ExecutionCapabilities {
+            package_codec: true,
+            tlk_xml_v1_codec: true,
+            lmp_licensee_conversion: true,
+            project_milan_mod_installer: true,
+            linker_patch_merge: false,
+            autotoc: true,
+            bink_bypass: false,
+        };
+        assert!(plan.validate_capabilities(capabilities).is_ok());
     }
 
     #[test]
