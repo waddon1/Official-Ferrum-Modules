@@ -73,12 +73,23 @@ fn encode_lec_tlk(entries: &[TlkXmlEntry]) -> Result<Vec<u8>, String> {
     ordered.sort_by_key(|(calculated, index)| (*calculated, *index));
 
     let mut frequencies = HashMap::<u16, u64>::new();
-    for entry in entries.iter().filter(|entry| entry.id >= 0) {
+    let mut frequency_order = Vec::<u16>::new();
+    // LEC builds its frequency dictionary from the CalculatedID-sorted
+    // StringRefs list. Preserve first-seen UTF-16 symbol order just as the
+    // insertion-ordered .NET Dictionary does.
+    for (_, original_index) in &ordered {
+        let entry = &entries[*original_index];
+        if entry.id < 0 { continue; }
         if entry.text.encode_utf16().any(|unit| unit == 0) {
             return Err("TLK strings cannot contain embedded UTF-16 NUL characters".into());
         }
         for unit in entry.text.encode_utf16().chain(std::iter::once(0)) {
-            *frequencies.entry(unit).or_default() += 1;
+            if let Some(frequency) = frequencies.get_mut(&unit) {
+                *frequency += 1;
+            } else {
+                frequencies.insert(unit, 1);
+                frequency_order.push(unit);
+            }
         }
     }
     if frequencies.is_empty() {
@@ -88,8 +99,9 @@ fn encode_lec_tlk(entries: &[TlkXmlEntry]) -> Result<Vec<u8>, String> {
     let mut nodes = Vec::<HuffmanBuildNode>::new();
     let mut active = Vec::<usize>::new();
     let mut next_order = 0usize;
-    let mut symbols: Vec<(u16, u64)> = frequencies.into_iter().collect();
-    symbols.sort_by_key(|(symbol, _)| *symbol);
+    let symbols: Vec<(u16, u64)> = frequency_order.into_iter()
+        .map(|symbol| (symbol, frequencies[&symbol]))
+        .collect();
     for (symbol, frequency) in symbols {
         let index = nodes.len();
         nodes.push(HuffmanBuildNode { frequency, order: next_order, symbol: Some(symbol), left: None, right: None });
