@@ -416,6 +416,37 @@ pub struct MilanInstallExecutionContext<'a, C> {
     pub capabilities: ExecutionCapabilities,
 }
 
+fn ensure_target_separate_from_sources(
+    target: &Path,
+    game_root: &Path,
+    backup_root: Option<&Path>,
+) -> Result<(), String> {
+    let target_name = target.file_name()
+        .ok_or("installation target must have a final directory name")?;
+    let target_parent = target.parent().filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+        .canonicalize()
+        .map_err(|e| format!("cannot resolve installation target parent: {e}"))?;
+    let target = target_parent.join(target_name);
+
+    let mut protected_roots = vec![("LE3 source", game_root.canonicalize()
+        .map_err(|e| format!("cannot resolve LE3 source root: {e}"))?)];
+    if let Some(backup) = backup_root {
+        protected_roots.push(("LE3 backup", backup.canonicalize()
+            .map_err(|e| format!("cannot resolve LE3 backup root: {e}"))?));
+    }
+
+    for (label, protected) in protected_roots {
+        if target.starts_with(&protected) || protected.starts_with(&target) {
+            return Err(format!(
+                "installation target {} overlaps the protected {label} directory {}; choose a separate destination",
+                target.display(), protected.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Run the supported fresh-install workflow as one directory transaction:
 /// resolved CopyManifest files, MilanDelta/licensee, inline slash builds and
 /// base-file patches, Project Milan ModInstaller with its post-file callback,
@@ -444,6 +475,7 @@ where
     G: FnOnce(&Path, &MilanInstallPlan) -> Result<Vec<String>, String>,
 {
     context.plan.validate_capabilities(context.capabilities)?;
+    ensure_target_separate_from_sources(target.as_ref(), context.game_root, context.backup_root)?;
     let transaction = InstallTransaction::begin(target)?;
     let staging_root = transaction.staging_root();
     execute_scheduled_base_file_stages(
