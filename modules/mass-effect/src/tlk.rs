@@ -1,9 +1,8 @@
 //! Project Milan `tlk-xml-v1` conversion boundary.
 //!
 //! The XML representation is deliberately deterministic. Huffman/TLK binary
-//! parsing and writing are delegated to an LEC-compatible codec, because a
-//! generic TLK reader/writer would risk changing ME3's string ordering,
-//! duplicate male/female references, or Huffman encoding semantics.
+//! parsing and writing are implemented natively using the LEC TLK v3
+//! container layout, including male/female reference tables and Huffman data.
 
 use std::io::{Read, Seek};
 
