@@ -577,7 +577,6 @@ mod tests {
         ];
         let xml = String::from_utf8(serialize_tlk_xml_v1(&entries)).unwrap();
         assert_eq!(xml, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<tlkFile>\n  <String id=\"42\">Hello &amp; &lt;world&gt;&#xA;next</String>\n  <String id=\"-1\">123</String>\n</tlkFile>");
-        assert!(!xml.starts_with("<?xml"));
         assert!(!xml.contains("TLKToolVersion"));
     }
 
