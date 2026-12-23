@@ -301,6 +301,52 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn adds_selected_localizations_skips_mod_outputs_and_leaves_basegame_tfcs() {
+        let root=temp();
+        fs::create_dir_all(root.join("Cooked")).unwrap();
+        fs::write(root.join("Cooked/Core.pcc"), b"core").unwrap();
+        fs::write(root.join("Cooked/LOC_INT_Core.pcc"), b"loc-prefix").unwrap();
+        fs::write(root.join("Cooked/Core_INT.pcc"), b"loc-suffix").unwrap();
+        fs::write(root.join("Cooked/Textures.tfc"), b"texture").unwrap();
+        let mut manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec!["Core.pcc".into()]);
+        manifest.use_relative_pathing=false;
+        manifest.extra_patterns=vec!["*.tfc".into()];
+        let options=CopyPlanOptions {
+            localizations: vec!["INT".into()],
+            mod_outputs: vec!["BioGame/CookedPCConsole/LOC_INT_Core.pcc".into()],
+            leave_basegame_tfcs_in_source: true,
+            ..Default::default()
+        };
+        let plan=CopyPlan::build_with_options(&root,&[manifest],&options, |_| true).unwrap();
+        assert!(plan.copies.iter().any(|x|x.destination.ends_with("Core.pcc")));
+        assert!(plan.copies.iter().any(|x|x.destination.ends_with("Core_INT.pcc")));
+        assert!(!plan.copies.iter().any(|x|x.destination.ends_with("LOC_INT_Core.pcc")));
+        assert_eq!(plan.left_in_source.len(),1);
+        assert!(plan.left_in_source[0].source.ends_with("Textures.tfc"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn missing_optional_localization_drops_the_entire_language() {
+        let root=temp();
+        fs::create_dir_all(root.join("Cooked")).unwrap();
+        fs::write(root.join("Cooked/Core.pcc"), b"core").unwrap();
+        fs::write(root.join("Cooked/Core_FRA.pcc"), b"french-core").unwrap();
+        let manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec!["Core.pcc".into(),"Voice_FRA.pcc".into()]);
+        let options=CopyPlanOptions {
+            localizations: vec!["FRA".into()],
+            optional_localizations: vec!["Voice_FRA.pcc".into()],
+            ..Default::default()
+        };
+        let plan=CopyPlan::build_with_options(&root,&[manifest],&options, |_| true).unwrap();
+        assert_eq!(plan.unavailable_languages,vec!["FRA"]);
+        assert_eq!(plan.missing_optional_localizations,vec!["Voice_FRA.pcc"]);
+        assert!(!plan.copies.iter().any(|x|x.destination.to_string_lossy().contains("_FRA.")));
+        assert!(plan.copies.iter().any(|x|x.destination.ends_with("Core.pcc")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn stages_copy_without_touching_source_and_refuses_overwrite() {
         let root=temp(); let src=root.join("src"); let dst=root.join("dst"); fs::create_dir_all(&src).unwrap(); fs::create_dir_all(&dst).unwrap();
         fs::write(src.join("a"),b"original").unwrap(); let c=PlannedCopy{source:"a".into(),destination:"nested/a".into()};
