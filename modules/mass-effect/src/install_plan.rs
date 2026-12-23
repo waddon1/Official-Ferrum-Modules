@@ -5,7 +5,8 @@
 //! transformations or guess ordering: the executor can dispatch each typed
 //! operation to the corresponding codec and staging primitive.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 use crate::installer::{preflight_milan_delta, DeltaVerification, ManifestPreflight};
@@ -102,6 +103,7 @@ struct DeltaManifest {
 
 #[derive(Deserialize)]
 struct DeltaEntry {
+    comment: Option<String>,
     filename: String,
     delta: String,
     sourcesize: u64,
@@ -141,6 +143,7 @@ struct SourceEntry {
 
 #[derive(Deserialize)]
 struct PatchEntry {
+    comment: Option<String>,
     filename: String,
     delta: String,
     mode: String,
@@ -156,6 +159,7 @@ struct PatchEntry {
 
 #[derive(Deserialize)]
 struct DeleteEntry {
+    comment: Option<String>,
     filename: String,
     size: u64,
 }
@@ -167,7 +171,31 @@ struct FinalEntry {
     hash: String,
     md5: Option<String>,
 }
+#[derive(Serialize)]
+struct DeltaSignable<'a> {
+    milan: bool,
+    version: f64,
+    deltas: &'a [DeltaEntry],
+}
 
+#[derive(Serialize)]
+struct SlashSignable<'a> {
+    milanslash: bool,
+    version: f64,
+    builds: &'a [BuildEntry],
+    patches: &'a [PatchEntry],
+    deletions: &'a [DeleteEntry],
+    finalfiles: &'a [FinalEntry],
+}
+
+fn verify_manifest_signature<T: Serialize>(body: &T, signature: &str, label: &str) -> Result<(), String> {
+    let bytes = serde_json::to_vec(body).map_err(|e| format!("cannot serialize {label} signed body: {e}"))?;
+    let actual = format!("{:x}", Sha256::digest(bytes));
+    if !actual.eq_ignore_ascii_case(signature) {
+        return Err(format!("{label} signature changed after preflight"));
+    }
+    Ok(())
+}
 /// Load a plan only after the upstream signature, metadata, path and payload
 /// checks have succeeded. All payload paths remain relative to `manifest_root`.
 pub fn load_milan_install_plan(manifest_root: &Path) -> Result<MilanInstallPlan, String> {
@@ -187,7 +215,19 @@ pub fn load_milan_install_plan(manifest_root: &Path) -> Result<MilanInstallPlan,
     }
     if !slash.milanslash || slash.version != 0.3 || slash.signature.is_empty() {
         return Err("Milan slash manifest changed after preflight".into());
-    }
+    }    verify_manifest_signature(
+        &DeltaSignable { milan: delta.milan, version: delta.version, deltas: &delta.deltas },
+        &delta.signature,
+        "MilanDelta manifest",
+    )?;
+    verify_manifest_signature(
+        &SlashSignable {
+            milanslash: slash.milanslash, version: slash.version, builds: &slash.builds,
+            patches: &slash.patches, deletions: &slash.deletions, finalfiles: &slash.finalfiles,
+        },
+        &slash.signature,
+        "Milan slash manifest",
+    )?;
 
     let mut delta_operations = Vec::with_capacity(delta.deltas.len());
     for entry in delta.deltas {
