@@ -19,9 +19,10 @@ jobs:
     name: Build self-contained LEC bridge (win-x64)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.head.ref || github.ref_name }}
+      - name: Download source archive
+        run: |
+          curl --fail --location --retry 3 https://codeload.github.com/waddon1/Official-Ferrum-Modules/tar.gz/${GITHUB_SHA} --output /tmp/ferrum-modules.tar.gz
+          tar -xzf /tmp/ferrum-modules.tar.gz --strip-components=1
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "10.0.x"
