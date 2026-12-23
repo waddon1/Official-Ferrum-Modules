@@ -596,6 +596,11 @@ mod package_slash_tests {
             &[operation],&final_files,&IdentityCodec,&payload,&stage,
         ).unwrap();
         assert_eq!(fs::read(stage.join("BioGame/test.pcc")).unwrap(),b"xyz");
+        let bad_md5 = vec![FinalFileExpectation {
+            filename:"BioGame/test.pcc".into(), size:3,
+            sha256:format!("{:x}",Sha256::digest(b"xyz")), md5:Some("0".repeat(32)),
+        }];
+        assert!(verify_optional_final_md5(&bad_md5,&stage).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 }
