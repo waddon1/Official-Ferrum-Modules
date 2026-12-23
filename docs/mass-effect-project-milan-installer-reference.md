@@ -7,7 +7,7 @@ Upstream behaviour has now been pinned down against the Milan installer and Lege
 - Package operations must not be sent through the raw-file JPatch path.
 - Ferrum now has a typed `MilanPackageCodec` boundary and staged execution paths for package-mode MilanDelta and slash operations. The executor round-trips serialized slash packages through the codec before publishing them.
 
-The production LEC-compatible codec implementation is still outstanding. Synthetic identity-codec tests validate orchestration only; they do not establish Unreal package compatibility. The next implementation task is the Linux package-codec bridge to LEC, pinned to a known upstream revision, followed by real LE3/LMP package fixture comparisons.
+A first production bridge implementation is now in the repository: a self-contained win-x64 .NET helper references Legendary Explorer Core pinned at commit `96385b47d6849d2185a72f53946e0ad2f232fb09`, and the Rust module has a Wine/Proton process adapter implementing `MilanPackageCodec`. The helper obtains Oodle from the user's installed LE3 game and caches it in Ferrum data; Ferrum does not redistribute the proprietary DLL. The bridge build workflow and Rust tests are running, but the helper has not yet been validated against real package fixtures under Wine/Proton. Synthetic identity-codec tests validate orchestration only, not Unreal package compatibility. Next: get the helper building, test it with real LE3/LMP packages, then compare decompressed and serialized output against LEC itself.
 
 ## Platform scope
 
