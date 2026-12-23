@@ -175,12 +175,21 @@ mod tests {
 
     #[test]
     fn delete_skips_source_bytes() {
-        assert_eq!(run(b"abcdef", &[ESC, DEL, 2, ESC, EQL, 2]).unwrap(), b"cdef");
+        assert_eq!(run(b"abcdef", &[ESC, DEL, 1, ESC, EQL, 2]).unwrap(), b"cdef");
     }
 
     #[test]
     fn escaped_escape_is_literal() {
         assert_eq!(run(b"", &[ESC, ESC, ESC, ESC]).unwrap(), vec![ESC, ESC]);
+    }
+
+    #[test]
+    fn supports_two_byte_length_encoding() {
+        // 252 encodes 253 + following byte.
+        let mut patch = vec![ESC, EQL, 252, 0];
+        let source = vec![0x5Au8; 253];
+        assert_eq!(run(&source, &patch).unwrap(), source);
+        patch.clear();
     }
 
     #[test]
