@@ -92,7 +92,7 @@ fn quoted_pair(line: &str) -> Option<(String, String)> {
     parts.next()?;
     let key = parts.next()?.to_owned();
     parts.next()?;
-    let value = parts.next()?.to_owned();
+    let value = parts.next().unwrap_or("").to_owned();
     Some((key, value.replace("\\\\", "\\")))
 }
 
