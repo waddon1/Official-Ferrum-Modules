@@ -55,10 +55,29 @@ pub struct ClassicModMetadata {
     pub mod_version: Option<String>,
     pub update_code: Option<u32>,
     pub moddesc_path: String,
+    /// None means the ModDesc uses features Ferrum does not yet parse; in that
+    /// case the upstream-compatible fallback is to inventory every file.
+    pub referenced_files: Option<Vec<String>>,
+    pub referenced_directories: Option<Vec<String>>,
 }
 
-/// Reads the classic ModDesc.ini fields used by ME3Tweaks to identify a mod
-/// and its updater-service registration.
+fn split_moddesc_list(value: Option<&String>) -> Vec<String> {
+    value.into_iter().flat_map(|value| value.split(';'))
+        .map(str::trim).filter(|value| !value.is_empty()).map(str::to_owned).collect()
+}
+
+fn moddesc_relative(directory: &str, file: &str) -> Result<String, String> {
+    let directory = directory.trim().replace('\\', "/").trim_matches('/');
+    let file = file.trim().replace('\\', "/").trim_start_matches("./").to_owned();
+    let relative = if directory.is_empty() || directory == "." { file } else { format!("{directory}/{file}") };
+    safe_relative(&relative)?;
+    Ok(relative)
+}
+
+/// Reads classic ModDesc.ini metadata and extracts the simple file-reference
+/// forms used by ME3Tweaks. Unsupported alternate/texture/headmorph layouts
+/// deliberately return no reference list, triggering ME3Tweaks' full-directory
+/// inventory fallback rather than guessing at file ownership.
 pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, String> {
     let root_metadata = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect selected mod root: {e}"))?;
     if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
@@ -75,27 +94,113 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
     }
     let path = descriptor.ok_or("no ModDesc.ini was found in the selected mod root")?;
     let contents = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let mut mod_name = None;
-    let mut mod_version = None;
-    let mut update_code = None;
-    for raw_line in contents.trim_start_matches('\u{feff}').lines() {
+    let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut current_section = String::new();
+    for raw_line in contents.trim_start_matches('\\u{feff}').lines() {
         let line = raw_line.trim();
-        if line.is_empty() || line.starts_with(';') || line.starts_with('#') || line.starts_with('[') { continue; }
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') { continue; }
+        if line.starts_with('[') && line.ends_with(']') {
+            current_section = line[1..line.len()-1].trim().to_ascii_uppercase();
+            continue;
+        }
         let Some((key, value)) = line.split_once('=') else { continue; };
-        let value = value.trim().trim_matches('"').to_owned();
-        match key.trim().to_ascii_lowercase().as_str() {
-            "modname" => mod_name = Some(value),
-            "modver" | "modversion" => mod_version = Some(value),
-            "updatecode" => {
-                let parsed = value.parse::<u32>().map_err(|_| "ModDesc.ini contains an invalid updatecode")?;
-                if parsed > 0 { update_code = Some(parsed); }
+        sections.entry(current_section.clone()).or_default()
+            .insert(key.trim().to_ascii_lowercase(), value.trim().trim_matches('"').to_owned());
+    }
+    let find_value = |key: &str| -> Option<String> {
+        sections.get("MODINFO").and_then(|section| section.get(key)).cloned()
+            .or_else(|| sections.values().find_map(|section| section.get(key).cloned()))
+    };
+    let mod_name = find_value("modname").filter(|value| !value.is_empty());
+    let mod_version = find_value("modver").or_else(|| find_value("modversion")).filter(|value| !value.is_empty());
+    let update_code = find_value("updatecode").map(|value| {
+        value.parse::<u32>().map_err(|_| "ModDesc.ini contains an invalid updatecode".to_owned())
+    }).transpose()?.filter(|value| *value > 0);
+
+    const JOB_HEADERS: &[&str] = &[
+        "BASEGAME", "CUSTOMDLC", "BRING_DOWN_THE_SKY", "PINNACLE_STATION", "ME1_CONFIG",
+        "AEGIS_PACK", "APPEARANCE_PACK_1", "APPEARANCE_PACK_2", "ARC_PROJECTOR", "ARRIVAL",
+        "BLOOD_DRAGON_ARMOR", "CERBERUS_WEAPON_ARMOR", "COLLECTORS_WEAPON_ARMOR",
+        "EQUALIZER_PACK", "FIREPOWER_PACK", "FIREWALKER", "GENESIS", "INCISOR", "INFERNO_ARMOR",
+        "KASUMI", "LAIR_OF_THE_SHADOW_BROKER", "NORMANDY_CRASH_SITE", "OVERLORD", "RECON_HOOD",
+        "SENTRY_INTERFACE", "TERMINUS_WEAPON_ARMOR", "UMBRA_VISOR", "ZAEED", "ME2_RCWMOD",
+        "BALANCE_CHANGES", "RESURGENCE", "REBELLION", "EARTH", "RETALIATION", "RECKONING",
+        "PATCH1", "PATCH2", "FROM_ASHES", "EXTENDED_CUT", "LEVIATHAN", "OMEGA", "CITADEL",
+        "CITADEL_BASE", "APPEARANCE", "FIREFIGHT", "GROUNDSIDE", "GENESIS2", "COLLECTORS_EDITION",
+        "TESTPATCH", "LOCALIZATION", "LELAUNCHER", "GAME1_EMBEDDED_TLK",
+    ];
+    let mut referenced_files = Vec::new();
+    let mut referenced_directories = Vec::new();
+    let mut supported = true;
+    let mut saw_job = false;
+
+    for header in JOB_HEADERS {
+        let Some(values) = sections.get(*header) else { continue; };
+        saw_job = true;
+        for key in ["altfiles", "altdlc", "mergemods", "texturemodreferences", "headmorphfiles", "game1tlkxmls"] {
+            if values.get(key).is_some_and(|value| !value.trim().is_empty()) { supported = false; }
+        }
+        if values.get("gamedirectorystructure").is_some_and(|value| value.eq_ignore_ascii_case("true")) {
+            supported = false;
+        }
+        let directory = values.get("moddir").map(String::as_str).unwrap_or(".");
+        for key in ["newfiles", "addfiles"] {
+            for file in split_moddesc_list(values.get(key)) {
+                match moddesc_relative(directory, &file) {
+                    Ok(path) => referenced_files.push(path),
+                    Err(_) => supported = false,
+                }
             }
-            _ => {}
         }
     }
+
+    if let Some(custom) = sections.get("CUSTOMDLC") {
+        for key in ["altfiles", "altdlc"] {
+            if custom.get(key).is_some_and(|value| !value.trim().is_empty()) { supported = false; }
+        }
+        if custom.keys().any(|key| key.starts_with("multilist")) { supported = false; }
+        for directory in split_moddesc_list(custom.get("sourcedirs")) {
+            if safe_relative(&directory).is_ok() { referenced_directories.push(directory); }
+            else { supported = false; }
+        }
+    }
+
+    if let Some(updates) = sections.get("UPDATES") {
+        for file in split_moddesc_list(updates.get("additionaldeploymentfiles")) {
+            if safe_relative(&file).is_ok() { referenced_files.push(file); }
+            else { supported = false; }
+        }
+        for directory in split_moddesc_list(updates.get("additionaldeploymentfolders")) {
+            if safe_relative(&directory).is_ok() { referenced_directories.push(directory); }
+            else { supported = false; }
+        }
+    }
+
+    if let Some(info) = sections.get("MODINFO") {
+        if let Some(banner) = info.get("bannerimage").filter(|value| !value.is_empty()) {
+            match moddesc_relative("M3Images", banner) {
+                Ok(path) => referenced_files.push(path),
+                Err(_) => supported = false,
+            }
+        }
+    }
+
+    referenced_files.push("moddesc.ini".into());
+    referenced_files.sort_by_key(|value| value.to_lowercase());
+    referenced_files.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    referenced_directories.sort_by_key(|value| value.to_lowercase());
+    referenced_directories.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    let reference_lists = if supported && saw_job && !referenced_files.is_empty() {
+        (Some(referenced_files), Some(referenced_directories))
+    } else {
+        (None, None)
+    };
+
     Ok(ClassicModMetadata {
         mod_name, mod_version, update_code,
         moddesc_path: path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned(),
+        referenced_files: reference_lists.0,
+        referenced_directories: reference_lists.1,
     })
 }
 
