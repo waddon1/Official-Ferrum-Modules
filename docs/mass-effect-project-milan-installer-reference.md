@@ -85,18 +85,19 @@ On conversion back, the root must be `tlkFile`; each `String` is read in documen
 
 ## Current Ferrum implementation boundary
 
-Ferrum currently has manifest preflight, JPatch interpretation, vanilla source resolution, and raw slash build/patch/deletion/final-file primitives. Those primitives are not yet a complete Milan install plan. In particular, do not claim full slash support until package-mode patching, inline-vs-post-install scheduling, TLK conversion, LMP licensee conversion, Project Milan mod installation, AutoTOC/Bink finalization, and final-state verification are integrated and tested against real manifests and fixtures.
+Ferrum currently has manifest preflight, JPatch interpretation, vanilla source resolution, raw slash build/patch/deletion/final-file primitives, and native TLK binary conversion primitives. Those primitives are not yet a complete Milan install plan. In particular, do not claim full slash support until package-mode patching, inline-vs-post-install scheduling, LMP licensee conversion, Project Milan mod installation, AutoTOC/Bink finalization, and final-state verification are integrated and tested against real manifests and fixtures.
 
 The incremental LMP updater is a separate workflow and must not be changed as part of this fresh-install installer work.
 
 
 ## Ferrum TLK implementation status
 
-The Rust module now contains a bounded reader for the LEC ME2/ME3/LE2/LE3 TLK container:
+The Rust module now contains native LEC-compatible ME2/ME3/LE2/LE3 TLK v3 reader and writer primitives:
 - validates the 28-byte header, version pair, entry counts, tree bounds, and data bounds;
-- reads the male/female entry table and breadth-first Huffman node table;
-- decodes LEC's least-significant-bit-first Huffman stream, including null-terminated strings and shared/sub-string offsets;
-- preserves negative string-reference IDs and their stored offset value for the Milan XML representation;
-- exposes this reader through `LecTlkDecoder`.
+- reads and writes male/female reference tables and breadth-first Huffman node tables;
+- decodes and encodes the least-significant-bit-first Huffman stream, including UTF-16 strings and null terminators;
+- preserves negative string-reference IDs and their stored offset/flags value for the Milan XML representation;
+- sorts entries using LEC's calculated-ID ordering and places duplicate IDs into male/female tables;
+- exposes separate decoder/encoder adapters and a combined `LecTlkCodec`.
 
-Synthetic binary fixtures exercise a minimal Huffman tree, invalid child references, truncation, and negative string-reference handling. This is not yet a full TLK implementation: the LEC-compatible Huffman encoder and fixture-based comparisons against real LEC TLK files remain outstanding. End-to-end `tlk-xml-v1` application must not be enabled until both decode and encode paths are available and tested against upstream-generated fixtures.
+Synthetic binary tests cover minimal Huffman decoding, malformed input, negative references, encoder round trips, duplicate male/female IDs, Unicode text, and a one-symbol alphabet. The encoder builds a valid Huffman tree, but its tie-breaking is not intended to reproduce LEC's exact compressed bytes. Real upstream TLK fixture comparisons and byte-level XML parity checks are still outstanding. Do not enable end-to-end `tlk-xml-v1` installation until those fixture checks pass.
