@@ -75,10 +75,10 @@ fn encode_lec_tlk(entries: &[TlkXmlEntry]) -> Result<Vec<u8>, String> {
 
     let mut frequencies = HashMap::<u16, u64>::new();
     for entry in entries.iter().filter(|entry| entry.id >= 0) {
+        if entry.text.encode_utf16().any(|unit| unit == 0) {
+            return Err("TLK strings cannot contain embedded UTF-16 NUL characters".into());
+        }
         for unit in entry.text.encode_utf16().chain(std::iter::once(0)) {
-            if unit == 0 && entry.text.encode_utf16().any(|ch| ch == 0) {
-                return Err("TLK strings cannot contain embedded UTF-16 NUL characters".into());
-            }
             *frequencies.entry(unit).or_default() += 1;
         }
     }
@@ -228,6 +228,22 @@ fn encode_lec_tlk(entries: &[TlkXmlEntry]) -> Result<Vec<u8>, String> {
     }
     output.extend_from_slice(&bit_data);
     Ok(output)
+}
+
+/// Combined native codec used by the complete tlk-xml-v1 pipeline.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LecTlkCodec;
+
+impl MilanTlkDecoder for LecTlkCodec {
+    fn decode_tlk(&self, compressed: &[u8]) -> Result<Vec<TlkXmlEntry>, String> {
+        decode_lec_tlk(compressed)
+    }
+}
+
+impl MilanTlkEncoder for LecTlkCodec {
+    fn encode_tlk(&self, entries: &[TlkXmlEntry]) -> Result<Vec<u8>, String> {
+        encode_lec_tlk(entries)
+    }
 }
 
 /// Full adapter required to apply a TLK delta end-to-end.
@@ -503,6 +519,17 @@ mod tests {
             TlkXmlEntry { id: 10, text: "Mass Effect".into() },
             TlkXmlEntry { id: -1, text: "-7".into() },
             TlkXmlEntry { id: 11, text: "Legendary Edition".into() },
+        ];
+        let encoded = encode_lec_tlk(&entries).unwrap();
+        assert_eq!(decode_lec_tlk(&encoded).unwrap(), entries);
+    }
+
+    #[test]
+    fn native_encoder_preserves_duplicate_male_female_ids_and_unicode() {
+        let entries = vec![
+            TlkXmlEntry { id: 55, text: "男性".into() },
+            TlkXmlEntry { id: 55, text: "女性".into() },
+            TlkXmlEntry { id: 56, text: "café".into() },
         ];
         let encoded = encode_lec_tlk(&entries).unwrap();
         assert_eq!(decode_lec_tlk(&encoded).unwrap(), entries);
