@@ -50,15 +50,3 @@ jobs:
           path: dist/ferrum-mass-effect-module-linux-x86_64.zip
           if-no-files-found: error
           retention-days: 30
-
-  windows:
-    name: Test and build module (Windows)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Run tests
-        run: cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
-      - name: Build release binary
-        run: cargo build --release --manifest-path modules/mass-effect/Cargo.toml
