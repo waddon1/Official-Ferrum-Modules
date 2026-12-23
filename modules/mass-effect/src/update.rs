@@ -96,7 +96,7 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
     let contents = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut current_section = String::new();
-    for raw_line in contents.trim_start_matches('\\u{feff}').lines() {
+    for raw_line in contents.trim_start_matches('\u{feff}').lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with(';') || line.starts_with('#') { continue; }
         if line.starts_with('[') && line.ends_with(']') {
@@ -400,6 +400,30 @@ fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
     Some(std::cmp::Ordering::Equal)
 }
 
+fn reference_inventory(root: &Path, all_files: &[LocalFile]) -> Vec<LocalFile> {
+    let Ok(metadata) = read_classic_mod_metadata(root) else { return all_files.to_vec(); };
+    let (Some(files), Some(directories)) = (metadata.referenced_files, metadata.referenced_directories) else {
+        return all_files.to_vec();
+    };
+    let mut selected: BTreeMap<String, LocalFile> = BTreeMap::new();
+    for reference in files {
+        let Some(local) = all_files.iter().find(|file| file.path.eq_ignore_ascii_case(&reference)) else {
+            return all_files.to_vec();
+        };
+        selected.insert(local.path.to_lowercase(), local.clone());
+    }
+    for directory in directories {
+        let prefix = format!("{}/", directory.trim_end_matches('/')).to_lowercase();
+        let mut found = false;
+        for local in all_files.iter().filter(|file| file.path.to_lowercase().starts_with(&prefix)) {
+            selected.insert(local.path.to_lowercase(), local.clone());
+            found = true;
+        }
+        if !found { return all_files.to_vec(); }
+    }
+    if selected.is_empty() { all_files.to_vec() } else { selected.into_values().collect() }
+}
+
 fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, force: bool) -> Result<UpdateCheck, String> {
     let root_metadata = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect selected mod root: {e}"))?;
     if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
@@ -408,8 +432,11 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     let root = root.canonicalize().map_err(|e| format!("cannot resolve LMP mod root: {e}"))?;
     if !root.is_dir() { return Err("LMP mod root must be a directory".into()); }
     let local_files = collect_local_files(&root)?;
-    let mut local_by_path = BTreeMap::new();
-    for file in &local_files { local_by_path.insert(file.path.to_lowercase(), file); }
+    let reference_files = reference_inventory(&root, &local_files);
+    let mut all_by_path = BTreeMap::new();
+    for file in &local_files { all_by_path.insert(file.path.to_lowercase(), file); }
+    let mut reference_by_path = BTreeMap::new();
+    for file in &reference_files { reference_by_path.insert(file.path.to_lowercase(), file); }
     let server_paths: BTreeSet<String> = manifest.files.iter().map(|f| f.path.clone()).collect();
 
     let version_cmp = compare_versions(&manifest.version, installed_version);
@@ -427,9 +454,9 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     let mut download_size = 0u64;
     let mut reused_files = 0usize;
     for server_file in &manifest.files {
-        let existing_at_path = local_by_path.get(&server_file.path.to_lowercase()).copied();
+        let existing_at_path = reference_by_path.get(&server_file.path.to_lowercase()).copied();
         let mut state = "download";
-        let installed_md5 = existing_at_path.map(|local| local.md5.clone());
+        let installed_md5 = all_by_path.get(&server_file.path.to_lowercase()).map(|local| local.md5.clone());
         let mut local_source = None;
         if let Some(local) = existing_at_path {
             if local.md5.eq_ignore_ascii_case(&server_file.md5) {
@@ -445,7 +472,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
             }
         }
         if state == "download" {
-            if let Some(local) = local_files.iter().find(|local| local.md5.eq_ignore_ascii_case(&server_file.md5)) {
+            if let Some(local) = reference_files.iter().find(|local| local.md5.eq_ignore_ascii_case(&server_file.md5)) {
                 state = "reuse_local";
                 local_source = Some(local.path.clone());
                 reused_files += 1;
@@ -465,7 +492,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
 
     let mut deletions = Vec::new();
     for blacklisted in &manifest.blacklisted_files {
-        if let Some(local) = local_by_path.get(&blacklisted.to_lowercase()) {
+        if let Some(local) = all_by_path.get(&blacklisted.to_lowercase()) {
             deletions.push(local.path.clone());
         }
     }
@@ -478,7 +505,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     deletions.sort_by_key(|p| p.to_lowercase());
     deletions.dedup();
     let delete_file_md5: BTreeMap<String, String> = deletions.iter().filter_map(|path| {
-        local_by_path.get(&path.to_lowercase()).map(|file| (path.clone(), file.md5.clone()))
+        all_by_path.get(&path.to_lowercase()).map(|file| (path.clone(), file.md5.clone()))
     }).collect();
 
     let changed_files = statuses.iter().filter(|f| f.state != "unchanged").count();
