@@ -129,7 +129,7 @@ The Rust module now contains native LEC-compatible ME2/ME3/LE2/LE3 TLK v3 reader
 - sorts entries using LEC's calculated-ID ordering and places duplicate IDs into male/female tables;
 - exposes separate decoder/encoder adapters and a combined `LecTlkCodec`.
 
-Synthetic binary tests cover Huffman decoding, malformed input, negative references, encoder round trips, duplicate male/female IDs, Unicode text, and a one-symbol alphabet. A staged MilanDelta test exercises decode → canonical XML → JPatch → re-encode and verifies that the compressed output decodes to the exact patched canonical XML. The production `WineLecPackageCodec` now delegates TLK encoding to the pinned LEC bridge's `HuffmanCompression.SaveToTlkStream`, preserving LEC's exact Huffman tree ordering and compressed output; the native encoder remains a fallback for tests and non-Proton adapters. Real LEC TLK fixtures are still required to validate native decoder parity and the complete production path.
+Synthetic native-codec tests cover Huffman decoding, malformed input, negative references, encoder round trips, duplicate male/female IDs, Unicode text, and a one-symbol alphabet. A staged MilanDelta test exercises decode → canonical XML → JPatch → re-encode and verifies that the compressed output decodes to the exact patched canonical XML. The production `WineLecPackageCodec` delegates both TLK decoding (`ME2ME3TalkFile`) and encoding (`HuffmanCompression.SaveToTlkStream`) to the pinned LEC bridge, preserving upstream XML and Huffman behaviour; the native codec remains a fallback for tests and non-Proton adapters. Real LEC TLK fixtures are still required to validate the full production path and native fallback parity.
 
 
 ## Slash operation scheduling and lifecycle
