@@ -64,7 +64,7 @@ Finalization order in the upstream installer is significant:
 4. Run linker-patch merge if required and validate its outputs.
 5. Run AutoTOC.
 6. Validate the LMP target.
-7. Install the required Bink bypass.
+7. Attempt the Bink bypass installation (the upstream installer treats this as best-effort and does not abort the install if it fails).
 8. Verify the manifest-declared final-file state (or record it in the development manifest-generation path).
 9. Write the vanilla database and restore any settings changed during installation.
 
