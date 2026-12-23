@@ -376,8 +376,7 @@ pub fn stage_unmodified_copies(root: &Path, staging: &Path, copies: &[PlannedCop
         let source = checked_file(&root, &copy.source)?;
         let destination = staging.join(valid(&copy.destination.to_string_lossy())?);
         let parent = destination.parent().ok_or("destination has no parent")?;
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        check_dirs(&staging, parent)?;
+        create_dirs_checked(&staging, parent)?;
         if fs::symlink_metadata(&destination).is_ok() { return Err(format!("staging destination already exists: {}", destination.display())); }
         let temp = parent.join(format!(".ferrum-copy-{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
         let result = (|| {
