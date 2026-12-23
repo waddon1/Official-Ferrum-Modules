@@ -244,6 +244,18 @@ where C: MilanPackageCodec, S: Read + Seek, P: Read + Seek {
     }
     let serialized = codec.serialize_package(package_path, &patched, compress)?;
     if serialized.is_empty() { return Err("package codec returned an empty serialized package".into()); }
+
+    // Re-open the exact serialized bytes and verify that LEC's package
+    // serializer preserved the patched decompressed stream. This catches
+    // invalid compressed output and serializers that silently alter data.
+    let reopened = codec.decompress_package(package_path, &serialized)?;
+    let (reopened_size, reopened_hash) = hash_seekable(&mut std::io::Cursor::new(&reopened))?;
+    if reopened_size != expected.destination_size {
+        return Err(format!("serialized package round-trip size mismatch: expected {}, found {reopened_size}", expected.destination_size));
+    }
+    if !reopened_hash.eq_ignore_ascii_case(&expected.destination_sha256) {
+        return Err(format!("serialized package round-trip SHA-256 mismatch: expected {}, found {reopened_hash}"));
+    }
     Ok(serialized)
 }
 
@@ -521,6 +533,42 @@ mod package_codec_tests {
             destination_size: 3, destination_sha256: format!("{:x}", Sha256::digest(b"xyz")),
         };
         assert!(apply_verified_package_patch(&IdentityCodec, "BioGame/test.pcc", &mut source, &mut patch, &expected, true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod package_roundtrip_tests {
+    use super::*;
+
+    struct CorruptingCodec;
+    impl MilanPackageCodec for CorruptingCodec {
+        fn decompress_package(&self, _path: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+            Ok(bytes.to_vec())
+        }
+        fn serialize_package(&self, _path: &str, _bytes: &[u8], _compress: bool) -> Result<Vec<u8>, String> {
+            Ok(b"corrupted".to_vec())
+        }
+    }
+
+    #[test]
+    fn package_patch_rejects_serialized_output_that_does_not_round_trip() {
+        let source = b"abc";
+        let patch_bytes = [0xA7, 0xA6, b'x', b'y', b'z'];
+        let expected = DeltaVerification {
+            source_size: 3,
+            source_sha256: format!("{:x}", Sha256::digest(source)),
+            destination_size: 3,
+            destination_sha256: format!("{:x}", Sha256::digest(b"xyz")),
+        };
+        let error = apply_verified_package_patch(
+            &CorruptingCodec,
+            "BioGame/test.pcc",
+            &mut std::io::Cursor::new(source),
+            &mut std::io::Cursor::new(patch_bytes),
+            &expected,
+            true,
+        ).unwrap_err();
+        assert!(error.contains("round-trip"));
     }
 }
 
