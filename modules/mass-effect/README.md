@@ -23,10 +23,10 @@ This implementation establishes the module process boundary, read-only installat
 Planned delivery order:
 
 1. Detect and adopt existing Linux Steam/Proton installations without changing their files.
-2. Import manually downloaded LMP packages and their included Launcher Mod from Nexus archives.
-3. Build a separate LMP installation from a clean LE3 source or a valid ME3Tweaks backup, following the Project Milan base-installer plan, MilanDelta patches, package licensee conversion and signed slash manifest.
+2. Import and inspect manually downloaded LMP archives, including the Launcher Mod component.
+3. Port the Project Milan base-installer plan: validate the LE3 source/backup, resolve required source files, apply MilanDelta patches, convert package licensee versions, apply the signed slash manifest, and build a separate LMP target.
 4. Verify, register, launch and manage LMP installations.
-5. Reimplement the ME3Tweaks incremental updater in Rust, preserving its XML update-check protocol, MD5 file matching, local file reuse, LZMA payloads and incremental downloads.
+5. Complete the ME3Tweaks incremental updater compatibility work, including real LMP fixtures and live service validation.
 6. Add Nexus integration through Ferrum Core's shared provider service when public-app access is approved.
 
 Manual downloads and local archive imports are intended to work independently of Nexus account/API access.
@@ -65,7 +65,7 @@ The Mass Effect module CI workflow builds the Linux x86_64 binary and uploads a 
 - Discovery and inspection do not modify game, Steam or Proton files.
 - Update writes must remain behind explicit user approval and safe, installation-root-confined path validation. The current updater prototype is not production-ready or ME3Tweaks-compatible.
 - Selected installation roots are canonicalised before inspection; symlinked files are not accepted as game executables or required directories.
-- Archive-relative paths reject absolute paths, traversal components and backslashes.
+- Archive inspection rejects absolute paths, traversal components, drive-prefixed names and duplicate case-insensitive paths; ZIP symbolic-link entries are rejected. Archive contents are not extracted into the game.
 - Upstream-compatible updater fields use MD5 exactly where ME3Tweaks requires it; SHA-256 may be supplementary but must not replace upstream hashes.
 - Updater writes require explicit approval and retain path traversal protection, symlink checks, staging and rollback.
 
