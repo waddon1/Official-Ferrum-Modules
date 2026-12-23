@@ -304,6 +304,28 @@ mod tests {
     }
 
     #[test]
+    fn matches_upstream_milan_final_state_exclusions() {
+        for path in [
+            "BioGame/cmm_vanilladb.bin",
+            "BioGame/LinkerPatches/_m3linkerpatches.json",
+            "BioGame/LinkerPatches/Patch_0001.pcc",
+            "Binaries/Win64/ASI/LMPMilanHost-v25.0.asi",
+            "Binaries/Win64/Activation.dll",
+            "Binaries/Win64/Activation64.dll",
+            "BioGame/CookedPCConsole/PCConsoleTOC.bin",
+            "BioGame/_metacmm.txt",
+        ] {
+            assert!(is_excluded_final_state_path(path), "should exclude {path}");
+        }
+        assert!(
+            !is_excluded_final_state_path(
+                "BioGame/DLC/DLC_MOD_ProjectMilan/LinkerPatches/project.m3lp"
+            ),
+            "input linker manifests remain part of the DLC final state"
+        );
+    }
+
+    #[test]
     fn verifies_complete_final_state_and_rejects_unexpected_files() {
         let root = temp_root();
         fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
