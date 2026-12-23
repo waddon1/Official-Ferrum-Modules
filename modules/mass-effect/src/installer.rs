@@ -252,7 +252,7 @@ pub fn preflight_milan_delta(milan_delta_root: &Path) -> Result<ManifestPrefligh
             return Err(format!("MilanDelta entry {} has invalid size/hash metadata", entry.filename));
         }
         if let Some(format) = &entry.format {
-            if format != "tlk-xml" || !entry.filename.to_ascii_lowercase().ends_with(".tlk") {
+            if format != "tlk-xml-v1" || !entry.filename.to_ascii_lowercase().ends_with(".tlk") {
                 return Err(format!("MilanDelta entry {} has unsupported preprocessing format {format}", entry.filename));
             }
         }
