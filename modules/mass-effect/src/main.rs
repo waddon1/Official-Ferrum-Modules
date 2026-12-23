@@ -80,6 +80,7 @@ fn dispatch(request: Request) -> Response {
                         {"type":"file_picker","id":"lmp-archive","label":"LMP package archive","placeholder":"Select the downloaded .7z or .zip package"},
                         {"type":"action","id":"inspect-lmp-package","label":"Inspect LMP archive","action":{"method":"mass_effect.lmp.package.inspect","params":{"path":{"$input":"lmp-archive"}}}},
                         {"type":"action","id":"import-lmp-package","label":"Import archive into Ferrum","action":{"method":"mass_effect.lmp.package.import","params":{"path":{"$input":"lmp-archive"}}}},
+                        {"type":"action","id":"plan-lmp-mod","label":"Preview Project Milan file mapping","action":{"method":"mass_effect.lmp.package.plan_mod","params":{"path":{"$input":"lmp-archive"}}}},
                         {"type":"action","id":"list-lmp-packages","label":"Show imported LMP packages","action":{"method":"mass_effect.lmp.package.list","params":{}}}
                     ]
                 },
@@ -101,6 +102,15 @@ fn dispatch(request: Request) -> Response {
             match archive::inspect(Path::new(path)) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "lmp_package_inspection_failed", error),
+            }
+        }
+        "mass_effect.lmp.package.plan_mod" => {
+            let Some(path) = request.params.get("path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select an LMP package archive first");
+            };
+            match archive::inspect_project_milan_mod_archive(Path::new(path)) {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "lmp_mod_plan_failed", error),
             }
         }
         "mass_effect.lmp.package.list" => {
