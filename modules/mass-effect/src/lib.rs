@@ -315,7 +315,7 @@ fn read_lmp_version(root: &Path) -> (Option<String>, Option<String>) {
             let line = line.trim();
             let lower_line = line.to_ascii_lowercase();
             if lower_line.starts_with("version=") || lower_line.starts_with("version:") || lower_line.starts_with("lmp_version=") {
-                if let Some(version) = line.split_once(['=', ':']).map(|(_, value)| value.trim()) {
+                if let Some(version) = line.find(['=', ':']).map(|index| line[index + 1..].trim()) {
                     if let Some(version) = first_version_token(version) {
                         return (Some(version), Some(relative.into()));
                     }
