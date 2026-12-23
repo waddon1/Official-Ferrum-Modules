@@ -144,10 +144,14 @@ pub fn is_excluded_final_state_path(relative_path: &str) -> bool {
         || normalized.starts_with("binaries/win64/asi/")
         || normalized == "pcconsoletoc.bin"
         || normalized.ends_with("/pcconsoletoc.bin")
+        || normalized.starts_with("biogame/linkerpatches/")
+        || normalized == "biogame/linkerpatches/_m3linkerpatches.json"
+        || normalized == "cmm_vanilladb.bin"
+        || normalized.ends_with("/cmm_vanilladb.bin")
     {
         return true;
     }
-false
+    false
 }
 
 /// Recursively enumerate regular files without following symbolic links.
