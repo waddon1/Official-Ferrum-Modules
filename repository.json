@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "repository_id": "io.github.waddon1.ferrum-modules",
+  "name": "Ferrum Official Modules",
+  "description": "Official game modules for Ferrum Launcher. Source projects and CI builds are listed here; installable releases appear when published.",
+  "homepage": "https://github.com/waddon1/Official-Ferrum-Modules",
+  "modules": [
+    {
+      "id": "io.github.waddon1.mass-effect",
+      "name": "Mass Effect Legendary Edition",
+      "description": "Linux-first Mass Effect Legendary Edition Multiplayer module. Detects Steam and Proton installations, inspects LMP version metadata, and provides the ME3Tweaks-compatible incremental updater.",
+      "homepage": "https://github.com/waddon1/Official-Ferrum-Modules/tree/Mass-Effect-Module/modules/mass-effect",
+      "source": "https://github.com/waddon1/Official-Ferrum-Modules/tree/Mass-Effect-Module/modules/mass-effect",
+      "build_workflow": "https://github.com/waddon1/Official-Ferrum-Modules/actions/workflows/mass-effect-module-ci.yml",
+      "versions": []
+    }
+  ]
+}
