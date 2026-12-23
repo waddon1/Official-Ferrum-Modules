@@ -273,6 +273,6 @@ mod tests {
     }
 }
 
-/// Signed manifest final-file verification used immediately before transaction commit.
+/// Manifest-declared final-file verification used immediately before transaction commit.
 #[path = "final_validation.rs"]
 pub mod final_validation;
