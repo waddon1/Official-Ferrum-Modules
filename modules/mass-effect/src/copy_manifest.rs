@@ -503,10 +503,7 @@ fn insert(plan: &mut CopyPlan, indices: &mut HashMap<String, usize>, destination
     else { indices.insert(key, plan.copies.len()); plan.copies.push(entry); }
 }
 fn valid(value: &str) -> Result<PathBuf, String> {
-    if value.is_empty() || value.contains('\\') || value.contains('\0') { return Err("manifest path must be a non-empty relative slash path".into()); }
-    let path = Path::new(value);
-    if path.is_absolute() || path.components().any(|c| !matches!(c, std::path::Component::Normal(_))) { return Err(format!("unsafe manifest path: {value}")); }
-    Ok(path.to_path_buf())
+    crate::validate_relative_path(value).map_err(|error| format!("unsafe manifest path {value:?}: {error}"))
 }
 fn scan(root: &Path) -> Result<Vec<PathBuf>, String> {
     fn walk(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
