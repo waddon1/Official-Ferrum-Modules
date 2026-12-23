@@ -81,6 +81,17 @@ impl InstallTransaction {
         self.commit()
     }
 
+    /// Verify the complete signed final state, including rejection of
+    /// unexpected files and the upstream exclusions, before publication.
+    pub fn commit_verified_final_state(
+        self,
+        expectations: &[FinalFileExpectation],
+        allowed_extra_files: &[String],
+    ) -> Result<InstallCommit, String> {
+        final_validation::verify_final_state(&self.staging, expectations, allowed_extra_files)?;
+        self.commit()
+    }
+
     /// Atomically publish the staged directory, preserving the previous
     /// installation until the new tree has been moved into place.
     ///
