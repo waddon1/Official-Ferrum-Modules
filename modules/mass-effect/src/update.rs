@@ -221,6 +221,10 @@ pub fn apply_update(
         for (index, entry) in manifest.files.iter().enumerate() {
             let payload = checked_path(&payload_root, &entry.payload_path)?;
             let payload_hash = digest(&payload)?;
+            let payload_size = fs::metadata(&payload).map_err(|e| e.to_string())?.len();
+            if payload_size != entry.size {
+                return Err(format!("payload size mismatch for {}", entry.path));
+            }
             if !payload_hash.eq_ignore_ascii_case(&entry.target_sha256) {
                 return Err(format!("payload hash mismatch for {}", entry.path));
             }
@@ -244,7 +248,23 @@ pub fn apply_update(
 
         let mut committed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
         for (target, staged, backup) in &prepared {
+            let entry = manifest.files.iter().find(|entry| root.join(&entry.path) == *target)
+                .ok_or("internal update plan mismatch")?;
             let had_original = target.exists();
+            match (&entry.source_sha256, had_original) {
+                (Some(expected), true) => {
+                    let current = digest(target)?;
+                    if !current.eq_ignore_ascii_case(expected) {
+                        rollback_files(&committed);
+                        return Err(format!("installed file changed during update preparation: {}", target.display()));
+                    }
+                }
+                (None, false) => {}
+                _ => {
+                    rollback_files(&committed);
+                    return Err(format!("installed file state changed during update preparation: {}", target.display()));
+                }
+            }
             if had_original {
                 if let Err(error) = fs::copy(target, backup) {
                     rollback_files(&committed);
