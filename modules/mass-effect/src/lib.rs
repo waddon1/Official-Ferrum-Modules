@@ -1,5 +1,6 @@
 //! Linux-first discovery and management for Mass Effect Legendary Edition.
 pub mod installer;
+pub mod jpatch;
 pub mod update;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
