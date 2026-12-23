@@ -321,4 +321,58 @@ mod tests {
 
     #[test]
     fn rejects_traversal_paths() { assert!(validate_relative_path("../outside").is_err()); }
+
+    #[test]
+    fn raw_patch_is_verified_and_written_only_to_staging() {
+        let payload = root("raw-patch-payload");
+        let game = root("raw-patch-game");
+        let stage = root("raw-patch-stage");
+        fs::create_dir_all(&payload).unwrap();
+        fs::create_dir_all(&game.join("BioGame")).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(game.join("BioGame/test.bin"), b"abc").unwrap();
+        fs::write(payload.join("patch.jpd"), [0xA7, 0xA6, b'x', b'y', b'z']).unwrap();
+        let patch = SlashRawPatch {
+            filename: "BioGame/test.bin".into(),
+            delta: "patch.jpd".into(),
+            source_file_size: 3,
+            source_file_sha256: digest(b"abc"),
+            source_size: 3,
+            source_sha256: digest(b"abc"),
+            destination_size: 3,
+            destination_sha256: digest(b"xyz"),
+        };
+        let results = execute_raw_patches(&[patch], &payload, &game, &stage).unwrap();
+        assert_eq!(results[0].sha256, digest(b"xyz"));
+        assert_eq!(fs::read(game.join("BioGame/test.bin")).unwrap(), b"abc");
+        assert_eq!(fs::read(stage.join("BioGame/test.bin")).unwrap(), b"xyz");
+        verify_slash_final_files(&[SlashFinalFile {
+            filename: "BioGame/test.bin".into(),
+            size: 3,
+            sha256: digest(b"xyz"),
+        }], &stage).unwrap();
+        fs::remove_dir_all(payload).unwrap();
+        fs::remove_dir_all(game).unwrap();
+        fs::remove_dir_all(stage).unwrap();
+    }
+
+    #[test]
+    fn deletions_are_size_checked_and_final_verification_detects_mismatch() {
+        let stage = root("delete-verify");
+        fs::create_dir_all(stage.join("BioGame")).unwrap();
+        fs::write(stage.join("BioGame/remove.bin"), b"old").unwrap();
+        apply_slash_deletions(&[SlashDeletion {
+            filename: "BioGame/remove.bin".into(),
+            expected_size: 3,
+        }], &stage).unwrap();
+        assert!(!stage.join("BioGame/remove.bin").exists());
+        fs::write(stage.join("BioGame/keep.bin"), b"bad").unwrap();
+        assert!(verify_slash_final_files(&[SlashFinalFile {
+            filename: "BioGame/keep.bin".into(),
+            size: 3,
+            sha256: digest(b"good"),
+        }], &stage).is_err());
+        fs::remove_dir_all(stage).unwrap();
+    }
+
 }
