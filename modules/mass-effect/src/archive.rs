@@ -54,6 +54,7 @@ pub struct PackageImport {
 #[derive(Debug, Clone)]
 struct EntryInfo {
     path: String,
+    archive_name: String,
     size: u64,
     is_directory: bool,
     is_symlink: bool,
@@ -110,6 +111,17 @@ fn checked_source(path: &Path) -> Result<(PathBuf, u64), String> {
         return Err("selected file is too small to be a supported LMP archive".into());
     }
     Ok((canonical, metadata.len()))
+}
+
+fn detect_signature(signature: &[u8]) -> Result<ArchiveFormat, String> {
+    if signature.len() >= 6 && &signature[..6] == b"7z\xBC\xAF\x27\x1C" {
+        return Ok(ArchiveFormat::SevenZip);
+    }
+    if signature.len() >= 4 && &signature[..2] == b"PK"
+        && (&signature[..4] == b"PK\x03\x04" || &signature[..4] == b"PK\x05\x06" || &signature[..4] == b"PK\x07\x08") {
+        return Ok(ArchiveFormat::Zip);
+    }
+    Err("unsupported archive signature".into())
 }
 
 fn detect_format(path: &Path) -> Result<ArchiveFormat, String> {
@@ -189,6 +201,7 @@ fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, V
                 let is_symlink = false;
                 entries.push(EntryInfo {
                     path: safe.clone(),
+                    archive_name: entry.name().to_owned(),
                     size: entry.size(),
                     is_directory: entry.is_directory(),
                     is_symlink,
@@ -197,13 +210,13 @@ fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, V
                 if lower.ends_with("milandelta/manifest.json") { milan_delta = true; }
                 if lower.ends_with("milandelta/slash/slash.json") || lower.ends_with("milandelta/slash.json") { slash_manifest = true; }
             }
-            let descriptors: Vec<String> = entries.iter()
+            let descriptors: Vec<(String, String)> = entries.iter()
                 .filter(|entry| !entry.is_directory && Path::new(&entry.path).file_name()
                     .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("moddesc.ini")))
                 .filter(|entry| entry.size <= MAX_MODDESC_BYTES)
-                .map(|entry| entry.path.clone()).collect();
-            for descriptor in descriptors {
-                let bytes = archive.read_file(&descriptor)
+                .map(|entry| (entry.path.clone(), entry.archive_name.clone())).collect();
+            for (descriptor, archive_name) in descriptors {
+                let bytes = archive.read_file(&archive_name)
                     .map_err(|e| format!("cannot read {} from archive: {e}", descriptor))?;
                 let text = String::from_utf8(bytes)
                     .map_err(|_| format!("{} is not valid UTF-8 text", descriptor))?;
@@ -223,15 +236,15 @@ fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, V
                 let lower = safe.to_ascii_lowercase();
                 if lower.ends_with("milandelta/manifest.json") { milan_delta = true; }
                 if lower.ends_with("milandelta/slash/slash.json") || lower.ends_with("milandelta/slash.json") { slash_manifest = true; }
-                entries.push(EntryInfo { path: safe, size, is_directory, is_symlink });
+                entries.push(EntryInfo { path: safe, archive_name: entry.name().to_owned(), size, is_directory, is_symlink });
             }
-            let descriptors: Vec<String> = entries.iter()
+            let descriptors: Vec<(String, String)> = entries.iter()
                 .filter(|entry| !entry.is_directory && Path::new(&entry.path).file_name()
                     .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("moddesc.ini")))
                 .filter(|entry| entry.size <= MAX_MODDESC_BYTES)
-                .map(|entry| entry.path.clone()).collect();
-            for descriptor in descriptors {
-                let mut entry = archive.by_name(&descriptor)
+                .map(|entry| (entry.path.clone(), entry.archive_name.clone())).collect();
+            for (descriptor, archive_name) in descriptors {
+                let mut entry = archive.by_name(&archive_name)
                     .map_err(|e| format!("cannot read {} from ZIP archive: {e}", descriptor))?;
                 let mut bytes = Vec::with_capacity(entry.size() as usize);
                 entry.take(MAX_MODDESC_BYTES + 1).read_to_end(&mut bytes)
@@ -347,10 +360,9 @@ pub fn import(path: &Path) -> Result<PackageImport, String> {
     })?;
     reject_symlink_components(&final_dir)?;
     let stored_path = final_dir.join(format!("lmp-package.{}", format.extension()));
-    reject_symlink_components(&stored_path)?;
-    let deduplicated = if stored_path.exists() {
-        let metadata = fs::symlink_metadata(&stored_path)
-            .map_err(|e| format!("cannot inspect cached archive: {e}"))?;
+    let existing_metadata = fs::symlink_metadata(&stored_path);
+    let deduplicated = if existing_metadata.is_ok() {
+        let metadata = existing_metadata.map_err(|e| format!("cannot inspect cached archive: {e}"))?;
         if metadata.file_type().is_symlink() || !metadata.is_file() {
             let _ = fs::remove_file(&temp_path);
             return Err("cached archive path is not a regular file".into());
@@ -412,12 +424,5 @@ mod tests {
         assert_eq!(lmp.version.as_deref(), Some("1.1"));
     }
 
-    fn detect_signature(signature: &[u8]) -> Result<ArchiveFormat, String> {
-        if signature.len() >= 6 && &signature[..6] == b"7z\xBC\xAF\x27\x1C" { return Ok(ArchiveFormat::SevenZip); }
-        if signature.len() >= 4 && &signature[..2] == b"PK"
-            && (&signature[..4] == b"PK\x03\x04" || &signature[..4] == b"PK\x05\x06" || &signature[..4] == b"PK\x07\x08") {
-            return Ok(ArchiveFormat::Zip);
-        }
-        Err("unsupported archive signature".into())
-    }
+
 }
