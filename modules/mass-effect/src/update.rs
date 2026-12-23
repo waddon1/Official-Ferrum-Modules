@@ -140,6 +140,7 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
     let mut referenced_directories = Vec::new();
     let mut supported = true;
     let mut saw_job = false;
+    let mut saw_payload_reference = false;
 
     for header in JOB_HEADERS {
         let Some(values) = sections.get(*header) else { continue; };
@@ -164,7 +165,7 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
         if let Some(directory) = directory {
             for file in new_files.into_iter().chain(add_files) {
                 match moddesc_relative(directory, &file) {
-                    Ok(path) => referenced_files.push(path),
+                    Ok(path) => { referenced_files.push(path); saw_payload_reference = true; },
                     Err(_) => supported = false,
                 }
             }
@@ -180,18 +181,18 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
         let destinations = split_moddesc_list(custom.get("destdirs"));
         if sources.len() != destinations.len() { supported = false; }
         for directory in sources {
-            if safe_relative(&directory).is_ok() { referenced_directories.push(directory); }
+            if safe_relative(&directory).is_ok() { referenced_directories.push(directory); saw_payload_reference = true; }
             else { supported = false; }
         }
     }
 
     if let Some(updates) = sections.get("UPDATES") {
         for file in split_moddesc_list(updates.get("additionaldeploymentfiles")) {
-            if safe_relative(&file).is_ok() { referenced_files.push(file); }
+            if safe_relative(&file).is_ok() { referenced_files.push(file); saw_payload_reference = true; }
             else { supported = false; }
         }
         for directory in split_moddesc_list(updates.get("additionaldeploymentfolders")) {
-            if safe_relative(&directory).is_ok() { referenced_directories.push(directory); }
+            if safe_relative(&directory).is_ok() { referenced_directories.push(directory); saw_payload_reference = true; }
             else { supported = false; }
         }
     }
@@ -199,7 +200,7 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
     if let Some(info) = sections.get("MODINFO") {
         if let Some(banner) = info.get("bannerimagename").filter(|value| !value.is_empty()) {
             match moddesc_relative("M3Images", banner) {
-                Ok(path) => referenced_files.push(path),
+                Ok(path) => { referenced_files.push(path); saw_payload_reference = true; },
                 Err(_) => supported = false,
             }
         }
@@ -210,7 +211,7 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
     referenced_files.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
     referenced_directories.sort_by_key(|value| value.to_lowercase());
     referenced_directories.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-    let reference_lists = if supported && saw_job && !referenced_files.is_empty() {
+    let reference_lists = if supported && saw_job && saw_payload_reference && !referenced_files.is_empty() {
         (Some(referenced_files), Some(referenced_directories))
     } else {
         (None, None)
