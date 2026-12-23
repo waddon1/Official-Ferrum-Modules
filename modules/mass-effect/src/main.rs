@@ -76,7 +76,7 @@ fn dispatch(request: Request) -> Response {
                     "id": "lmp-install",
                     "title": "Install LMP",
                     "nodes": [
-                        {"type":"text","id":"lmp-install-intro","text":"Download the full Legendary Edition Multiplayer package manually from Nexus Mods, then select the original archive here. Ferrum will inspect the package and import an immutable copy into its module library. The Project Milan Launcher is a separate optional mod, not part of this archive. This stage does not modify your Steam game installation."},
+                        {"type":"text","id":"lmp-install-intro","text":"Download the full main Legendary Edition Multiplayer 1.1 archive from Nexus Mods, not the smaller 1.0.36-to-1.1 update (which requires an existing 1.0.36 installation), then select the original archive here. Ferrum will inspect the package and import an immutable copy into its module library. The Project Milan Launcher is a separate optional mod, not part of this archive. This stage does not modify your Steam game installation."},
                         {"type":"file_picker","id":"lmp-archive","label":"LMP package archive","placeholder":"Select the downloaded .7z or .zip package"},
                         {"type":"action","id":"inspect-lmp-package","label":"Inspect LMP archive","action":{"method":"mass_effect.lmp.package.inspect","params":{"path":{"$input":"lmp-archive"}}}},
                         {"type":"action","id":"import-lmp-package","label":"Import archive into Ferrum","action":{"method":"mass_effect.lmp.package.import","params":{"path":{"$input":"lmp-archive"}}}},
