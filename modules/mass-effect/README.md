@@ -37,7 +37,7 @@ The fresh-install port requirements are tracked in [the Project Milan installer 
 
 The module now contains a staged fresh-install execution pipeline for the upstream Project Milan sequence: resolved LE3 CopyManifest sources, MilanDelta, licensee conversion, slash operations, ModInstaller output callbacks, final-state verification and transactional publication. The LEC bridge also exposes the pinned upstream AutoTOC implementation for a staged LMP target through Wine/Proton.
 
-This is not yet a user-accessible fresh installer. The module protocol does not currently expose the execution pipeline, and the remaining finalization work includes target validation, Bink bypass asset handling, LMP vanilla database generation, GamerSettings restoration, and real-archive/LEC validation. Non-empty target directories are refused; managed reinstall is not yet supported.
+This is not yet a user-accessible fresh installer. The module protocol does not currently expose the execution pipeline, and the remaining finalization work includes target validation, optional Bink bypass asset handling, LMP vanilla database generation, GamerSettings restoration, and real-archive/LEC validation. Non-empty target directories are refused; managed reinstall is not yet supported.
 
 ## ME3Tweaks incremental updater
 
