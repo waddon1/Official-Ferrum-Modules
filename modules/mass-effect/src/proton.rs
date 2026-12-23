@@ -22,8 +22,14 @@ pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
     if roots.is_empty() {
         return Err("Steam installation was not found. Install Steam or select a Proton executable manually.".into());
     }
+    // Multiple clients can coexist (for example native and Flatpak Steam).
+    // Select the client that owns the actual LE3 installation, not simply the
+    // first Steam directory found under HOME.
     for steam_root in roots {
         let libraries = steam_libraries(&steam_root);
+        let Some(steam_library) = find_game_library(&libraries, LMP_GAME_APP_ID) else {
+            continue;
+        };
         let config = read_compat_mapping(&steam_root.join("config/config.vdf"));
         let (tool, source) = if let Some((tool, source)) = selected_compat_tool(&config) {
             (tool.to_owned(), source)
@@ -43,11 +49,6 @@ pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
         if !executable.is_file() {
             return Err(format!("selected Proton tool has no proton launcher: {}", executable.display()));
         }
-        // Compatdata is per Steam library. Prefer the library containing the
-        // game; if Steam moved the game, the configured tool still resolves
-        // independently of this path and the caller supplies Ferrum's prefix.
-        let steam_library = find_game_library(&libraries, LMP_GAME_APP_ID)
-            .unwrap_or_else(|| steam_root.clone());
         let compat_data_path = steam_library.join("steamapps/compatdata").join(LMP_GAME_APP_ID);
         return Ok(SteamProtonSelection {
             steam_root,
@@ -58,7 +59,9 @@ pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
             selection_source: source.to_owned(),
         });
     }
-    Err(format!("Could not resolve a Steam Proton selection for App ID {LMP_GAME_APP_ID}."))
+    Err(format!(
+        "Could not find Steam App ID {LMP_GAME_APP_ID} in any detected Steam library. Install or locate Legendary Edition through Steam before selecting its Proton runtime."
+    ))
 }
 
 fn steam_roots() -> Vec<PathBuf> {
@@ -266,6 +269,26 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+
+    #[test]
+    fn ignores_steam_roots_without_the_requested_game_install() {
+        let root = env::temp_dir().join(format!("ferrum-steam-roots-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let first = root.join("native");
+        let second = root.join("flatpak");
+        fs::create_dir_all(first.join("steamapps/common/Proton - Experimental")).unwrap();
+        fs::create_dir_all(second.join("steamapps")).unwrap();
+        fs::write(first.join("steamapps/common/Proton - Experimental/proton"), b"#!/bin/sh").unwrap();
+        fs::write(second.join("steamapps/appmanifest_1328670.acf"), b"").unwrap();
+        assert_eq!(
+            find_game_library(&steam_libraries(&first), LMP_GAME_APP_ID),
+            None
+        );
+        assert_eq!(
+            find_game_library(&steam_libraries(&second), LMP_GAME_APP_ID),
+            Some(second.clone())
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn finds_game_library_from_steam_app_manifest() {
