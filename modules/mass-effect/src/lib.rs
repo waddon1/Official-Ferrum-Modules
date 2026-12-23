@@ -36,7 +36,7 @@ pub struct LmpInspection {
     pub root: String,
     pub version: Option<String>,
     pub version_source: Option<String>,
-    pub multiplayer_content_found: bool,
+    pub lmp_mod_found: bool,
     pub executable: Option<String>,
     pub explanation: String,
 }
@@ -282,8 +282,8 @@ pub fn discover_lmp_installs() -> Vec<LmpInstallCandidate> {
 }
 
 /// Inspects a standalone Legendary Edition Multiplayer (LMP) directory.
-/// Recognition requires the ME3 executable and the original LE3 multiplayer DLC
-/// layout used by LMP. Version is only reported when explicit LMP metadata exists.
+/// Recognition requires the 64-bit ME3 executable and a custom DLC whose
+/// ModDesc identifies it as Legendary Edition Multiplayer / Project Milan.
 pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
     reject_symlink_components(root)?;
     let canonical = root.canonicalize().map_err(|e| format!("cannot resolve selected directory: {e}"))?;
@@ -310,7 +310,7 @@ pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
         let Some((descriptor_path, descriptor_version)) = find_lmp_dlc_descriptor(&dlc) else {
             continue;
         };
-        let multiplayer_content_found = true;
+        let lmp_mod_found = true;
         let (version, version_source) = match descriptor_version {
             Some(version) => (Some(version), Some(descriptor_path)),
             None => read_lmp_version(&canonical),
@@ -337,7 +337,7 @@ pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
         root: canonical.display().to_string(),
         version: None,
         version_source: None,
-        multiplayer_content_found: false,
+        lmp_mod_found: false,
         executable: None,
         explanation: "No supported standalone LMP layout was detected. An ordinary Legendary Edition installation is not considered an LMP installation.".into(),
     })
