@@ -15,6 +15,13 @@ internal static class Program
         {
             var options = Parse(args);
             var command = options.Remove("command", out var value) ? value : throw new ArgumentException("Missing command.");
+            if (command == "autotoc")
+            {
+                RunMilanAutoToc(Required(options, "target-root"));
+                Console.WriteLine("OK TOC");
+                return 0;
+            }
+
             var inputPath = Required(options, "input");
             var outputPath = Required(options, "output");
 
@@ -93,6 +100,38 @@ internal static class Program
             Console.Error.WriteLine(exception.ToString());
             return 1;
         }
+    }
+
+    private static void RunMilanAutoToc(string targetRoot)
+    {
+        var root = Path.GetFullPath(targetRoot);
+        if (!Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("LMP target root must be an existing, non-linked directory.");
+
+        var multiplayerExecutable = Path.Combine(root, "Binaries", "Win64", "MassEffectMultiplayer.exe");
+        var cookedDirectory = Path.Combine(root, "BioGame", "CookedPCConsole");
+        var shadersDirectory = Path.Combine(root, "Engine", "Shaders");
+        if (!File.Exists(multiplayerExecutable) || !Directory.Exists(cookedDirectory) || !Directory.Exists(shadersDirectory))
+            throw new InvalidDataException("LMP target is missing required executable, CookedPCConsole, or Engine/Shaders content.");
+
+        // TOCCreator recursively enumerates BioGame and DLC folders. Reject all
+        // reparse points first so it cannot follow a symlink outside staging.
+        var pending = new Stack<string>();
+        pending.Push(root);
+        while (pending.Count > 0)
+        {
+            var directory = pending.Pop();
+            foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+            {
+                var attributes = File.GetAttributes(entry);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException($"LMP target contains a reparse point: {entry}");
+                if ((attributes & FileAttributes.Directory) != 0)
+                    pending.Push(entry);
+            }
+        }
+
+        TOCCreator.CreateTOCForGame(MEGame.LMP, null, root);
     }
 
     private static byte[] SerializeTlkXml(ME2ME3TalkFile tlk)
