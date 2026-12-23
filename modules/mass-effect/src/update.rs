@@ -848,7 +848,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
             let backup = backup_root.join(format!("deleted-{index}.bak"));
             fs::copy(&target, &backup).map_err(|e| format!("cannot back up obsolete file {relative}: {e}"))?;
             if let Err(error) = fs::remove_file(&target) {
-                rollback(&root, &stage, &changes);
+                rollback(&stage, &changes);
                 return Err(format!("cannot remove obsolete file {relative}: {error}"));
             }
             changes.push((target, Some(backup)));
@@ -857,7 +857,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
     })();
 
     if let Err(error) = result {
-        rollback(&root, &stage, &changes);
+        rollback(&stage, &changes);
         return Err(error);
     }
     let _ = fs::remove_dir_all(&stage);
