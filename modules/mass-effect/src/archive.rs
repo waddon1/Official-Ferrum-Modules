@@ -632,12 +632,12 @@ pub fn install_imported_project_milan_mod(
     if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("imported LMP archive SHA-256 is malformed".into());
     }
-    let before = sha256_file(archive_path)?;
+    let before = crate::sha256_file(archive_path)?;
     if !before.sha256.eq_ignore_ascii_case(expected_sha256) {
         return Err("imported LMP archive failed its SHA-256 integrity check before installation".into());
     }
     let result = install_project_milan_mod(archive_path, staging_root, post_file_installed)?;
-    let after = sha256_file(archive_path)?;
+    let after = crate::sha256_file(archive_path)?;
     if !after.sha256.eq_ignore_ascii_case(expected_sha256) || after.size != before.size {
         return Err("imported LMP archive changed while ModInstaller was extracting it".into());
     }
@@ -771,7 +771,7 @@ mod tests {
 
         let staging = root.join("staging");
         fs::create_dir_all(&staging).unwrap();
-        let archive_hash = sha256_file(&archive_path).unwrap().sha256;
+        let archive_hash = crate::sha256_file(&archive_path).unwrap().sha256;
         let mut callbacks = Vec::new();
         let result = install_imported_project_milan_mod(&archive_path, &archive_hash, &staging, |relative, _| {
             callbacks.push(relative.to_owned());
