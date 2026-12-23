@@ -6,7 +6,7 @@
 
 use std::io::{Read, Seek};
 
-use crate::{installer::DeltaVerification, jpatch};
+use crate::installer::DeltaVerification;
 
 /// One TLK entry in original on-disk order. For negative IDs, `text` carries
 /// the invariant-culture flags/offset integer exactly as ME3Tweaks emits it.
