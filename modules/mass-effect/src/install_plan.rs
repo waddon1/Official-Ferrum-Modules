@@ -7,7 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, path::{Path, PathBuf}};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}};
 
 use crate::installer::{preflight_milan_delta, DeltaVerification, ManifestPreflight};
 
@@ -460,6 +460,142 @@ pub fn schedule_slash_operations(
         }
     }
 
+    Ok(schedule)
+}
+
+/// Build the upstream slash schedule using the resolved CopyManifest
+/// inventory. Unlike the path-only classifier, this validates build-source
+/// sizes and refuses to build from files modified by MilanDelta.
+pub fn schedule_slash_operations_for_install(
+    plan: &MilanInstallPlan,
+    resolved_copies: &crate::copy_manifest::ResolvedCopyPlan,
+    mod_output_paths: &HashSet<String>,
+) -> Result<SlashExecutionSchedule, String> {
+    fn key(path: &str) -> String {
+        path.replace('\\', "/").to_ascii_lowercase()
+    }
+
+    let copies: HashMap<String, &crate::copy_manifest::ResolvedPlannedCopy> =
+        resolved_copies.copies.iter().map(|copy| {
+            (key(&copy.destination.to_string_lossy()), copy)
+        }).collect();
+    let mut source_sizes = HashMap::<String, u64>::new();
+    for copy in resolved_copies.copies.iter().chain(resolved_copies.left_in_source.iter()) {
+        source_sizes.insert(key(&copy.destination.to_string_lossy()), copy.source_length);
+    }
+    let modified: HashSet<String> = plan.delta_operations.iter()
+        .map(|operation| key(&operation.filename)).collect();
+    let mod_outputs: HashSet<String> = mod_output_paths.iter().map(|path| key(path)).collect();
+    let unavailable: HashSet<String> = resolved_copies.unavailable_languages.iter()
+        .map(|language| language.to_ascii_uppercase()).collect();
+
+    let mut schedule = SlashExecutionSchedule::default();
+    schedule.mod_output_paths = mod_outputs.clone();
+    let mut write_targets = HashSet::new();
+    let mut deleted_targets = HashSet::new();
+
+    for operation in &plan.slash_operations {
+        match operation {
+            SlashOperation::Build(build) => {
+                if crate::copy_manifest::localization_code(&build.filename)
+                    .is_some_and(|language| unavailable.contains(&language))
+                {
+                    continue;
+                }
+                let target = key(&build.filename);
+                if deleted_targets.contains(&target) {
+                    return Err(format!("slash build {} conflicts with a deletion", build.filename));
+                }
+                if !write_targets.insert(target.clone()) {
+                    return Err(format!("multiple slash operations write {}", build.filename));
+                }
+
+                let mut needs_mod_files = mod_outputs.contains(&target);
+                for source in build.sources.iter().filter(|source| !source.is_payload) {
+                    let source_key = key(&source.filename);
+                    if mod_outputs.contains(&source_key) {
+                        needs_mod_files = true;
+                        continue;
+                    }
+                    let Some(actual_size) = source_sizes.get(&source_key) else {
+                        return Err(format!(
+                            "slash build {} references source {} that is not in the resolved vanilla inventory",
+                            build.filename, source.filename
+                        ));
+                    };
+                    if modified.contains(&source_key) {
+                        return Err(format!(
+                            "slash build {} reads {}, which is modified by MilanDelta; upstream only builds from unmodified LE3 sources",
+                            build.filename, source.filename
+                        ));
+                    }
+                    if *actual_size != source.size {
+                        return Err(format!(
+                            "slash build source {} is {} bytes, but the manifest expects {}",
+                            source.filename, actual_size, source.size
+                        ));
+                    }
+                }
+
+                if needs_mod_files {
+                    schedule.post_install_builds.push(build.clone());
+                } else {
+                    if copies.contains_key(&target) {
+                        schedule.base_files_to_skip.insert(build.filename.clone());
+                    }
+                    schedule.inline_builds.push(build.clone());
+                }
+            }
+            SlashOperation::Patch(patch) => {
+                let target = key(&patch.filename);
+                if deleted_targets.contains(&target) {
+                    return Err(format!("slash patch {} conflicts with a deletion", patch.filename));
+                }
+                if !write_targets.insert(target.clone()) {
+                    return Err(format!("multiple slash operations write {}", patch.filename));
+                }
+                if mod_outputs.contains(&target) {
+                    schedule.mod_file_patches.push(patch.clone());
+                } else if let Some(copy) = copies.get(&target) {
+                    if !modified.contains(&target) && copy.source_length != patch.source_file_size {
+                        return Err(format!(
+                            "slash patch target {} is {} bytes, but the manifest expects {}",
+                            patch.filename, copy.source_length, patch.source_file_size
+                        ));
+                    }
+                    schedule.base_file_patches.push(patch.clone());
+                } else if crate::copy_manifest::localization_code(&patch.filename)
+                    .is_some_and(|language| language != "INT")
+                {
+                    // Upstream skips a non-INT localization patch when that
+                    // localization is not present in the source installation.
+                } else {
+                    return Err(format!(
+                        "slash patch {} targets a file that is neither a resolved vanilla copy nor a Project Milan output",
+                        patch.filename
+                    ));
+                }
+            }
+            SlashOperation::Delete(deletion) => {
+                let target = key(&deletion.filename);
+                if write_targets.contains(&target) || !deleted_targets.insert(target.clone()) {
+                    return Err(format!("slash deletion {} conflicts with another operation", deletion.filename));
+                }
+                if let Some(copy) = copies.get(&target) {
+                    if !modified.contains(&target) && copy.source_length != deletion.expected_size {
+                        return Err(format!(
+                            "slash deletion target {} is {} bytes, but the manifest expects {}",
+                            deletion.filename, copy.source_length, deletion.expected_size
+                        ));
+                    }
+                    schedule.base_files_to_skip.insert(deletion.filename.clone());
+                } else if mod_outputs.contains(&target) {
+                    schedule.post_install_deletions.push(deletion.clone());
+                }
+                // Otherwise the file is not part of this installation.
+            }
+        }
+    }
     Ok(schedule)
 }
 
