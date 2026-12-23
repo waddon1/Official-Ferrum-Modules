@@ -280,6 +280,17 @@ pub fn prepare_project_milan_install_schedule(
     Ok((mod_plan, schedule))
 }
 
+/// Convenience variant that derives the vanilla-file inventory directly
+/// from the loaded MD5T database.
+pub fn prepare_project_milan_install_schedule_from_database(
+    archive_path: &Path,
+    slash_operations: &[crate::install_plan::SlashOperation],
+    database: &crate::source::VanillaDatabase,
+) -> Result<(crate::mod_installer::ModInstallPlan, crate::install_plan::SlashExecutionSchedule), String> {
+    let vanilla_paths = database.normalized_paths();
+    prepare_project_milan_install_schedule(archive_path, slash_operations, &vanilla_paths)
+}
+
 /// Inputs required to execute the supported Project Milan file and mod stages.
 pub struct MilanInstallExecutionContext<'a, C> {
     pub plan: &'a MilanInstallPlan,
