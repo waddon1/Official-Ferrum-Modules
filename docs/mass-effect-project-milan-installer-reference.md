@@ -112,7 +112,7 @@ The raw-only executor continues to reject package and TLK operations by design. 
 
 ## Current Ferrum implementation boundary
 
-Ferrum now has manifest preflight, typed install planning, MD5T/backup source resolution, CopyManifest expansion and staging, mixed raw/package/TLK MilanDelta execution, LMP licensee conversion, package-aware slash patching, slash build/patch/deletion primitives, final-file verification and transactional publication. The remaining gap is orchestration around Project Milan's own ModInstaller and the upstream inline-versus-post-install slash lifecycle, followed by linker merge, AutoTOC, target validation, Bink bypass, vanilla database generation and end-to-end fixture validation.
+Ferrum now has manifest preflight, typed install planning, MD5T/backup source resolution, CopyManifest expansion and staging, mixed raw/package/TLK MilanDelta execution, LMP licensee conversion, package-aware slash patching, slash build/patch/deletion primitives, final-file verification and transactional publication. The remaining gap is to derive ModInstaller outputs from the actual mod archive, feed those paths into the slash scheduler, and connect its base-file, post-file-installed and post-install stages to a ModInstaller-compatible archive installer. Linker merge, AutoTOC, target validation, Bink bypass, vanilla database generation and end-to-end fixture validation also remain.
 
 The slash executor consumes typed install-plan operations in upstream order: builds, raw or package-mode patches, deletions, then final-file verification (SHA-256 and optional MD5 values). Package patches are delegated to the LEC codec and round-trip verified after serialization. The remaining slash work is lifecycle scheduling: distinguishing operations that can run during base-file installation from those that depend on Project Milan mod outputs and must run after or during ModInstaller callbacks.
 
@@ -131,6 +131,12 @@ The Rust module now contains native LEC-compatible ME2/ME3/LE2/LE3 TLK v3 reader
 
 Synthetic binary tests cover minimal Huffman decoding, malformed input, negative references, encoder round trips, duplicate male/female IDs, Unicode text, and a one-symbol alphabet. The mixed MilanDelta executor now invokes this codec for `tlk-xml-v1` entries, and a staged executor test covers decode → XML patch → re-encode. The Huffman encoder's tie-breaking is not claimed to reproduce LEC's exact compressed bytes. Real upstream TLK fixture comparisons and byte-level XML parity checks remain a release validation gate.
 
+
+## Slash operation scheduling and lifecycle
+
+The typed plan now has a separate scheduler that partitions slash operations using the resolved vanilla-file inventory and Project Milan's predicted ModInstaller outputs. It mirrors upstream `PlanSlash`: vanilla files replaced by builds or deletions are omitted from CopyManifest staging; builds that use only vanilla/payload sources are inline; base-file patches run after the staged MilanDelta/licensee stages; patches targeting ModInstaller outputs are reserved for the post-file-installed callback; and builds/deletions involving ModInstaller outputs are deferred until ModInstaller completes.
+
+The pipeline exposes separate execution boundaries for the scheduled base-file stages, one ModInstaller-created file patch, and post-install builds/deletions. Post-install builds can read ModInstaller outputs from staging and other vanilla sources from the read-only LE3 tree, and verified slash builds may replace a file that ModInstaller already installed. The remaining integration work is to derive the ModInstaller output set from the actual LMP mod archive/installation queues, apply the schedule to the resolved CopyManifest plan, and connect the per-file callback to a real ModInstaller-compatible archive installer. These helpers do not themselves install the mod.
 
 ## Transactional publication primitive
 
