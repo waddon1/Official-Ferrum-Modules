@@ -492,7 +492,20 @@ mod tests {
 
 
     #[test]
-    fn identifies_lmp_only_when_multiplayer_dlc_is_present() {
+    fn recognizes_the_legendary_edition_win64_layout() {
+        let root = env::temp_dir().join(format!("ferrum-me-le3-win64-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("Game/ME3/Binaries/Win64")).unwrap();
+        fs::create_dir_all(root.join("Game/ME3/BioGame/CookedPCConsole")).unwrap();
+        fs::write(root.join("Game/ME3/Binaries/Win64/MassEffect3.exe"), b"test executable").unwrap();
+        let result = inspect_existing_install(&root).unwrap();
+        assert_eq!(result.status, "recognized");
+        assert_eq!(result.executable.as_deref(), Some("Game/ME3/Binaries/Win64/MassEffect3.exe"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn identifies_lmp_only_when_its_moddesc_is_present() {
         let root = env::temp_dir().join(format!("ferrum-me-lmp-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
