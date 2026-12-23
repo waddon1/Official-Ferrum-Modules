@@ -1,0 +1,163 @@
+//! Project Milan slash build execution for raw file assembly.
+use sha2::{Digest, Sha256};
+use std::{fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::{Component, Path, PathBuf}};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashBuildSource { pub filename: String, pub payload: bool, pub size: u64 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashBuildSegment { pub source_index: usize, pub offset: u64, pub length: u64 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashBuild {
+    pub filename: String,
+    pub sources: Vec<SlashBuildSource>,
+    pub segments: Vec<SlashBuildSegment>,
+    pub destination_size: u64,
+    pub destination_sha256: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashBuildResult { pub filename: String, pub size: u64, pub sha256: String }
+
+pub fn validate_relative_path(value: &str) -> Result<PathBuf, String> {
+    if value.is_empty() || value.contains('\0') { return Err("slash path is empty or contains NUL".into()); }
+    let normalized = value.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.split('/').any(|p| p.is_empty() || p == "." || p == ".." || p.contains(':')) {
+        return Err(format!("unsafe slash path: {value}"));
+    }
+    let path = Path::new(&normalized);
+    if path.components().any(|p| !matches!(p, Component::Normal(_))) { return Err(format!("unsafe slash path: {value}")); }
+    Ok(path.to_path_buf())
+}
+
+fn checked_path(root: &Path, relative: &str, must_exist: bool) -> Result<PathBuf, String> {
+    let relative = validate_relative_path(relative)?;
+    let meta = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect root {}: {e}", root.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() { return Err(format!("root is not a real directory: {}", root.display())); }
+    let mut current = root.to_path_buf();
+    let components: Vec<_> = relative.components().collect();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        let last = index + 1 == components.len();
+        match fs::symlink_metadata(&current) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() { return Err(format!("path traverses a symbolic link: {}", current.display())); }
+                if !last && !meta.is_dir() { return Err(format!("path parent is not a directory: {}", current.display())); }
+                if last && must_exist && !meta.is_file() { return Err(format!("source is not a regular file: {}", current.display())); }
+                if last && !must_exist { return Err(format!("staging destination already exists: {}", current.display())); }
+            }
+            Err(e) if last && !must_exist && e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("cannot inspect {}: {e}", current.display())),
+        }
+    }
+    Ok(current)
+}
+
+fn hash_file(path: &Path) -> Result<(u64, String), String> {
+    let mut file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buffer).map_err(|e| format!("cannot hash {}: {e}", path.display()))?;
+        if n == 0 { break; }
+        hasher.update(&buffer[..n]);
+    }
+    Ok((size, format!("{:x}", hasher.finalize())))
+}
+fn valid_sha256(value: &str) -> bool { value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) }
+
+/// Assemble raw slash builds into an existing staging root. Payload sources
+/// come from payload_root; all other sources come from game_root. Game files
+/// are read-only. Each output is verified before atomic publication in staging.
+pub fn execute_raw_builds(builds: &[SlashBuild], payload_root: &Path, game_root: &Path, staging_root: &Path) -> Result<Vec<SlashBuildResult>, String> {
+    let meta = fs::symlink_metadata(staging_root).map_err(|e| format!("cannot inspect staging root: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() { return Err("staging root must be an existing real directory".into()); }
+    let mut results = Vec::with_capacity(builds.len());
+    for build in builds {
+        if !valid_sha256(&build.destination_sha256) { return Err(format!("slash build {} has invalid SHA-256", build.filename)); }
+        if build.sources.is_empty() || build.segments.is_empty() { return Err(format!("slash build {} has no sources or segments", build.filename)); }
+        let mut total = 0u64;
+        for segment in &build.segments {
+            let source = build.sources.get(segment.source_index).ok_or_else(|| format!("slash build {} references missing source", build.filename))?;
+            if segment.length == 0 { return Err(format!("slash build {} contains an empty segment", build.filename)); }
+            let end = segment.offset.checked_add(segment.length).ok_or_else(|| "slash segment range overflows".to_string())?;
+            if end > source.size { return Err(format!("slash build {} segment exceeds declared source size", build.filename)); }
+            total = total.checked_add(segment.length).ok_or_else(|| "slash output size overflows".to_string())?;
+        }
+        if total != build.destination_size { return Err(format!("slash build {} segment lengths do not match destination size", build.filename)); }
+
+        let destination = checked_path(staging_root, &build.filename, false)?;
+        let parent = destination.parent().ok_or_else(|| "staging destination has no parent".to_string())?;
+        fs::create_dir_all(parent).map_err(|e| format!("cannot create staging directory: {e}"))?;
+        let destination = checked_path(staging_root, &build.filename, false)?;
+        let temp = destination.with_file_name(format!(".{}.ferrum-tmp-{}", destination.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+        let mut output = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e| format!("cannot create temporary output: {e}"))?;
+
+        let outcome = (|| -> Result<SlashBuildResult, String> {
+            for segment in &build.segments {
+                let source = &build.sources[segment.source_index];
+                let root = if source.payload { payload_root } else { game_root };
+                let path = checked_path(root, &source.filename, true)?;
+                let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
+                if metadata.len() != source.size { return Err(format!("slash source {} size mismatch", source.filename)); }
+                let mut input = File::open(&path).map_err(|e| format!("cannot open slash source: {e}"))?;
+                input.seek(SeekFrom::Start(segment.offset)).map_err(|e| e.to_string())?;
+                let mut remaining = segment.length;
+                let mut buffer = [0u8; 65536];
+                while remaining > 0 {
+                    let count = remaining.min(buffer.len() as u64) as usize;
+                    input.read_exact(&mut buffer[..count]).map_err(|e| format!("cannot read slash source {}: {e}", source.filename))?;
+                    output.write_all(&buffer[..count]).map_err(|e| e.to_string())?;
+                    remaining -= count as u64;
+                }
+            }
+            output.flush().map_err(|e| e.to_string())?;
+            output.sync_all().map_err(|e| e.to_string())?;
+            drop(output);
+            let (size, hash) = hash_file(&temp)?;
+            if size != build.destination_size { return Err(format!("slash build {} output size mismatch", build.filename)); }
+            if !hash.eq_ignore_ascii_case(&build.destination_sha256) { return Err(format!("slash build {} output SHA-256 mismatch", build.filename)); }
+            fs::rename(&temp, &destination).map_err(|e| format!("cannot publish staged build: {e}"))?;
+            Ok(SlashBuildResult { filename: build.filename.clone(), size, sha256: hash })
+        })();
+        if outcome.is_err() { let _ = fs::remove_file(&temp); }
+        results.push(outcome?);
+    }
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+    fn root(label: &str) -> PathBuf {
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("ferrum-slash-{label}-{}-{n}", std::process::id()))
+    }
+    fn digest(bytes: &[u8]) -> String { format!("{:x}", Sha256::digest(bytes)) }
+
+    #[test]
+    fn builds_from_payload_and_game_segments_and_verifies_output() {
+        let payload = root("payload"); let game = root("game"); let stage = root("stage");
+        fs::create_dir_all(&payload).unwrap(); fs::create_dir_all(&game).unwrap(); fs::create_dir_all(&stage).unwrap();
+        fs::write(payload.join("a.bin"), b"abc").unwrap(); fs::write(game.join("b.bin"), b"defg").unwrap();
+        let build = SlashBuild {
+            filename: "BioGame/test.bin".into(),
+            sources: vec![
+                SlashBuildSource { filename: "a.bin".into(), payload: true, size: 3 },
+                SlashBuildSource { filename: "b.bin".into(), payload: false, size: 4 },
+            ],
+            segments: vec![
+                SlashBuildSegment { source_index: 0, offset: 1, length: 2 },
+                SlashBuildSegment { source_index: 1, offset: 0, length: 2 },
+            ],
+            destination_size: 4, destination_sha256: digest(b"bcde"),
+        };
+        let results = execute_raw_builds(&[build], &payload, &game, &stage).unwrap();
+        assert_eq!(results[0].size, 4);
+        assert_eq!(fs::read(stage.join("BioGame/test.bin")).unwrap(), b"bcde");
+        fs::remove_dir_all(payload).unwrap(); fs::remove_dir_all(game).unwrap(); fs::remove_dir_all(stage).unwrap();
+    }
+
+    #[test]
+    fn rejects_traversal_paths() { assert!(validate_relative_path("../outside").is_err()); }
+}
