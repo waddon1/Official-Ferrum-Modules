@@ -775,6 +775,9 @@ mod tests {
             assert!(validate_entry_path(path).is_err(), "accepted {path:?}");
         }
         assert_eq!(validate_entry_path("LMP/BioGame/DLC/file.pcc").unwrap(), "LMP/BioGame/DLC/file.pcc");
+        assert_eq!(validate_entry_path("LMP/").unwrap(), "LMP");
+        assert!(validate_entry_path("LMP//file.pcc").is_err());
+        assert!(validate_entry_path("LMP/./file.pcc").is_err());
     }
 
     #[test]
