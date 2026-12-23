@@ -455,7 +455,7 @@ mod tests {
             filename: "BioGame/output.bin".into(),
             size: 4,
             sha256: digest.clone(),
-            md5: None,
+            md5: Some(format!("{:x}", Md5::digest(b"DATA"))),
         }];
         let result = execute_supported_raw_slash_operations(
             &operations, &final_files, &payload, &staging,
