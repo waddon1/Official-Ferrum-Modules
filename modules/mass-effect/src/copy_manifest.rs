@@ -18,12 +18,42 @@ impl CopyManifest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedCopy { pub destination: PathBuf, pub source: PathBuf }
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct CopyPlan { pub copies: Vec<PlannedCopy>, pub missing_required: Vec<String> }
+pub struct CopyPlan {
+    pub copies: Vec<PlannedCopy>,
+    pub missing_required: Vec<String>,
+    pub missing_optional_localizations: Vec<String>,
+    pub skipped_drm_files: Vec<String>,
+    pub unavailable_languages: Vec<String>,
+    pub left_in_source: Vec<PlannedCopy>,
+}
+
+/// Inputs which affect upstream Project Milan copy planning beyond the raw
+/// CopyManifest entries. File lists use installation-relative slash paths.
+#[derive(Debug, Clone, Default)]
+pub struct CopyPlanOptions {
+    /// VO languages selected for the standalone LMP installation (e.g. INT, DEU).
+    pub localizations: Vec<String>,
+    /// Files installed by the Project Milan mod; these must not be copied from LE3.
+    pub mod_outputs: Vec<String>,
+    /// Explicitly optional localized filenames from MilanLocalizationFiles.
+    pub optional_localizations: Vec<String>,
+    /// Explicitly optional DRM files from MilanFinalState.
+    pub drm_files: Vec<String>,
+    /// Slash-generation mode: retain unmodified basegame TFC sources outside staging.
+    pub leave_basegame_tfcs_in_source: bool,
+}
 
 impl CopyPlan {
+    /// Backwards-compatible basic planner. Use build_with_options for full
+    /// Project Milan localization/mod-output planning.
+    pub fn build<F>(root: &Path, manifests: &[CopyManifest], is_vanilla: F) -> Result<Self, String>
+    where F: FnMut(&Path) -> bool {
+        Self::build_with_options(root, manifests, &CopyPlanOptions::default(), is_vanilla)
+    }
+
     /// Build the source-to-destination inventory in manifest order. The callback
     /// must check candidate files against the verified LE3 MD5T database.
-    pub fn build<F>(root: &Path, manifests: &[CopyManifest], mut is_vanilla: F) -> Result<Self, String>
+    pub fn build_with_options<F>(root: &Path, manifests: &[CopyManifest], options: &CopyPlanOptions, mut is_vanilla: F) -> Result<Self, String>
     where F: FnMut(&Path) -> bool {
         let meta = fs::symlink_metadata(root).map_err(|e| e.to_string())?;
         if meta.file_type().is_symlink() || !meta.is_dir() { return Err("LE3 source root must be a real directory".into()); }
@@ -35,6 +65,10 @@ impl CopyPlan {
         }
         let mut plan = Self::default();
         let mut indices = HashMap::new();
+        let mut unavailable = std::collections::BTreeSet::<String>::new();
+        let optional: std::collections::HashSet<String> = options.optional_localizations.iter().map(|x| key_path(x)).collect();
+        let drm: std::collections::HashSet<String> = options.drm_files.iter().map(|x| key_path(x)).collect();
+        let mod_outputs: std::collections::HashSet<String> = options.mod_outputs.iter().map(|x| key_path(x)).collect();
         for manifest in manifests {
             let src = valid(&manifest.source_subfolder)?;
             let dst = valid(&manifest.destination_subfolder)?;
@@ -59,12 +93,54 @@ impl CopyPlan {
                             && candidate.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case(ext))
                             && is_vanilla(&root.join(p))
                     }).cloned().collect();
-                    if matches.is_empty() { plan.missing_required.push(requested.to_string_lossy().into_owned()); continue; }
+                    if matches.is_empty() {
+                        let requested_text = requested.to_string_lossy().into_owned();
+                        if optional.contains(&key_path(&requested_text)) {
+                            plan.missing_optional_localizations.push(requested_text.clone());
+                            if let Some(language) = localization_code(&requested_text) { unavailable.insert(language); }
+                        } else if drm.contains(&key_path(&requested_text)) {
+                            plan.skipped_drm_files.push(requested_text);
+                        } else {
+                            plan.missing_required.push(requested_text);
+                        }
+                        continue;
+                    }
                 }
                 for source in matches {
                     let tail = if manifest.use_relative_pathing { source.strip_prefix(&src).map_err(|e| e.to_string())?.to_path_buf() }
                         else { PathBuf::from(source.file_name().ok_or("source has no filename")?) };
-                    insert(&mut plan, &mut indices, dst.join(tail), source);
+                    let destination = dst.join(tail);
+                    let destination_text = destination.to_string_lossy().replace('\\', "/");
+                    if mod_outputs.contains(&key_path(&destination_text)) { continue; }
+                    insert(&mut plan, &mut indices, destination, source);
+                }
+
+                // Explicit PCC/AFC files pull both supported Unreal localization
+                // naming styles for every selected VO language, just like upstream.
+                let ext = requested.extension().and_then(|x| x.to_str()).unwrap_or_default();
+                if ext.eq_ignore_ascii_case("pcc") || ext.eq_ignore_ascii_case("afc") {
+                    if let Some(base_source) = names.get(&name.to_ascii_lowercase()).and_then(|xs| xs.iter().find(|p| p.starts_with(&src))) {
+                        let parent = base_source.parent().unwrap_or(Path::new(""));
+                        let stem = base_source.file_stem().and_then(|x| x.to_str()).unwrap_or_default();
+                        let file_name = base_source.file_name().and_then(|x| x.to_str()).unwrap_or_default();
+                        for language in &options.localizations {
+                            for localized_name in [format!("LOC_{language}_{file_name}"), format!("{stem}_{language}.{ext}")] {
+                                let candidate = parent.join(&localized_name);
+                                if !candidate.is_file() { continue; }
+                                let rel = candidate.strip_prefix(&root).map_err(|e| e.to_string())?.to_path_buf();
+                                let tail = if manifest.use_relative_pathing { rel.strip_prefix(&src).map_err(|e| e.to_string())?.to_path_buf() }
+                                    else { PathBuf::from(candidate.file_name().ok_or("localized source has no filename")?) };
+                                let destination = dst.join(tail);
+                                let destination_text = destination.to_string_lossy().replace('\\', "/");
+                                if mod_outputs.contains(&key_path(&destination_text)) { continue; }
+                                if !is_vanilla(&candidate) {
+                                    unavailable.insert(language.to_ascii_uppercase());
+                                    continue;
+                                }
+                                insert(&mut plan, &mut indices, destination, rel);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -79,6 +155,30 @@ impl CopyPlan {
                 }
             }
         }
+
+        // If any optional localization file is missing or has no vanilla source,
+        // upstream drops that entire language rather than producing a partial VO set.
+        if !unavailable.is_empty() {
+            plan.copies.retain(|copy| {
+                localization_code(&copy.destination.to_string_lossy())
+                    .is_none_or(|language| !unavailable.contains(&language))
+            });
+            plan.missing_optional_localizations.sort();
+            plan.missing_optional_localizations.dedup();
+            plan.unavailable_languages = unavailable.into_iter().collect();
+        }
+
+        // Project Milan mod outputs supersede LE3 copies. TFCs can be left in the
+        // source tree only in slash-generation mode, never staged into the target.
+        plan.copies.retain(|copy| {
+            let key = key_path(&copy.destination.to_string_lossy());
+            if mod_outputs.contains(&key) { return false; }
+            if options.leave_basegame_tfcs_in_source && is_basegame_tfc(&copy.destination) {
+                plan.left_in_source.push(copy.clone());
+                return false;
+            }
+            true
+        });
         Ok(plan)
     }
 }
@@ -109,6 +209,27 @@ pub fn stage_unmodified_copies(root: &Path, staging: &Path, copies: &[PlannedCop
         result.map_err(|e| format!("cannot stage {}: {e}", copy.destination.display()))?;
     }
     Ok(())
+}
+
+fn key_path(value: &str) -> String {
+    value.replace('\\\\', "/").trim_start_matches("./").to_ascii_lowercase()
+}
+
+fn localization_code(path: &str) -> Option<String> {
+    let name = Path::new(path).file_name()?.to_str()?;
+    let upper = name.to_ascii_uppercase();
+    if let Some(rest) = upper.strip_prefix("LOC_") {
+        let (language, _) = rest.split_once('_')?;
+        if language.len() == 3 { return Some(language.to_string()); }
+    }
+    let stem = Path::new(name).file_stem()?.to_str()?.to_ascii_uppercase();
+    let (_, language) = stem.rsplit_once('_')?;
+    (language.len() == 3 && language.chars().all(|c| c.is_ascii_alphabetic())).then(|| language.to_string())
+}
+
+fn is_basegame_tfc(path: &Path) -> bool {
+    let normalized = path.to_string_lossy().replace('\\\\', "/").to_ascii_lowercase();
+    normalized.starts_with("biogame/cookedpcconsole/") && normalized.ends_with(".tfc")
 }
 
 fn insert(plan: &mut CopyPlan, indices: &mut HashMap<String, usize>, destination: PathBuf, source: PathBuf) {
