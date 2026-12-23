@@ -620,6 +620,19 @@ mod tests {
     </mod></mods>"#;
 
     #[test]
+    fn reads_classic_mod_version_and_update_code_from_moddesc() {
+        let root = std::env::temp_dir().join(format!("ferrum-moddesc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("ModDesc.ini"), "[ModManager]\nmodname=Legendary Edition Multiplayer\nmodver=1.2.3\nupdatecode=42001\n").unwrap();
+        let metadata = read_classic_mod_metadata(&root).unwrap();
+        assert_eq!(metadata.mod_name.as_deref(), Some("Legendary Edition Multiplayer"));
+        assert_eq!(metadata.mod_version.as_deref(), Some("1.2.3"));
+        assert_eq!(metadata.update_code, Some(42001));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn parses_classic_xml_manifest_and_upstream_fields() {
         let manifest = parse_manifest(XML, 42).unwrap();
         assert_eq!(manifest.version, "1.2.0");
