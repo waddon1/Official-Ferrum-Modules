@@ -442,7 +442,7 @@ mod tests {
     fn applies_raw_delta_only_after_source_and_destination_verification() {
         use std::io::Cursor;
         let source_bytes = b"abc".to_vec();
-        let patch_bytes = vec![crate::jpatch::ESC, crate::jpatch::MOD, b'x', b'y', b'z'];
+        let patch_bytes = vec![0xA7, 0xA6, b'x', b'y', b'z'];
         let expected = DeltaVerification {
             source_size: 3,
             source_sha256: sha256_hex(&source_bytes),
