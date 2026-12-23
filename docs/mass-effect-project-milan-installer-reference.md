@@ -85,9 +85,15 @@ On conversion back, the root must be `tlkFile`; each `String` is read in documen
 
 ## LMP licensee conversion contract
 
-The current upstream reference is `ProjectMilanCore/MilanLicensee.cs` in [ME3Tweaks/ProjectMilan](https://github.com/ME3Tweaks/ProjectMilan/blob/db1160f42e1e39c33c7ee286dae0d16dc81ac977/ProjectMilanCore/MilanLicensee.cs). `RunPipeline` enumerates every `*.pcc` under the target tree, writes `MEPackage.LMPLicenseeVersion` (`206`) at byte offset `0x06`, then checks the final four bytes for the ASCII `LECL` marker. If present, it reads the signed 32-bit little-endian payload length from eight bytes before EOF and truncates the payload, length field, and marker (`payload length + 8` bytes total). The source's separate `SetGame` helper accepts only LE3/LMP package licensee values (`205`/`206`); the bulk pipeline itself performs the conversion and LECL stripping.
+The current upstream reference is `ProjectMilanCore/MilanLicensee.cs` in [ME3Tweaks/ProjectMilan](https://github.com/ME3Tweaks/ProjectMilan/blob/db1160f42e1e39c33c7ee286dae0d16dc81ac977/ProjectMilanCore/MilanLicensee.cs). `RunPipeline` enumerates every `*.pcc` under the target tree, writes `MEPackage.LMPLicenseeVersion` (`206`) at byte offset `0x06`, then checks the final four bytes for the ASCII `LECL` marker. If present, it reads the signed 32-bit little-endian payload length from eight bytes before EOF and truncates the payload, length field, and marker (`payload length + 8` bytes total). The source's separate `SetGame` helper accepts only LE3/LMP package licensee values (`205`/`206`); the bulk pipeline does not call that helper and writes `206` unconditionally for every `.pcc` it enumerates.
 
 Ferrum's `licensee.rs` mirrors this staged-tree transformation, rejects symbolic links, mirrors the unconditional licensee-byte write, and validates trailer lengths before truncation, and reports converted package/trailer counts. It must run only against the unpublished transaction staging tree. This is based on the current Project Milan source; fixture comparisons against actual LE3/LMP packages remain necessary.
+
+## Raw MilanDelta execution boundary
+
+Ferrum now has a staged executor for the raw-file subset of MilanDelta entries. It resolves each vanilla source through the MD5T database and optional backup, uses a bounded seekable reader so a trailing MEM marker is excluded from the patch input without loading large files into memory, applies JPatch, verifies the signed source and destination size/SHA-256, and publishes each output through a temporary file inside the transaction staging tree. The original game and backup roots are read-only.
+
+The executor preflights every operation before writing output and rejects .pcc package deltas and tlk-xml-v1 operations until their actual LEC-compatible codecs are connected. This is intentionally a partial executor: it does not copy the full upstream base-file manifest, perform LMP conversion and slash operations as one ordered copy pipeline, or install Project Milan. It must not be exposed as a complete installer.
 
 ## Current Ferrum implementation boundary
 
