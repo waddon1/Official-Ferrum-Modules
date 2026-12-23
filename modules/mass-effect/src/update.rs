@@ -535,6 +535,10 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     let plan_id = md5_bytes(&serde_json::to_vec(&json!({
         "root": root.display().to_string(), "installed_version": installed_version,
         "target_version": manifest.version, "update_code": manifest.update_code,
+        // Bind approval to the complete server manifest, not just the visible
+        // file operations. Storage folder, compressed hashes, timestamps and
+        // blacklist metadata can change without changing the file-status list.
+        "manifest_xml": manifest.xml,
         "files": statuses, "files_to_delete": deletions, "local_inventory": local_files
     })).map_err(|e| format!("cannot fingerprint update plan: {e}"))?);
     Ok(UpdateCheck {
@@ -928,6 +932,20 @@ mod tests {
         assert_eq!(plan.files[0].local_source.as_deref(), Some("BioGame/Test.bin"));
         assert!(plan.files_to_delete.iter().any(|path| path == "BioGame/Test.bin"));
         assert_eq!(plan.download_size, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn plan_fingerprint_binds_the_complete_server_manifest() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-manifest-fingerprint-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let first_manifest = parse_manifest(XML, 42).unwrap();
+        let changed_manifest_xml = XML.replace("changelog=\\"Update\\"", "changelog=\\"Updated\\"");
+        let changed_manifest = parse_manifest(&changed_manifest_xml, 42).unwrap();
+        let first = build_plan(&root, "1.0.0", &first_manifest, false).unwrap().plan_id;
+        let second = build_plan(&root, "1.0.0", &changed_manifest, false).unwrap().plan_id;
+        assert_ne!(first, second, "approval must not carry over to a changed server manifest");
         fs::remove_dir_all(root).unwrap();
     }
 
