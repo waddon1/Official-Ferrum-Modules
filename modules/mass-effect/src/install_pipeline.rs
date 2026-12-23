@@ -500,34 +500,26 @@ pub fn validate_project_milan_target(staging_root: &Path) -> Result<(), String> 
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err("staged LMP target must be a real directory".into());
     }
+
+    // Match ME3Tweaks GameTarget.ValidateTarget(MEGame.LMP) at the pinned
+    // compatibility reference: the multiplayer executable and the Milan
+    // common package are the required LMP identity files.
     require_real_directory(staging_root, "Binaries/Win64")?;
     require_real_directory(staging_root, "BioGame/CookedPCConsole")?;
-    require_real_directory(staging_root, "BioGame/DLC")?;
+    require_real_directory(staging_root, "BioGame/DLC/DLC_MOD_ProjectMilan/CookedPCConsole")?;
     require_real_directory(staging_root, "Engine/Shaders")?;
     require_real_file(staging_root, "Binaries/Win64/MassEffectMultiplayer.exe")?;
     require_real_file(staging_root, "BioGame/PCConsoleTOC.bin")?;
-    let dlc_root = staging_root.join("BioGame/DLC");
-    let mut has_nonempty_dlc = false;
-    for entry in std::fs::read_dir(&dlc_root)
-        .map_err(|e| format!("cannot enumerate LMP DLC directory: {e}"))?
-    {
-        let entry = entry.map_err(|e| format!("cannot inspect LMP DLC entry: {e}"))?;
-        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
-        if !name.starts_with("dlc_") { continue; }
-        let metadata = std::fs::symlink_metadata(entry.path())
-            .map_err(|e| format!("cannot inspect LMP DLC {}: {e}", entry.path().display()))?;
-        if metadata.file_type().is_symlink() || !metadata.is_dir() {
-            return Err(format!("LMP DLC entry is not a real directory: {}", entry.path().display()));
-        }
-        if std::fs::read_dir(entry.path())
-            .map_err(|e| format!("cannot enumerate LMP DLC {}: {e}", entry.path().display()))?
-            .next().is_some()
-        {
-            has_nonempty_dlc = true;
-        }
-    }
-    if !has_nonempty_dlc {
-        return Err("staged LMP target does not contain a non-empty custom DLC directory".into());
+    require_real_file(
+        staging_root,
+        "BioGame/DLC/DLC_MOD_ProjectMilan/CookedPCConsole/BIOP_MP_Common.pcc",
+    )?;
+
+    let backup_marker = staging_root.join("cmm_vanilla");
+    match std::fs::symlink_metadata(&backup_marker) {
+        Ok(_) => return Err("staged LMP target contains the cmm_vanilla backup-protection marker".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect LMP backup-protection marker: {error}")),
     }
     Ok(())
 }
@@ -739,17 +731,17 @@ mod tests {
     }
 
     #[test]
-    fn validates_lmp_layout_only_after_toc_and_custom_dlc_are_present() {
+    fn validates_lmp_layout_against_upstream_required_files() {
         let root = temp_root();
         fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
         fs::create_dir_all(root.join("BioGame/CookedPCConsole")).unwrap();
-        fs::create_dir_all(root.join("BioGame/DLC/DLC_MOD_Milan")).unwrap();
+        fs::create_dir_all(root.join("BioGame/DLC/DLC_MOD_ProjectMilan/CookedPCConsole")).unwrap();
         fs::create_dir_all(root.join("Engine/Shaders")).unwrap();
         fs::write(root.join("Binaries/Win64/MassEffectMultiplayer.exe"), b"exe").unwrap();
         fs::write(root.join("BioGame/PCConsoleTOC.bin"), b"toc").unwrap();
-        fs::write(root.join("BioGame/DLC/DLC_MOD_Milan/ModDesc.ini"), b"[ModInfo]").unwrap();
+        fs::write(root.join("BioGame/DLC/DLC_MOD_ProjectMilan/CookedPCConsole/BIOP_MP_Common.pcc"), b"pcc").unwrap();
         validate_project_milan_target(&root).unwrap();
-        fs::remove_file(root.join("BioGame/PCConsoleTOC.bin")).unwrap();
+        fs::remove_file(root.join("BioGame/DLC/DLC_MOD_ProjectMilan/CookedPCConsole/BIOP_MP_Common.pcc")).unwrap();
         assert!(validate_project_milan_target(&root).is_err());
         fs::remove_dir_all(root).unwrap();
     }
