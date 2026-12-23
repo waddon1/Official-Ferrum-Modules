@@ -227,7 +227,7 @@ pub fn install_project_milan_mod_with_slash_callback<C: crate::installer::MilanP
 pub fn execute_post_install_slash_stages(
     schedule: &crate::install_plan::SlashExecutionSchedule,
     slash_payload_root: &Path,
-    vanilla_root: &Path,
+    resolved_copies: &crate::copy_manifest::ResolvedCopyPlan,
     staging_root: &Path,
 ) -> Result<(), String> {
     let builds: Vec<crate::slash::SlashBuild> = schedule.post_install_builds.iter().map(|build| {
@@ -248,9 +248,19 @@ pub fn execute_post_install_slash_stages(
         }
     }).collect();
     if !builds.is_empty() {
-        crate::slash::execute_scheduled_raw_builds(
-            &builds, slash_payload_root, vanilla_root,
-            &schedule.mod_output_paths, staging_root,
+        let vanilla_sources: std::collections::HashMap<String, crate::slash::SlashVanillaSource> =
+            resolved_copies.copies.iter().chain(resolved_copies.left_in_source.iter())
+                .map(|copy| (
+                    copy.destination.to_string_lossy().replace('\\', "/").to_ascii_lowercase(),
+                    crate::slash::SlashVanillaSource {
+                        root: copy.source_root.clone(),
+                        path: copy.source.clone(),
+                        effective_size: copy.source_length,
+                    },
+                )).collect();
+        crate::slash::execute_scheduled_raw_builds_with_sources(
+            &builds, slash_payload_root, &schedule.mod_output_paths,
+            &vanilla_sources, staging_root,
         )?;
     }
     let deletions: Vec<crate::slash::SlashDeletion> = schedule.post_install_deletions.iter().map(|deletion| {
@@ -362,7 +372,7 @@ where
     execute_post_install_slash_stages(
         context.schedule,
         context.slash_payload_root,
-        context.game_root,
+        context.resolved_copies,
         staging_root,
     )?;
     finalize(staging_root, context.plan)?;
