@@ -315,12 +315,14 @@ pub struct MilanInstallExecutionContext<'a, C> {
 /// Run the supported fresh-install workflow as one directory transaction:
 /// resolved CopyManifest files, MilanDelta/licensee, inline slash builds and
 /// base-file patches, Project Milan ModInstaller with its post-file callback,
-/// deferred slash builds/deletions, caller-supplied game finalization, then
-/// signed final-file verification and publication.
+/// deferred slash builds/deletions, caller-supplied game finalization,
+/// exact final-state verification, post-verification database/settings work,
+/// and publication.
 ///
-/// The finalizer is where linker merging, AutoTOC, Bink bypass, vanilla
-/// database generation and other remaining upstream game-target operations
-/// must be performed. If any stage fails, the transaction is not published.
+/// The finalizer is where linker merging, AutoTOC, target validation and Bink
+/// bypass must be performed. The post-verification callback is where the
+/// vanilla database is written and user settings are restored, matching the
+/// upstream ordering. If any stage fails, the transaction is not published.
 pub fn execute_project_milan_install_transactionally<C, F, G>(
     target: impl AsRef<Path>,
     context: MilanInstallExecutionContext<'_, C>,
