@@ -33,6 +33,12 @@ Manual downloads and local archive imports are intended to work independently of
 
 The fresh-install port requirements are tracked in [the Project Milan installer compatibility specification](../../docs/mass-effect-project-milan-installer-compatibility.md). This is a separate base-game build workflow, not a normal archive extraction.
 
+## Project Milan fresh-install foundation
+
+The module now contains a staged fresh-install execution pipeline for the upstream Project Milan sequence: resolved LE3 CopyManifest sources, MilanDelta, licensee conversion, slash operations, ModInstaller output callbacks, final-state verification and transactional publication. The LEC bridge also exposes the pinned upstream AutoTOC implementation for a staged LMP target through Wine/Proton.
+
+This is not yet a user-accessible fresh installer. The module protocol does not currently expose the execution pipeline, and the remaining finalization work includes target validation, Bink bypass asset handling, LMP vanilla database generation, GamerSettings restoration, and real-archive/LEC validation. Non-empty target directories are refused; managed reinstall is not yet supported.
+
 ## ME3Tweaks incremental updater
 
 The Mass Effect module now contains a Rust implementation of the ME3Tweaks classic updater-service workflow:
