@@ -141,7 +141,7 @@ fn find_tool_directory(steam_root: &Path, libraries: &[PathBuf], internal_name: 
             if dir_name == normalized && path.join("proton").is_file() { return Some(path); }
             let manifest = path.join("compatibilitytool.vdf");
             if let Ok(text) = fs::read_to_string(manifest) {
-                if text.to_ascii_lowercase().contains(&format!("\\\"{}\\\"", internal_name.to_ascii_lowercase())) && path.join("proton").is_file() {
+                if text.to_ascii_lowercase().contains(&format!("\"{}\"", internal_name.to_ascii_lowercase())) && path.join("proton").is_file() {
                     return Some(path);
                 }
             }
