@@ -106,8 +106,9 @@ impl InstallTransaction {
     /// Atomically publish the staged directory, preserving the previous
     /// installation until the new tree has been moved into place.
     ///
-    /// If a target already exists, it is first renamed to a unique sibling
-    /// backup. If publishing fails, Ferrum attempts to restore that backup.
+    /// An existing target is accepted only when it is empty; it is first renamed
+    /// to a unique sibling backup. Non-empty targets are rejected rather than
+    /// replaced. If publishing fails, Ferrum attempts to restore the empty directory.
     /// A backup cleanup failure does not turn a successful publication into
     /// a reported installation failure; its path is returned in the outcome.
     pub fn commit(mut self) -> Result<InstallCommit, String> {
