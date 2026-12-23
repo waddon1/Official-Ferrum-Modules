@@ -366,8 +366,8 @@ fn parse_manifest(xml: &str, expected_code: u32) -> Result<ServerManifest, Strin
     let node = matching[0];
     let version = attr(node, "version")?.to_owned();
     let folder = attr(node, "folder")?.to_owned();
-    if version.trim().is_empty() || folder.trim().is_empty() || folder.ends_with('/') {
-        return Err("ME3Tweaks updater response contains an invalid version or storage folder".into());
+    if parse_dotnet_version(&version).is_none() || folder.trim().is_empty() || folder.ends_with('/') {
+        return Err("ME3Tweaks updater response contains an invalid .NET version or storage folder".into());
     }
     safe_relative(&folder)?;
     let changelog = node.attribute("changelog").unwrap_or_default().to_owned();
@@ -427,15 +427,24 @@ fn fetch_manifest(update_code: u32) -> Result<Option<ServerManifest>, String> {
     parse_manifest(&xml, update_code).map(Some)
 }
 
-fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
-    fn parts(value: &str) -> Option<Vec<u64>> {
-        value.split('.').map(|part| {
-            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
-            if digits.is_empty() { None } else { digits.parse().ok() }
-        }).collect()
+/// Mirrors System.Version.TryParse for the classic updater's version fields:
+/// two to four numeric components, with no suffixes or partial component parsing.
+fn parse_dotnet_version(value: &str) -> Option<Vec<u64>> {
+    let components: Vec<&str> = value.split('.').collect();
+    if !(2..=4).contains(&components.len()) {
+        return None;
     }
-    let a = parts(left)?;
-    let b = parts(right)?;
+    components.into_iter().map(|component| {
+        if component.is_empty() || !component.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        component.parse::<u64>().ok()
+    }).collect()
+}
+
+fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    let a = parse_dotnet_version(left)?;
+    let b = parse_dotnet_version(right)?;
     let length = a.len().max(b.len());
     for index in 0..length {
         let av = *a.get(index).unwrap_or(&0);
@@ -1013,8 +1022,18 @@ mod tests {
     }
 
     #[test]
-    fn version_comparison_handles_component_lengths() {
+    fn version_comparison_matches_dotnet_version_parsing() {
         assert_eq!(compare_versions("1.2", "1.1"), Some(std::cmp::Ordering::Greater));
         assert_eq!(compare_versions("1.2.0", "1.2"), Some(std::cmp::Ordering::Equal));
+        assert_eq!(compare_versions("1.2.3.4", "1.2.3.3"), Some(std::cmp::Ordering::Greater));
+        assert_eq!(compare_versions("1.2-beta", "1.2.0"), None);
+        assert_eq!(compare_versions("1", "1.0"), None);
+        assert_eq!(compare_versions("1.2.3.4.5", "1.2.3.4"), None);
+    }
+
+    #[test]
+    fn rejects_non_dotnet_manifest_versions() {
+        let invalid_xml = XML.replace(r#"version="1.2.0""#, r#"version="1.2-beta""#);
+        assert!(parse_manifest(&invalid_xml, 42).is_err());
     }
 }
