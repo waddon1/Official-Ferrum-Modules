@@ -47,7 +47,6 @@ struct ServerManifest {
 struct LocalFile {
     path: String,
     md5: String,
-    size: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -141,7 +140,7 @@ fn collect_local_files(root: &Path) -> Result<Vec<LocalFile>, String> {
                 // Ferrum-private transaction and marker files are never part of the upstream mod inventory.
                 if relative.starts_with(".ferrum-") { continue; }
                 let (md5, size) = md5_file(&path)?;
-                output.push(LocalFile { path: relative, md5, size });
+                output.push(LocalFile { path: relative, md5 });
             }
         }
         Ok(())
@@ -382,21 +381,19 @@ fn timestamp_from_ticks(ticks: i64) -> Option<filetime::FileTime> {
 }
 
 fn remove_empty_directories(root: &Path) {
-    fn visit(path: &Path) -> bool {
-        let Ok(entries) = fs::read_dir(path) else { return false; };
-        let mut empty = true;
-        for entry in entries.flatten() {
-            let child = entry.path();
+    fn visit(path: &Path) {
+        let Ok(entries) = fs::read_dir(path) else { return; };
+        let children: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+        for child in &children {
             if child.is_dir() && !child.file_name().is_some_and(|name| name.to_string_lossy().starts_with(".ferrum-")) {
-                if !visit(&child) { empty = false; }
-            } else {
-                empty = false;
+                visit(child);
+                if fs::read_dir(child).is_ok_and(|mut entries| entries.next().is_none()) {
+                    let _ = fs::remove_dir(child);
+                }
             }
         }
-        if empty { let _ = fs::remove_dir(path); }
-        empty
     }
-    let _ = visit(root);
+    visit(root);
 }
 
 fn rollback(root: &Path, stage: &Path, changed: &[(PathBuf, Option<PathBuf>)]) {
@@ -456,7 +453,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
         })?;
 
         for (relative, bytes) in downloaded {
-            let target = checked_target(&root, &relative)?;
+            let _target = checked_target(&root, &relative)?;
             let staged = stage.join("new").join(safe_relative(&relative)?);
             let parent = staged.parent().ok_or("staged path has no parent")?;
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
