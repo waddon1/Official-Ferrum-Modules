@@ -469,7 +469,7 @@ fn key_path(value: &str) -> String {
     value.replace('\\', "/").trim_start_matches("./").to_ascii_lowercase()
 }
 
-fn is_optional_localization(path: &str) -> bool {
+pub(crate) fn is_optional_localization(path: &str) -> bool {
     localization_code(path).is_some_and(|language| language != "INT")
 }
 
