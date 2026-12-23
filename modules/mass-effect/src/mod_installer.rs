@@ -102,7 +102,7 @@ pub fn build_project_milan_install_plan(
         .ok_or("Project Milan ModDesc is missing [ModManager] cmmver")?
         .parse::<f64>()
         .map_err(|_| "Project Milan ModDesc has an invalid cmmver")?;
-    if moddesc_version < 7.0 {
+    if !moddesc_version.is_finite() || moddesc_version < 7.0 {
         return Err(format!("LMP ModDesc version {moddesc_version} is unsupported; Legendary Edition mods require cmmver 7.0 or newer"));
     }
 
@@ -142,18 +142,25 @@ pub fn build_project_milan_install_plan(
 
     let mut mapped = BTreeMap::<String, ModInstallFile>::new();
     for (source_dir, destination_dir) in source_dirs.iter().zip(destination_dirs.iter()) {
-        let source_dir = normalize_archive_path(source_dir)?;
+        let source_dir = if source_dir.trim() == "." {
+            String::new()
+        } else {
+            normalize_archive_path(source_dir)?
+        };
         let source_prefix = if mod_root.is_empty() {
-            format!("{source_dir}/")
+            if source_dir.is_empty() { String::new() } else { format!("{source_dir}/") }
+        } else if source_dir.is_empty() {
+            format!("{mod_root}/")
         } else {
             format!("{mod_root}/{source_dir}/")
         };
         let destination_dir = destination_dir.trim();
-        if !destination_dir.to_ascii_uppercase().starts_with("DLC_MOD_")
+        if !destination_dir.to_ascii_uppercase().starts_with("DLC_")
+            || destination_dir.eq_ignore_ascii_case("__metadata")
             || destination_dir.chars().any(|character| matches!(character, '/' | '\\' | ':'))
             || destination_dir.contains("..")
         {
-            return Err(format!("Project Milan custom DLC destination must be a safe DLC_MOD_* folder: {destination_dir}"));
+            return Err(format!("Project Milan custom DLC destination must be a safe DLC_* folder: {destination_dir}"));
         }
 
         let mut found = 0usize;
