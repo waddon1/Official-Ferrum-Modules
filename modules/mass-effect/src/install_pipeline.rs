@@ -226,17 +226,30 @@ pub fn install_project_milan_mod_with_slash_callback<C: crate::installer::MilanP
             .map(|patch| (patch.filename.replace('\\', "/").to_ascii_lowercase(), patch))
             .collect();
 
+    let mut applied_patches = std::collections::HashSet::new();
     let installed = crate::archive::install_imported_project_milan_mod(
         archive_path,
         expected_archive_sha256,
         staging_root,
         |relative_path, _installed_path| {
-            if let Some(patch) = patches.get(&relative_path.replace('\\', "/").to_ascii_lowercase()) {
+            let key = relative_path.replace('\\', "/").to_ascii_lowercase();
+            if let Some(patch) = patches.get(&key) {
                 execute_mod_installed_slash_patch(patch, codec, slash_payload_root, staging_root)?;
+                applied_patches.insert(key);
             }
             Ok(())
         },
     )?;
+
+    let missed: Vec<String> = patches.keys()
+        .filter(|path| !applied_patches.contains(*path))
+        .cloned().collect();
+    if !missed.is_empty() {
+        return Err(format!(
+            "Project Milan ModInstaller did not invoke the slash callback for {} expected file(s); first: {}",
+            missed.len(), missed[0]
+        ));
+    }
 
     let actual_outputs: std::collections::HashSet<String> = installed.mod_outputs.iter().cloned().collect();
     if actual_outputs != schedule.mod_output_paths {
