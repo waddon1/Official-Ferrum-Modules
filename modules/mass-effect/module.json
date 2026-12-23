@@ -90,14 +90,11 @@
     },
     {
       "method": "mass_effect.lmp.package.inspect",
-      "permissions": [
-        "read_game_directory"
-      ]
+      "permissions": []
     },
     {
       "method": "mass_effect.lmp.package.import",
       "permissions": [
-        "read_game_directory",
         "write_module_data"
       ]
     },
