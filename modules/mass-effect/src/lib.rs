@@ -326,7 +326,7 @@ pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
             root: canonical.display().to_string(),
             version,
             version_source,
-            multiplayer_content_found: true,
+            lmp_mod_found,
             executable: Some(exe_relative.into()),
             explanation,
         });
