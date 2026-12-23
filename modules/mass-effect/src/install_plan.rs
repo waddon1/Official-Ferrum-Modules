@@ -211,7 +211,7 @@ struct SlashSignable<'a> {
 }
 
 fn verify_manifest_signature<T: Serialize>(body: &T, signature: &str, label: &str) -> Result<(), String> {
-    let bytes = serde_json::to_vec(body).map_err(|e| format!("cannot serialize {label} signed body: {e}"))?;
+    let bytes = serde_json::to_vec(body).map_err(|e| format!("cannot serialize {label} manifest body: {e}"))?;
     let actual = format!("{:x}", Sha256::digest(bytes));
     if !actual.eq_ignore_ascii_case(signature) {
         return Err(format!("{label} signature changed after preflight"));
@@ -373,7 +373,7 @@ pub fn load_milan_install_plan(manifest_root: &Path) -> Result<MilanInstallPlan,
     Ok(MilanInstallPlan { preflight, delta_operations, slash_operations, final_files })
 }
 
-/// Partition signed slash operations using the resolved vanilla-file inventory
+/// Partition manifest-declared slash operations using the resolved vanilla-file inventory
 /// and the files Project Milan's ModInstaller will produce.
 ///
 /// This mirrors MilanInstallPlan.PlanSlash: vanilla deletions and inline-build
