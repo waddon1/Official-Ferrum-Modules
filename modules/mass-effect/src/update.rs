@@ -301,6 +301,9 @@ fn md5_file(path: &Path) -> Result<(String, u64), String> {
 }
 
 fn safe_relative(value: &str) -> Result<PathBuf, String> {
+    if value.split('/').next().is_some_and(|first| first.contains(':')) {
+        return Err("path contains a Windows drive prefix".into());
+    }
     crate::validate_relative_path(value)
 }
 
