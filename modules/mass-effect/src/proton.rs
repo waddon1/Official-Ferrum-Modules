@@ -1,0 +1,185 @@
+//! Read-only discovery of the Proton tool Steam selected for Legendary Edition.
+//! The resolver never edits Steam configuration or the game's compatdata prefix.
+use std::{collections::BTreeMap, env, fs, path::{Path, PathBuf}};
+
+pub const LMP_GAME_APP_ID: &str = "1328670";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SteamProtonSelection {
+    pub steam_root: PathBuf,
+    pub steam_library: PathBuf,
+    pub proton_executable: PathBuf,
+    pub compat_data_path: PathBuf,
+    pub tool_name: String,
+    pub selection_source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum VdfValue { Scalar(String), Object(BTreeMap<String, VdfValue>) }
+
+/// Resolve the selected Proton version for Steam App ID 1328670.
+/// Explicit per-game mapping wins over the global mapping. When Steam omits
+/// both (its modern "Default" behaviour), use the version recorded in the
+/// game's existing prefix; if that cannot be resolved, fail rather than guess.
+pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
+    for steam_root in steam_roots() {
+        let libraries = steam_libraries(&steam_root);
+        for library in libraries {
+            let compat_data = library.join("steamapps/compatdata").join(LMP_GAME_APP_ID);
+            let prefix = compat_data.join("pfx");
+            if !prefix.is_dir() { continue; }
+            let config = read_compat_mapping(&steam_root.join("config/config.vdf"));
+            let (tool, source) = if let Some(tool) = config.get(LMP_GAME_APP_ID) {
+                (tool.clone(), "per-game Steam compatibility selection")
+            } else if let Some(tool) = config.get("0") {
+                (tool.clone(), "Steam global default compatibility selection")
+            } else {
+                let version_file = compat_data.join("version");
+                let version = fs::read_to_string(&version_file).map_err(|_| format!(
+                    "Steam has no explicit Proton mapping for App ID {LMP_GAME_APP_ID}, and {} is missing. Steam's current default cannot be inferred safely.", version_file.display()
+                ))?;
+                (version.trim().to_owned(), "last Proton version recorded by this game's Steam prefix")
+            };
+            let proton = find_tool_directory(&steam_root, &library, &tool).ok_or_else(|| format!(
+                "Steam selected Proton tool '{tool}', but its installed Proton executable could not be located."
+            ))?;
+            let executable = proton.join("proton");
+            if !executable.is_file() {
+                return Err(format!("selected Proton tool has no proton launcher: {}", executable.display()));
+            }
+            return Ok(SteamProtonSelection {
+                steam_root,
+                steam_library: library,
+                proton_executable: executable,
+                compat_data_path: compat_data,
+                tool_name: tool,
+                selection_source: source.to_owned(),
+            });
+        }
+    }
+    Err(format!("Could not find a Steam installation and existing compatdata prefix for App ID {LMP_GAME_APP_ID}. Install and launch Legendary Edition through Steam once, then retry."))
+}
+
+fn steam_roots() -> Vec<PathBuf> {
+    let Some(home) = env::var_os("HOME").map(PathBuf::from) else { return Vec::new(); };
+    let mut candidates = vec![home.join(".steam/steam"), home.join(".steam/root"), home.join(".local/share/Steam"), home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam")];
+    if let Some(xdg) = env::var_os("XDG_DATA_HOME").map(PathBuf::from) { candidates.push(xdg.join("Steam")); }
+    let mut roots = Vec::new();
+    for candidate in candidates {
+        if let Ok(path) = candidate.canonicalize() {
+            if path.is_dir() && !roots.contains(&path) { roots.push(path); }
+        }
+    }
+    roots
+}
+
+fn steam_libraries(root: &Path) -> Vec<PathBuf> {
+    let mut paths = vec![root.to_path_buf()];
+    if let Ok(text) = fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
+        for line in text.lines() {
+            let Some((key, value)) = quoted_pair(line) else { continue; };
+            if key == "path" {
+                let path = PathBuf::from(value);
+                if path.is_dir() && !paths.contains(&path) { paths.push(path); }
+            }
+        }
+    }
+    paths
+}
+
+fn quoted_pair(line: &str) -> Option<(String, String)> {
+    let mut parts = line.split('"');
+    parts.next()?;
+    let key = parts.next()?.to_owned();
+    parts.next()?;
+    let value = parts.next()?.to_owned();
+    Some((key, value.replace("\\\\", "\\")))
+}
+
+fn read_compat_mapping(path: &Path) -> BTreeMap<String, String> {
+    let Ok(contents) = fs::read_to_string(path) else { return BTreeMap::new(); };
+    let mut mapping = BTreeMap::new();
+    let mut in_mapping = false;
+    let mut mapping_depth = 0_i32;
+    let mut current_app: Option<String> = None;
+    let mut app_depth = 0_i32;
+    for line in contents.lines() {
+        let trimmed = line.trim();
+        if !in_mapping {
+            if trimmed.trim_matches('"').eq_ignore_ascii_case("CompatToolMapping") {
+                in_mapping = true;
+            }
+            continue;
+        }
+        if trimmed == "{" { mapping_depth += 1; continue; }
+        if trimmed == "}" {
+            if current_app.is_some() && mapping_depth == app_depth { current_app = None; }
+            mapping_depth -= 1;
+            if mapping_depth <= 0 { break; }
+            continue;
+        }
+        if let Some((key, value)) = quoted_pair(trimmed) {
+            if value == "" && key.chars().all(|c| c.is_ascii_digit()) {
+                current_app = Some(key);
+                app_depth = mapping_depth + 1;
+            } else if key.eq_ignore_ascii_case("name") {
+                if let Some(app) = &current_app { mapping.insert(app.clone(), value); }
+            }
+        }
+    }
+    mapping
+}
+
+fn find_tool_directory(steam_root: &Path, library: &Path, internal_name: &str) -> Option<PathBuf> {
+    let common = library.join("steamapps/common");
+    let normalized = internal_name.to_ascii_lowercase().replace([' ', '-', '_', '.'], "");
+    let mut roots = vec![common];
+    roots.push(steam_root.join("compatibilitytools.d"));
+    if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
+        roots.push(home.join(".steam/root/compatibilitytools.d"));
+        roots.push(home.join(".local/share/Steam/compatibilitytools.d"));
+    }
+    for root in roots {
+        let Ok(entries) = fs::read_dir(root) else { continue; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() { continue; }
+            let dir_name = entry.file_name().to_string_lossy().to_ascii_lowercase().replace([' ', '-', '_', '.'], "");
+            if dir_name == normalized && path.join("proton").is_file() { return Some(path); }
+            let manifest = path.join("compatibilitytool.vdf");
+            if let Ok(text) = fs::read_to_string(manifest) {
+                if text.to_ascii_lowercase().contains(&format!("\\\"{}\\\"", internal_name.to_ascii_lowercase())) && path.join("proton").is_file() {
+                    return Some(path);
+                }
+            }
+        }
+    }
+    // Valve's built-in Proton names have stable internal IDs and display folders.
+    let display = match internal_name.to_ascii_lowercase().as_str() {
+        "proton_experimental" | "proton-experimental" => "Proton - Experimental",
+        "proton_hotfix" | "proton-hotfix" => "Proton - Hotfix",
+        "proton_10" => "Proton 10.0",
+        "proton_9" => "Proton 9.0",
+        "proton_8" => "Proton 8.0",
+        _ => return None,
+    };
+    let path = library.join("steamapps/common").join(display);
+    path.join("proton").is_file().then_some(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, time::{SystemTime, UNIX_EPOCH}};
+    #[test]
+    fn reads_per_game_and_global_compat_tool_mappings() {
+        let root = env::temp_dir().join(format!("ferrum-vdf-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("config.vdf");
+        fs::write(&path, r#""InstallConfigStore" { "Software" { "Valve" { "Steam" { "CompatToolMapping" { "0" { "name" "proton_experimental" "config" "" } "1328670" { "name" "proton_10" "config" "" } } } } } }"#).unwrap();
+        let map = read_compat_mapping(&path);
+        assert_eq!(map.get("0").map(String::as_str), Some("proton_experimental"));
+        assert_eq!(map.get(LMP_GAME_APP_ID).map(String::as_str), Some("proton_10"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
