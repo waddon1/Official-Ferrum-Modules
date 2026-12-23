@@ -84,9 +84,16 @@ The separate Project Milan Launcher mod is not the same thing as the required Mi
 
 ## LMP vanilla database generation
 
-The upstream `MilanBaseInstaller.WriteVanillaDatabase` builds the target database from the slash manifest's final-file list after filtering every entry through `MilanFinalState.IsExcluded`. It selects MD5 only when every included final-file entry supplies an MD5 value; otherwise it selects SHA-256 for the whole database. The database is written after final-state verification, and its own filename is excluded from the final-state comparison.
+The upstream `MilanBaseInstaller.WriteVanillaDatabase` builds the target database from the slash manifest's final-file list after filtering every entry through `MilanFinalState.IsExcluded`. It selects MD5 only when every included final-file entry supplies an MD5 value; otherwise it selects SHA-256 for the whole database.
 
-Ferrum's current `source.rs` parser handles the LE3 `MD5T` table format with 16-byte MD5 records. That is not sufficient evidence that the LMP target database uses the same binary layout, particularly when the upstream writer selects SHA-256. Do not reuse the LE3 writer/parser or invent a SHA-256 variant. The exact upstream `VanillaDatabaseService.WriteTargetDatabase` serialization and `TargetDatabaseFilename` still need to be traced from the matching ME3TweaksCore dependency before implementing this step.
+The exact VDB2 wire format is now ported in `target_database.rs` from ME3TweaksCore-Next `VanillaDatabaseService.WriteTargetDatabase`:
+
+- ASCII magic `VDB2`, little-endian Int32 version 1, one algorithm byte (0 = MD5, 1 = SHA-256), and the decompressed table length.
+- LZMA-compressed table containing an Int32 filename count, ASCII NUL-terminated relative filenames, an Int32 record count, then records of filename index, Int32 file size, and the selected 16-byte MD5 or 32-byte SHA-256 hash.
+- Target filename `cmm_vanilladb.bin`, written after final-state verification and excluded from that state comparison.
+
+Ferrum retains the separate LE3 `MD5T` parser for reading the source game's vanilla database. It does not reuse that format for the LMP target. Rust tests cover MD5/SHA-256 selection, exact exclusions, parsing and writing; the module CI also emits both fixture variants and asks the pinned LEC bridge to decompress and validate them. The ME3TweaksCore-Next source reference is pinned at `f02727a4343596f8050abdce37a9c6ca5557cc04`.
+
 
 ## Package-mode slash semantics
 
