@@ -5,6 +5,7 @@ on:
     branches: [Mass-Effect-Module]
     paths:
       - "modules/mass-effect/**"
+      - "tools/lec-bridge/**"
       - ".github/workflows/mass-effect-module-ci.yml"
   pull_request:
     branches: [Mass-Effect-Module]
@@ -34,11 +35,22 @@ jobs:
         run: cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
       - name: Build release binary
         run: cargo build --release --manifest-path modules/mass-effect/Cargo.toml
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Fetch pinned Legendary Explorer Core source
+        run: bash tools/lec-bridge/prepare-lec.sh
+      - name: Publish self-contained LEC bridge
+        run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r win-x64 --self-contained true -o /tmp/ferrum-lec-bridge
       - name: Assemble Ferrum module package
         run: |
-          mkdir -p dist/mass-effect/bin
+          mkdir -p dist/mass-effect/bin dist/mass-effect/share/licenses
           cp modules/mass-effect/module.json dist/mass-effect/module.json
           install -m 0755 target/release/ferrum-mass-effect-module dist/mass-effect/bin/ferrum-mass-effect-module
+          install -m 0644 /tmp/ferrum-lec-bridge/Ferrum.LecBridge.exe dist/mass-effect/bin/Ferrum.LecBridge.exe
+          install -m 0644 vendor/LegendaryExplorer/LICENSE dist/mass-effect/share/licenses/LegendaryExplorer-GPL-3.0.txt
+          install -m 0644 tools/lec-bridge/README.md dist/mass-effect/share/licenses/LEC-Bridge-README.md
+          install -m 0644 tools/lec-bridge/THIRD-PARTY-NOTICES.md dist/mass-effect/share/licenses/THIRD-PARTY-NOTICES.md
           cd dist/mass-effect
           zip -r ../ferrum-mass-effect-module-linux-x86_64.zip .
           cd ..
