@@ -1,3 +1,14 @@
+## Unreal package patch pipeline
+
+Upstream behaviour has now been pinned down against the Milan installer and Legendary Explorer Core:
+
+- MilanDelta package operations hash and patch the exact byte stream returned by `MEPackage.GetDecompressedPackageStream`, then reopen the patched stream with its original package path and save it with `SaveToStream(compress: true)`.
+- Slash package operations first verify the original on-disk file size and SHA-256, then decompress and verify the manifest's source size/hash, apply JPatch, verify the decompressed destination size/hash, and re-save with the slash manifest's `compressed` flag.
+- Package operations must not be sent through the raw-file JPatch path.
+- Ferrum now has a typed `MilanPackageCodec` boundary and staged execution paths for package-mode MilanDelta and slash operations. The executor round-trips serialized slash packages through the codec before publishing them.
+
+The production LEC-compatible codec implementation is still outstanding. Synthetic identity-codec tests validate orchestration only; they do not establish Unreal package compatibility. The next implementation task is the Linux package-codec bridge to LEC, pinned to a known upstream revision, followed by real LE3/LMP package fixture comparisons.
+
 ## Platform scope
 
 The initial Ferrum Mass Effect module target is Linux only. CI tests and packages the Linux x86_64 build. Keep the installer core in Rust and avoid unnecessary platform coupling, but do not add Windows CI or promise Windows support in this milestone. Windows support is a separate future project.
