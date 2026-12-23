@@ -321,14 +321,16 @@ pub struct MilanInstallExecutionContext<'a, C> {
 /// The finalizer is where linker merging, AutoTOC, Bink bypass, vanilla
 /// database generation and other remaining upstream game-target operations
 /// must be performed. If any stage fails, the transaction is not published.
-pub fn execute_project_milan_install_transactionally<C, F>(
+pub fn execute_project_milan_install_transactionally<C, F, G>(
     target: impl AsRef<Path>,
     context: MilanInstallExecutionContext<'_, C>,
     finalize: F,
+    after_verification: G,
 ) -> Result<(InstallCommit, crate::archive::ProjectMilanInstallResult), String>
 where
     C: crate::installer::MilanPackageCodec,
     F: FnOnce(&Path, &MilanInstallPlan) -> Result<(), String>,
+    G: FnOnce(&Path, &MilanInstallPlan) -> Result<(), String>,
 {
     context.plan.validate_capabilities(context.capabilities)?;
     let transaction = InstallTransaction::begin(target)?;
@@ -362,10 +364,16 @@ where
         staging_root,
     )?;
     finalize(staging_root, context.plan)?;
-    let commit = transaction.commit_verified_final_state(
+    crate::final_validation::verify_final_state(
+        staging_root,
         &context.plan.final_files,
         context.allowed_extra_files,
     )?;
+    // Upstream writes the vanilla database and restores user settings only
+    // after final-state verification. Keep those post-verification writes in
+    // a separate callback so they cannot affect the signed content comparison.
+    after_verification(staging_root, context.plan)?;
+    let commit = transaction.commit()?;
     Ok((commit, mod_result))
 }
 
