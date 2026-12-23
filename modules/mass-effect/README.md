@@ -45,7 +45,7 @@ The Mass Effect module now contains a Rust implementation of the ME3Tweaks class
 
 The exact compatibility target and upstream source files are documented in [the updater compatibility specification](../../docs/mass-effect-me3tweaks-updater-compatibility.md). The check response returns the reviewed XML manifest and a plan fingerprint; the apply request must submit both unchanged, along with explicit approval.
 
-This is an initial implementation, not yet verified against a live LMP update code or real ME3Tweaks payload fixtures. It must pass fixture-based compatibility tests and a successful build before being considered production-ready. The upstream update-check service and storage endpoints must also remain available for this workflow to function.
+This implementation has passing fixture tests and a successful release build, but it is not yet verified against a live LMP update code or a real LMP ModDesc/payload fixture. Complex alternate, texture and headmorph reference layouts remain to be validated. It must pass fixture-based compatibility tests and a successful build before being considered production-ready. The upstream update-check service and storage endpoints must also remain available for this workflow to function.
 
 ## Build and test
 
