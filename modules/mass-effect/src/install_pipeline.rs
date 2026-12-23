@@ -543,7 +543,7 @@ pub fn execute_project_milan_install_transactionally<C, F, G, H>(
     target: impl AsRef<Path>,
     context: MilanInstallExecutionContext<'_, C>,
     merge_linker_patches: F,
-    validate_and_install_bink: G,
+    install_bink_bypass: G,
     after_verification: H,
 ) -> Result<(InstallCommit, crate::archive::ProjectMilanInstallResult), String>
 where
@@ -589,11 +589,11 @@ where
         staging_root,
     )?;
 
-    let linker_files = merge_linker_patches(staging_root, context.plan)?;
+    // Project Milan V1 currently has no linker-patch outputs. Keep this stage conditional\n    // so the base installer does not require an unrelated merge implementation.\n    let linker_files = if context.capabilities.linker_patch_merge {\n        merge_linker_patches(staging_root, context.plan)?\n    } else {\n        Vec::new()\n    };
     crate::final_validation::verify_declared_extra_files(staging_root, &linker_files)?;
     context.codec.run_milan_autotoc(staging_root)?;
     validate_project_milan_target(staging_root)?;
-    let target_finalization_files = validate_and_install_bink(staging_root, context.plan)?;
+    let target_finalization_files = if context.capabilities.bink_bypass {\n        install_bink_bypass(staging_root, context.plan)?\n    } else {\n        Vec::new()\n    };
     crate::final_validation::verify_declared_extra_files(staging_root, &target_finalization_files)?;
 
     let mut required_extra_files = linker_files.clone();
