@@ -24,7 +24,7 @@ Planned delivery order:
 
 1. Detect and adopt existing Linux Steam/Proton installations without changing their files.
 2. Import and inspect manually downloaded LMP archives, identifying the LMP ModDesc and its installer manifests.
-3. Port the Project Milan base-installer plan: validate the LE3 source/backup, resolve required source files, apply MilanDelta patches, convert package licensee versions, apply the signed slash manifest, and build a separate LMP target.
+3. Port the Project Milan base-installer plan: validate the LE3 source/backup, resolve required source files, apply MilanDelta patches, convert package licensee versions, apply the upstream slash manifest, and build a separate LMP target.
 4. Verify, register, launch and manage LMP installations.
 5. Complete the ME3Tweaks incremental updater compatibility work, including real LMP fixtures and live service validation.
 6. Add Nexus integration through Ferrum Core's shared provider service when public-app access is approved.
