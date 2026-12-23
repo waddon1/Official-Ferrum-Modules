@@ -1,0 +1,182 @@
+//! Final-file verification for a staged Project Milan installation.
+ //!
+ //! The signed slash manifest's finalfiles list is the publication gate: every
+ //! declared file must exist in staging and match its exact size, SHA-256 and,
+ //! when supplied, MD5 before the install transaction may commit.
+use crate::{install_plan::FinalFileExpectation, validate_relative_path};
+use md5::Md5;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedFinalFile {
+    pub filename: String,
+    pub size: u64,
+    pub sha256: String,
+    pub md5: Option<String>,
+}
+
+/// Verify every manifest-declared final file without following symlinks.
+///
+/// This intentionally verifies only files named by the signed manifest; it
+/// does not reject additional files because Project Milan may install files
+/// whose lifecycle is governed by its ModInstaller rather than slash.json.
+pub fn verify_final_files(
+    staging_root: &Path,
+    expectations: &[FinalFileExpectation],
+) -> Result<Vec<VerifiedFinalFile>, String> {
+    let root_meta = fs::symlink_metadata(staging_root)
+        .map_err(|e| format!("cannot inspect final-file staging root: {e}"))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err("final-file staging root must be a real directory".into());
+    }
+
+    let mut seen = HashSet::new();
+    let mut verified = Vec::with_capacity(expectations.len());
+    for expected in expectations {
+        let relative = validate_relative_path(&expected.filename)
+            .map_err(|e| format!("unsafe final-file path {}: {e}", expected.filename))?;
+        if !seen.insert(expected.filename.to_ascii_lowercase()) {
+            return Err(format!("duplicate final-file expectation: {}", expected.filename));
+        }
+        if expected.sha256.len() != 64
+            || !expected.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(format!("malformed final-file SHA-256 for {}", expected.filename));
+        }
+        if expected.md5.as_ref().is_some_and(|hash| {
+            hash.len() != 32 || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+        }) {
+            return Err(format!("malformed final-file MD5 for {}", expected.filename));
+        }
+
+        let mut path = staging_root.to_path_buf();
+        let components = relative.components().collect::<Vec<_>>();
+        for (index, component) in components.iter().enumerate() {
+            path.push(component.as_os_str());
+            let metadata = fs::symlink_metadata(&path).map_err(|e| {
+                format!("cannot inspect final file {}: {e}", expected.filename)
+            })?;
+            if metadata.file_type().is_symlink() {
+                return Err(format!("final-file path traverses a symlink: {}", expected.filename));
+            }
+            if index + 1 < components.len() && !metadata.is_dir() {
+                return Err(format!("final-file parent is not a directory: {}", expected.filename));
+            }
+            if index + 1 == components.len() && !metadata.is_file() {
+                return Err(format!("final-file is not a regular file: {}", expected.filename));
+            }
+        }
+
+        let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
+        if metadata.len() != expected.size {
+            return Err(format!(
+                "final-file size mismatch for {}: expected {}, found {}",
+                expected.filename, expected.size, metadata.len()
+            ));
+        }
+        let mut file = File::open(&path)
+            .map_err(|e| format!("cannot open final file {}: {e}", expected.filename))?;
+        let mut sha256 = Sha256::new();
+        let mut md5 = Md5::new();
+        let mut buffer = [0u8; 64 * 1024];
+        let mut actual_size = 0u64;
+        loop {
+            let count = file.read(&mut buffer)
+                .map_err(|e| format!("cannot read final file {}: {e}", expected.filename))?;
+            if count == 0 { break; }
+            actual_size = actual_size.saturating_add(count as u64);
+            sha256.update(&buffer[..count]);
+            if expected.md5.is_some() { md5.update(&buffer[..count]); }
+        }
+        if actual_size != expected.size {
+            return Err(format!(
+                "final file changed while being verified: {} (expected {}, read {})",
+                expected.filename, expected.size, actual_size
+            ));
+        }
+        let actual_sha256 = format!("{:x}", sha256.finalize());
+        if !actual_sha256.eq_ignore_ascii_case(&expected.sha256) {
+            return Err(format!(
+                "final-file SHA-256 mismatch for {}: expected {}, found {}",
+                expected.filename, expected.sha256, actual_sha256
+            ));
+        }
+        let actual_md5 = expected.md5.as_ref().map(|_| format!("{:x}", md5.finalize()));
+        if let (Some(expected_md5), Some(actual_md5)) = (&expected.md5, &actual_md5) {
+            if !actual_md5.eq_ignore_ascii_case(expected_md5) {
+                return Err(format!(
+                    "final-file MD5 mismatch for {}: expected {}, found {}",
+                    expected.filename, expected_md5, actual_md5
+                ));
+            }
+        }
+        verified.push(VerifiedFinalFile {
+            filename: expected.filename.clone(),
+            size: actual_size,
+            sha256: actual_sha256,
+            md5: actual_md5,
+        });
+    }
+    Ok(verified)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root() -> PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("ferrum-final-verify-{}-{nonce}", std::process::id()))
+    }
+
+    fn expectation(name: &str, bytes: &[u8]) -> FinalFileExpectation {
+        FinalFileExpectation {
+            filename: name.into(),
+            size: bytes.len() as u64,
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+            md5: Some(format!("{:x}", md5::compute(bytes))),
+        }
+    }
+
+    #[test]
+    fn verifies_size_sha256_and_optional_md5() {
+        let root = temp_root();
+        fs::create_dir_all(root.join("BioGame")).unwrap();
+        fs::write(root.join("BioGame/test.pcc"), b"verified package").unwrap();
+        let result = verify_final_files(&root, &[expectation("BioGame/test.pcc", b"verified package")]).unwrap();
+        assert_eq!(result.len(), 1);
+        assert_eq!(result[0].size, 16);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_hash_mismatch_and_duplicate_paths() {
+        let root = temp_root();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("test.bin"), b"actual").unwrap();
+        assert!(verify_final_files(&root, &[expectation("test.bin", b"expected")]).is_err());
+        let expected = expectation("test.bin", b"actual");
+        assert!(verify_final_files(&root, &[expected.clone(), expected]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_final_file() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root();
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("outside"), b"payload").unwrap();
+        symlink(root.join("outside"), root.join("linked")).unwrap();
+        assert!(verify_final_files(&root, &[expectation("linked", b"payload")]).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}
