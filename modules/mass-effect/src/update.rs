@@ -328,7 +328,7 @@ fn parse_manifest(xml: &str, expected_code: u32) -> Result<ServerManifest, Strin
     let node = matching[0];
     let version = attr(node, "version")?.to_owned();
     let folder = attr(node, "folder")?.to_owned();
-    if version.trim().is_empty() || folder.trim().is_empty() {
+    if version.trim().is_empty() || folder.trim().is_empty() || folder.ends_with('/') {
         return Err("ME3Tweaks updater response contains an invalid version or storage folder".into());
     }
     safe_relative(&folder)?;
@@ -337,6 +337,7 @@ fn parse_manifest(xml: &str, expected_code: u32) -> Result<ServerManifest, Strin
     let mut seen = BTreeSet::new();
     for child in node.children().filter(|n| n.is_element() && n.tag_name().name() == "sourcefile") {
         let path = child.text().unwrap_or_default().trim().replace('\\', "/");
+        if path.is_empty() || path.ends_with('/') { return Err("ME3Tweaks updater manifest contains an invalid file path".into()); }
         safe_relative(&path)?;
         if !seen.insert(path.to_lowercase()) {
             return Err(format!("duplicate case-insensitive path in updater manifest: {path}"));
