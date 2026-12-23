@@ -9,6 +9,7 @@ pub mod update;
 pub mod tlk;
 pub mod transaction;
 pub mod install_plan;
+pub mod install_pipeline;
 pub mod licensee;
 pub mod delta_executor;
 pub mod copy_manifest;
