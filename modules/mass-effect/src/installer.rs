@@ -353,6 +353,43 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn verifies_signed_empty_upstream_manifests_without_writing() {
+        let root = std::env::temp_dir().join(format!("ferrum-milan-preflight-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let delta_body = MilanDeltaSignableBody {
+            milan: true,
+            version: MILAN_DELTA_VERSION,
+            deltas: Vec::new(),
+        };
+        let delta_signature = sha256_hex(&serde_json::to_vec(&delta_body).unwrap());
+        let delta_manifest = MilanDeltaManifest { body: delta_body, signature: delta_signature };
+        fs::write(root.join("manifest.json"), serde_json::to_vec(&delta_manifest).unwrap()).unwrap();
+
+        let slash_body = MilanSlashSignableBody {
+            milanslash: true,
+            version: MILAN_SLASH_VERSION,
+            builds: Vec::new(),
+            patches: Vec::new(),
+            deletions: Vec::new(),
+            finalfiles: Vec::new(),
+        };
+        let slash_signature = sha256_hex(&serde_json::to_vec(&slash_body).unwrap());
+        let slash_manifest = MilanSlashManifest { body: slash_body, signature: slash_signature };
+        fs::write(root.join("slash.json"), serde_json::to_vec(&slash_manifest).unwrap()).unwrap();
+
+        let result = preflight_milan_delta(&root).unwrap();
+        assert_eq!(result.delta_count, 0);
+        assert_eq!(result.slash_build_count, 0);
+        assert_eq!(result.verified_delta_files, 0);
+        assert_eq!(result.verified_slash_payloads, 0);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn accepts_normal_windows_and_unix_relative_paths() {
         assert_eq!(validate_manifest_path("BioGame\\CookedPCConsole\\Core.pcc").unwrap(), PathBuf::from("BioGame/CookedPCConsole/Core.pcc"));
