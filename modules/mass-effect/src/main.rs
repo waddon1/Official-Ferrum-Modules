@@ -101,17 +101,25 @@ fn dispatch(request: Request) -> Response {
             let Some(root) = request.params.get("path").and_then(Value::as_str) else {
                 return failure(request.id, "invalid_params", "An LMP mod installation path is required");
             };
-            let Some(version) = request.params.get("installed_version").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "The installed mod version is required");
+            let metadata = ferrum_mass_effect_module::update::read_classic_mod_metadata(Path::new(root)).ok();
+            let version = request.params.get("installed_version").and_then(Value::as_str).map(str::to_owned)
+                .or_else(|| metadata.as_ref().and_then(|value| value.mod_version.clone()));
+            let Some(version) = version else {
+                return failure(request.id, "invalid_params", "The installed mod version is required; supply it or provide ModDesc.ini with modver");
             };
-            let Some(update_code) = request.params.get("update_code").and_then(Value::as_u64) else {
-                return failure(request.id, "invalid_params", "The ME3Tweaks classic update code is required");
+            let update_code = request.params.get("update_code").and_then(Value::as_u64)
+                .or_else(|| metadata.as_ref().and_then(|value| value.update_code).map(u64::from));
+            let Some(update_code) = update_code else {
+                return failure(request.id, "invalid_params", "The ME3Tweaks classic update code is required; supply it or provide ModDesc.ini with updatecode");
             };
-            let force = request.params.get("force").and_then(Value::as_bool).unwrap_or(false);
             let Ok(update_code) = u32::try_from(update_code) else {
                 return failure(request.id, "invalid_params", "The ME3Tweaks update code is out of range");
             };
-            match ferrum_mass_effect_module::update::check_update(Path::new(root), version, update_code, force) {
+            if update_code == 0 {
+                return failure(request.id, "invalid_params", "The ME3Tweaks update code must be greater than zero");
+            }
+            let force = request.params.get("force").and_then(Value::as_bool).unwrap_or(false);
+            match ferrum_mass_effect_module::update::check_update(Path::new(root), &version, update_code, force) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "update_check_failed", error),
             }
