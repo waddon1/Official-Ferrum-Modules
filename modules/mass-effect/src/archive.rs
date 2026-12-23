@@ -499,7 +499,7 @@ pub struct ProjectMilanInstallResult {
 }
 
 fn checked_install_destination(root: &Path, relative: &str) -> Result<PathBuf, String> {
-    let relative = ferrum_mass_effect_module::installer::validate_manifest_path(relative)?;
+    let relative = crate::installer::validate_manifest_path(relative)?;
     let root_meta = fs::symlink_metadata(root)
         .map_err(|e| format!("cannot inspect LMP staging root: {e}"))?;
     if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
@@ -619,7 +619,7 @@ pub fn install_project_milan_mod(
         .filter(|entry| !entry.is_directory && !entry.is_symlink)
         .map(|entry| (entry.path.clone(), entry.size))
         .collect();
-    let plan = ferrum_mass_effect_module::mod_installer::build_project_milan_install_plan(
+    let plan = crate::mod_installer::build_project_milan_install_plan(
         descriptor_path, &descriptor_text, &archive_files,
     )?;
     let by_path: std::collections::HashMap<String, &EntryInfo> = entries.iter()
