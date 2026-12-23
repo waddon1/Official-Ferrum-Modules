@@ -1,0 +1,195 @@
+//! Same-filesystem directory swap for transactional LMP installation.
+//!
+//! Build and validate a complete installation in the returned staging
+//! directory. The selected target is not touched until commit. If publishing
+//! the staged tree fails after the old target has been moved aside, the old
+//! target is restored before the error is returned.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static TRANSACTION_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallCommit {
+    /// The final installation directory.
+    pub target: PathBuf,
+    /// A previous installation that could not be removed after a successful
+    /// swap. It is safe to remove manually after verifying the new install.
+    pub retained_backup: Option<PathBuf>,
+}
+
+/// Owns a not-yet-published installation tree.
+///
+/// The staging directory is created beside the target so the final directory
+/// renames remain on one filesystem. Dropping an uncommitted transaction
+/// removes only its staging directory; it never removes or modifies target.
+#[derive(Debug)]
+pub struct InstallTransaction {
+    target: PathBuf,
+    staging: PathBuf,
+    committed: bool,
+}
+
+impl InstallTransaction {
+    /// Create an empty staging directory beside `target`.
+    ///
+    /// The target's parent must already exist and be a real directory. An
+    /// existing target must also be a real directory, never a symlink.
+    pub fn begin(target: impl AsRef<Path>) -> Result<Self, String> {
+        let target = target.as_ref();
+        let name = target.file_name()
+            .ok_or("installation target must have a final directory name")?;
+        let parent = target.parent().filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent_meta = fs::symlink_metadata(parent)
+            .map_err(|e| format!("cannot inspect installation parent {}: {e}", parent.display()))?;
+        if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
+            return Err("installation parent must be a real directory".into());
+        }
+        if let Ok(meta) = fs::symlink_metadata(target) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err("existing installation target must be a real directory".into());
+            }
+        } else if target.exists() {
+            return Err("cannot safely inspect existing installation target".into());
+        }
+
+        let target = parent.join(name);
+        let staging = allocate_sibling(&target, "staging")?;
+        fs::create_dir(&staging)
+            .map_err(|e| format!("cannot create installation staging directory {}: {e}", staging.display()))?;
+        Ok(Self { target, staging, committed: false })
+    }
+
+    /// Directory into which all installation work must be written.
+    pub fn staging_root(&self) -> &Path {
+        &self.staging
+    }
+
+    /// Atomically publish the staged directory, preserving the previous
+    /// installation until the new tree has been moved into place.
+    ///
+    /// If a target already exists, it is first renamed to a unique sibling
+    /// backup. If publishing fails, Ferrum attempts to restore that backup.
+    /// A backup cleanup failure does not turn a successful publication into
+    /// a reported installation failure; its path is returned in the outcome.
+    pub fn commit(mut self) -> Result<InstallCommit, String> {
+        let target_exists = match fs::symlink_metadata(&self.target) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
+                return Err("installation target changed and is no longer a real directory".into());
+            }
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(format!("cannot recheck installation target: {error}")),
+        };
+
+        let backup = if target_exists {
+            let path = allocate_sibling(&self.target, "backup")?;
+            fs::rename(&self.target, &path)
+                .map_err(|e| format!("cannot move previous installation to backup: {e}"))?;
+            Some(path)
+        } else {
+            None
+        };
+
+        if let Err(publish_error) = fs::rename(&self.staging, &self.target) {
+            if let Some(backup_path) = &backup {
+                if let Err(restore_error) = fs::rename(backup_path, &self.target) {
+                    return Err(format!(
+                        "publishing staged installation failed ({publish_error}); restoring the previous installation also failed ({restore_error}); previous installation remains at {}",
+                        backup_path.display()
+                    ));
+                }
+            }
+            return Err(format!("cannot publish staged installation: {publish_error}"));
+        }
+
+        self.committed = true;
+        let retained_backup = backup.and_then(|path| {
+            if fs::remove_dir_all(&path).is_ok() { None } else { Some(path) }
+        });
+        Ok(InstallCommit { target: self.target.clone(), retained_backup })
+    }
+}
+
+impl Drop for InstallTransaction {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = fs::remove_dir_all(&self.staging);
+        }
+    }
+}
+
+fn allocate_sibling(target: &Path, label: &str) -> Result<PathBuf, String> {
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    for _ in 0..128 {
+        let sequence = TRANSACTION_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(
+            ".{name}.ferrum-{label}-{}-{sequence}",
+            std::process::id()
+        ));
+        match fs::symlink_metadata(&candidate) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(candidate),
+            Ok(_) => continue,
+            Err(error) => return Err(format!("cannot inspect transaction path {}: {error}", candidate.display())),
+        }
+    }
+    Err(format!("could not allocate a unique {label} directory beside {}", target.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root() -> PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("ferrum-install-transaction-{}-{nonce}", std::process::id()))
+    }
+
+    #[test]
+    fn publishes_new_install_only_on_commit() {
+        let parent = temp_root();
+        fs::create_dir_all(&parent).unwrap();
+        let target = parent.join("LMP");
+        let transaction = InstallTransaction::begin(&target).unwrap();
+        fs::write(transaction.staging_root().join("marker"), b"complete").unwrap();
+        assert!(!target.exists());
+        let result = transaction.commit().unwrap();
+        assert_eq!(result.target, target);
+        assert_eq!(fs::read(target.join("marker")).unwrap(), b"complete");
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn failed_or_abandoned_transaction_preserves_existing_install() {
+        let parent = temp_root();
+        fs::create_dir_all(parent.join("LMP")).unwrap();
+        fs::write(parent.join("LMP/marker"), b"old").unwrap();
+        {
+            let transaction = InstallTransaction::begin(parent.join("LMP")).unwrap();
+            fs::write(transaction.staging_root().join("marker"), b"incomplete").unwrap();
+        }
+        assert_eq!(fs::read(parent.join("LMP/marker")).unwrap(), b"old");
+        fs::remove_dir_all(parent).unwrap();
+    }
+
+    #[test]
+    fn commit_replaces_existing_install_and_removes_backup() {
+        let parent = temp_root();
+        fs::create_dir_all(parent.join("LMP")).unwrap();
+        fs::write(parent.join("LMP/old"), b"old").unwrap();
+        let transaction = InstallTransaction::begin(parent.join("LMP")).unwrap();
+        fs::write(transaction.staging_root().join("new"), b"new").unwrap();
+        let result = transaction.commit().unwrap();
+        assert!(result.retained_backup.is_none());
+        assert!(!parent.join("LMP/old").exists());
+        assert_eq!(fs::read(parent.join("LMP/new")).unwrap(), b"new");
+        fs::remove_dir_all(parent).unwrap();
+    }
+}
