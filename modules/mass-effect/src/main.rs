@@ -173,7 +173,11 @@ fn main() {
             && range.min_minor <= PROTOCOL.minor
             && range.max_minor >= PROTOCOL.minor
     });
-    if init.module_id != MODULE_ID || init.module_version != MODULE_VERSION || !compatible {
+    if init.module_id != MODULE_ID
+        || init.module_version != MODULE_VERSION
+        || init.host_version.trim().is_empty()
+        || !compatible
+    {
         eprintln!("Ferrum Core is incompatible with this Mass Effect module build");
         return;
     }
