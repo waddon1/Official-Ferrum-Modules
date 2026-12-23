@@ -41,11 +41,11 @@ The Mass Effect module now contains a Rust implementation of the ME3Tweaks class
 - Downloads only required `.lzma` payloads, with a maximum of four concurrent transfers.
 - Verifies compressed payload size and MD5, decompresses the upstream LZMA stream, then verifies uncompressed size and MD5.
 - Preserves upstream timestamps, blacklisted-file handling and removal of files absent from the server manifest.
-- Stages downloads and local clones before applying them. Approval is bound to a fingerprint of the exact reviewed manifest and local file inventory; update application and obsolete-file removal require explicit user approval.
+- Stages downloads and local clones before applying them. Approval is bound to a SHA-256 fingerprint of the exact reviewed manifest and complete local file inventory; upstream file and payload hashes remain MD5. Update application and obsolete-file removal require explicit user approval.
 
 The exact compatibility target and upstream source files are documented in [the updater compatibility specification](../../docs/mass-effect-me3tweaks-updater-compatibility.md). The check response returns the reviewed XML manifest and a plan fingerprint; the apply request must submit both unchanged, along with explicit approval.
 
-This implementation has passing fixture tests and a successful release build, but it is not yet verified against a live LMP update code or a real LMP ModDesc/payload fixture. Complex alternate, texture and headmorph reference layouts remain to be validated. It must pass fixture-based compatibility tests and a successful build before being considered production-ready. The upstream update-check service and storage endpoints must also remain available for this workflow to function.
+This implementation has passing fixture tests and a successful release build at the last verified commit, but it is not yet verified against a live LMP update code or a real LMP ModDesc/payload fixture. Complex alternate, texture and headmorph reference layouts remain to be validated. It must pass fixture-based compatibility tests and a successful build before being considered production-ready. The upstream update-check service and storage endpoints must also remain available for this workflow to function.
 
 ## Build and test
 
