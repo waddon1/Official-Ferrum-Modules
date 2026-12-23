@@ -293,6 +293,28 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn loads_lzma_compressed_upstream_md5t_database() {
+        let compressed: [u8; 67] = [
+            93, 0, 0, 1, 0, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 128,
+            60, 131, 205, 74, 141, 50, 100, 253, 202, 221, 64, 161, 153, 70, 94,
+            41, 81, 248, 220, 103, 100, 33, 133, 47, 169, 231, 58, 214, 75, 142,
+            44, 18, 4, 228, 187, 153, 112, 128, 163, 217, 38, 109, 254, 37, 34,
+            44, 127, 248, 243, 212, 0,
+        ];
+        let path = temp_root("md5t");
+        let mut bytes = b"MD5T".to_vec();
+        bytes.extend_from_slice(&49u32.to_le_bytes());
+        bytes.extend_from_slice(&compressed);
+        fs::write(&path, bytes).unwrap();
+        let db = load_md5t_database(&path).unwrap();
+        let record = &db.records("BioGame/Core.pcc").unwrap()[0];
+        assert_eq!(record.size, 7);
+        assert_eq!(record.md5, "9a984c0f3a1b9d5e6f7d8c9b0a1b2c3d");
+        fs::remove_file(path).unwrap();
+    }
+
     #[test]
     fn parses_upstream_md5t_name_and_hash_tables() {
         let mut bytes = Vec::new();
