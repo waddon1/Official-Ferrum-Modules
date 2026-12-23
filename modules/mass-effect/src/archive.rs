@@ -470,7 +470,10 @@ pub fn list_imports() -> Result<Vec<PackageImport>, String> {
         if metadata.len() > 4 * 1024 * 1024 { continue; }
         let Ok(bytes) = fs::read(&metadata_path) else { continue; };
         let Ok(imported) = serde_json::from_slice::<PackageImport>(&bytes) else { continue; };
-        if !imported.sha256.eq_ignore_ascii_case(&name) { continue; }
+        if !imported.sha256.eq_ignore_ascii_case(&name)
+            || !matches!(imported.inspection.format.as_str(), "7z" | "zip") {
+            continue;
+        }
         let expected_path = directory.join(format!("lmp-package.{}", imported.inspection.format));
         if Path::new(&imported.stored_path) != expected_path.as_path() { continue; }
         let archive_metadata = match fs::symlink_metadata(&expected_path) {
