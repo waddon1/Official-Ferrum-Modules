@@ -4,7 +4,7 @@
 //! supplies one staging callback that runs them in upstream order (vanilla
 //! copy, MilanDelta, licensee conversion, slash, ModInstaller, finalization).
 //! No output becomes visible at the target until the callback succeeds and
-//! every signed final-file expectation has been verified.
+//! every manifest-declared final-file expectation has been verified.
 
 use crate::{
     install_plan::{ExecutionCapabilities, MilanInstallPlan},
