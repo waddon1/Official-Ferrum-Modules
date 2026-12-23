@@ -87,7 +87,9 @@ impl InstallTransaction {
         self,
         expectations: &[FinalFileExpectation],
         allowed_extra_files: &[String],
+        required_extra_files: &[String],
     ) -> Result<InstallCommit, String> {
+        final_validation::verify_declared_extra_files(&self.staging, required_extra_files)?;
         final_validation::verify_final_state(&self.staging, expectations, allowed_extra_files)?;
         self.commit()
     }
