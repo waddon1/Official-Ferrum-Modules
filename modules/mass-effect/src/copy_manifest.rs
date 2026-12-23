@@ -36,10 +36,6 @@ pub struct CopyPlanOptions {
     pub localizations: Vec<String>,
     /// Files installed by the Project Milan mod; these must not be copied from LE3.
     pub mod_outputs: Vec<String>,
-    /// Explicitly optional localized filenames from MilanLocalizationFiles.
-    pub optional_localizations: Vec<String>,
-    /// Explicitly optional DRM files from MilanFinalState.
-    pub drm_files: Vec<String>,
     /// Slash-generation mode: retain unmodified basegame TFC sources outside staging.
     pub leave_basegame_tfcs_in_source: bool,
 }
@@ -67,8 +63,6 @@ impl CopyPlan {
         let mut plan = Self::default();
         let mut indices = HashMap::new();
         let mut unavailable = std::collections::BTreeSet::<String>::new();
-        let optional: std::collections::HashSet<String> = options.optional_localizations.iter().map(|x| key_path(x)).collect();
-        let drm: std::collections::HashSet<String> = options.drm_files.iter().map(|x| key_path(x)).collect();
         let mod_outputs: std::collections::HashSet<String> = options.mod_outputs.iter().map(|x| key_path(x)).collect();
         for manifest in manifests {
             let src = valid(&manifest.source_subfolder)?;
@@ -96,10 +90,10 @@ impl CopyPlan {
                     }).cloned().collect();
                     if matches.is_empty() {
                         let requested_text = requested.to_string_lossy().into_owned();
-                        if optional.contains(&key_path(&requested_text)) {
+                        if is_optional_localization(&requested_text) {
                             plan.missing_optional_localizations.push(requested_text.clone());
                             if let Some(language) = localization_code(&requested_text) { unavailable.insert(language); }
-                        } else if drm.contains(&key_path(&requested_text)) {
+                        } else if is_drm_file(&requested_text) {
                             plan.skipped_drm_files.push(requested_text);
                         } else {
                             plan.missing_required.push(requested_text);
@@ -191,11 +185,9 @@ impl CopyPlan {
     /// localization for that language is removed from the plan.
     pub fn validate_optional_localization_sources<F, G>(
         &mut self,
-        mut is_optional_localization: F,
         mut try_vanilla_source: G,
     ) -> Result<(), String>
     where
-        F: FnMut(&str) -> bool,
         G: FnMut(&Path) -> Result<(), String>,
     {
         let mut unavailable = std::collections::BTreeMap::<String, Vec<String>>::new();
@@ -259,6 +251,16 @@ pub fn stage_unmodified_copies(root: &Path, staging: &Path, copies: &[PlannedCop
 
 fn key_path(value: &str) -> String {
     value.replace('\\', "/").trim_start_matches("./").to_ascii_lowercase()
+}
+
+fn is_optional_localization(path: &str) -> bool {
+    localization_code(path).is_some_and(|language| language != "INT")
+}
+
+fn is_drm_file(path: &str) -> bool {
+    Path::new(path).file_name().and_then(|name| name.to_str()).is_some_and(|name| {
+        name.eq_ignore_ascii_case("Activation.dll") || name.eq_ignore_ascii_case("Activation64.dll")
+    })
 }
 
 fn localization_code(path: &str) -> Option<String> {
@@ -380,7 +382,6 @@ mod tests {
         let manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec!["Core.pcc".into(),"Voice_FRA.pcc".into()]);
         let options=CopyPlanOptions {
             localizations: vec!["FRA".into()],
-            optional_localizations: vec!["Voice_FRA.pcc".into()],
             ..Default::default()
         };
         let plan=CopyPlan::build_with_options(&root,&[manifest],&options, |_| true).unwrap();
@@ -406,7 +407,6 @@ mod tests {
         };
         let mut plan=CopyPlan::build_with_options(&root,&[manifest],&options, |_| true).unwrap();
         plan.validate_optional_localization_sources(
-            |path| path.ends_with("Voice_FRA.pcc"),
             |path| if path.ends_with("Voice_FRA.pcc") { Err("no backup".into()) } else { Ok(()) },
         ).unwrap();
         assert!(plan.copies.iter().any(|x|x.destination.ends_with("Core.pcc")));
