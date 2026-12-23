@@ -103,7 +103,12 @@ pub fn build_project_milan_install_plan(
         return Err(format!("LMP ModDesc version {moddesc_version} is unsupported; Legendary Edition mods require cmmver 7.0 or newer"));
     }
 
-    for (section, key) in [("customdlc", "altfiles"), ("customdlc", "altdlc")] {
+    for (section, key) in [
+        ("customdlc", "altfiles"),
+        ("customdlc", "altdlc"),
+        ("customdlc", "outdatedcustomdlc"),
+        ("customdlc", "requireddlc"),
+    ] {
         if get(&sections, section, key).is_some_and(|value| !value.trim().is_empty()) {
             return Err(format!("Project Milan ModDesc uses unsupported [{section}] {key} options"));
         }
