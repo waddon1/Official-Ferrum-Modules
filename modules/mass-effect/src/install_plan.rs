@@ -7,9 +7,26 @@
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::{collections::HashSet, path::{Path, PathBuf}};
 
 use crate::installer::{preflight_milan_delta, DeltaVerification, ManifestPreflight};
+
+/// Slash operations partitioned according to the upstream Milan install lifecycle.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SlashExecutionSchedule {
+    /// Builds whose sources are available from LE3 or slash payloads.
+    pub inline_builds: Vec<SlashBuildOperation>,
+    /// Patches applied to vanilla LE3 files after their MilanDelta/licensee stages.
+    pub base_file_patches: Vec<SlashPatchOperation>,
+    /// Patches invoked by the ModInstaller post-file-installed callback.
+    pub mod_file_patches: Vec<SlashPatchOperation>,
+    /// Builds that depend on one or more files produced by Project Milan.
+    pub post_install_builds: Vec<SlashBuildOperation>,
+    /// Vanilla files omitted from the base copy because slash deletes/replaces them.
+    pub base_files_to_skip: HashSet<String>,
+    /// Deletions of files produced by Project Milan, applied after ModInstaller.
+    pub post_install_deletions: Vec<SlashDeleteOperation>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MilanInstallPlan {
@@ -348,6 +365,88 @@ pub fn load_milan_install_plan(manifest_root: &Path) -> Result<MilanInstallPlan,
     }).collect();
 
     Ok(MilanInstallPlan { preflight, delta_operations, slash_operations, final_files })
+}
+
+/// Partition signed slash operations using the resolved vanilla-file inventory
+/// and the files Project Milan's ModInstaller will produce.
+///
+/// This mirrors MilanInstallPlan.PlanSlash: vanilla deletions and inline-build
+/// destinations are omitted from CopyManifest staging; base-file patches run
+/// after the per-file MilanDelta/licensee transformation; ModInstaller outputs
+/// are patched through its post-file-installed callback; and builds/deletions
+/// that depend on ModInstaller outputs are deferred until installation ends.
+pub fn schedule_slash_operations(
+    operations: &[SlashOperation],
+    base_file_paths: &HashSet<String>,
+    mod_output_paths: &HashSet<String>,
+) -> Result<SlashExecutionSchedule, String> {
+    fn key(path: &str) -> String {
+        path.replace('\\', "/").to_ascii_lowercase()
+    }
+
+    let base: HashSet<String> = base_file_paths.iter().map(|path| key(path)).collect();
+    let mod_outputs: HashSet<String> = mod_output_paths.iter().map(|path| key(path)).collect();
+    let mut schedule = SlashExecutionSchedule::default();
+    let mut write_targets = HashSet::new();
+
+    for operation in operations {
+        match operation {
+            SlashOperation::Build(build) => {
+                let target = key(&build.filename);
+                if !write_targets.insert(target.clone()) {
+                    return Err(format!("multiple slash operations write {}", build.filename));
+                }
+                let mut needs_mod_files = mod_outputs.contains(&target);
+                for source in build.sources.iter().filter(|source| !source.is_payload) {
+                    let source_key = key(&source.filename);
+                    if mod_outputs.contains(&source_key) {
+                        needs_mod_files = true;
+                    } else if !base.contains(&source_key) {
+                        return Err(format!(
+                            "slash build {} references source {} that is neither a vanilla copy nor a Project Milan output",
+                            build.filename, source.filename
+                        ));
+                    }
+                }
+                if needs_mod_files {
+                    schedule.post_install_builds.push(build.clone());
+                } else {
+                    if base.contains(&target) {
+                        schedule.base_files_to_skip.insert(build.filename.clone());
+                    }
+                    schedule.inline_builds.push(build.clone());
+                }
+            }
+            SlashOperation::Patch(patch) => {
+                let target = key(&patch.filename);
+                if !write_targets.insert(target) {
+                    return Err(format!("multiple slash operations write {}", patch.filename));
+                }
+                if mod_outputs.contains(&key(&patch.filename)) {
+                    schedule.mod_file_patches.push(patch.clone());
+                } else if base.contains(&key(&patch.filename)) {
+                    schedule.base_file_patches.push(patch.clone());
+                } else {
+                    return Err(format!(
+                        "slash patch {} targets a file that is neither a vanilla copy nor a Project Milan output",
+                        patch.filename
+                    ));
+                }
+            }
+            SlashOperation::Delete(deletion) => {
+                let target = key(&deletion.filename);
+                if base.contains(&target) {
+                    schedule.base_files_to_skip.insert(deletion.filename.clone());
+                } else if mod_outputs.contains(&target) {
+                    schedule.post_install_deletions.push(deletion.clone());
+                }
+                // Upstream ignores deletion entries for files that are not
+                // part of either the vanilla copy set or the mod's outputs.
+            }
+        }
+    }
+
+    Ok(schedule)
 }
 
 #[cfg(test)]
