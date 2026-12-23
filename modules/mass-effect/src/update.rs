@@ -50,6 +50,56 @@ struct LocalFile {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct ClassicModMetadata {
+    pub mod_name: Option<String>,
+    pub mod_version: Option<String>,
+    pub update_code: Option<u32>,
+    pub moddesc_path: String,
+}
+
+/// Reads the classic ModDesc.ini fields used by ME3Tweaks to identify a mod
+/// and its updater-service registration.
+pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, String> {
+    let root_metadata = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect selected mod root: {e}"))?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return Err("selected mod root must be a real directory, not a symbolic link".into());
+    }
+    let mut descriptor = None;
+    for entry in fs::read_dir(root).map_err(|e| format!("cannot enumerate mod root: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.file_type().map_err(|e| e.to_string())?.is_file()
+            && entry.file_name().to_string_lossy().eq_ignore_ascii_case("moddesc.ini") {
+            descriptor = Some(entry.path());
+            break;
+        }
+    }
+    let path = descriptor.ok_or("no ModDesc.ini was found in the selected mod root")?;
+    let contents = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let mut mod_name = None;
+    let mut mod_version = None;
+    let mut update_code = None;
+    for raw_line in contents.trim_start_matches('\u{feff}').lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') || line.starts_with('[') { continue; }
+        let Some((key, value)) = line.split_once('=') else { continue; };
+        let value = value.trim().trim_matches('"').to_owned();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "modname" => mod_name = Some(value),
+            "modver" | "modversion" => mod_version = Some(value),
+            "updatecode" => {
+                let parsed = value.parse::<u32>().map_err(|_| "ModDesc.ini contains an invalid updatecode")?;
+                if parsed > 0 { update_code = Some(parsed); }
+            }
+            _ => {}
+        }
+    }
+    Ok(ClassicModMetadata {
+        mod_name, mod_version, update_code,
+        moddesc_path: path.strip_prefix(root).unwrap_or(&path).to_string_lossy().into_owned(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct UpdateFileStatus {
     pub path: String,
     pub state: String,
