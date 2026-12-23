@@ -477,6 +477,7 @@ where
     )?;
     let finalizer_extra_files = finalize(staging_root, context.plan)?;
     crate::final_validation::verify_declared_extra_files(staging_root, &finalizer_extra_files)?;
+    let mut required_extra_files = finalizer_extra_files.clone();
     let mut allowed_extra_files = context.allowed_extra_files.to_vec();
     allowed_extra_files.extend(finalizer_extra_files);
     crate::final_validation::verify_final_state(
@@ -489,7 +490,9 @@ where
     // a separate callback so they cannot affect the signed content comparison.
     let post_verification_files = after_verification(staging_root, context.plan)?;
     crate::final_validation::verify_declared_extra_files(staging_root, &post_verification_files)?;
+    required_extra_files.extend(post_verification_files.clone());
     allowed_extra_files.extend(post_verification_files);
+    crate::final_validation::verify_declared_extra_files(staging_root, &required_extra_files)?;
     let commit = transaction.commit_verified_final_state(
         &context.plan.final_files,
         &allowed_extra_files,
