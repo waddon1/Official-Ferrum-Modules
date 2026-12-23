@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "io.github.waddon1.mass-effect",
   "name": "Mass Effect Legendary Edition",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Linux-only Mass Effect Legendary Edition Multiplayer management for Ferrum.",
   "protocol": {
     "major": 1,
@@ -30,9 +30,13 @@
         "selected-lmp-installation"
       ],
       "write": [
-        "approved-lmp-update-targets"
+        "approved-lmp-update-targets",
+        "approved-lmp-obsolete-file-removals"
       ]
     },
-    "network": []
+    "network": [
+      "https://me3tweaks.com/mods/updatecheck",
+      "https://me3tweaks.com/mods/updates/*"
+    ]
   }
 }
