@@ -567,21 +567,14 @@ fn write_mod_output(
     Ok(())
 }
 
-/// Install the Project Milan custom-DLC component using the supported
-/// ModDesc/CUSTOMDLC mapping semantics. The caller supplies an unpublished
-/// transaction staging root. The callback is invoked after each ModInstaller
-/// file is written, matching the upstream slash callback.
-///
-/// This initial native implementation deliberately fails closed on alternate
-/// options and non-CUSTOMDLC jobs instead of silently omitting their effects.
-pub fn install_project_milan_mod(
+fn build_archive_mod_plan(
     archive_path: &Path,
-    staging_root: &Path,
-    mut post_file_installed: impl FnMut(&str, &Path) -> Result<(), String>,
-) -> Result<ProjectMilanInstallResult, String> {
-    let (canonical, _) = checked_source(archive_path)?;
-    let format = detect_format(&canonical)?;
-    let (entries, components, has_delta, has_slash) = scan_entries(&canonical, format)?;
+    format: ArchiveFormat,
+    entries: &[EntryInfo],
+    components: &[PackageComponent],
+    has_delta: bool,
+    has_slash: bool,
+) -> Result<crate::mod_installer::ModInstallPlan, String> {
     if !has_delta || !has_slash {
         return Err("Project Milan archive is missing its MilanDelta or slash manifest".into());
     }
@@ -594,13 +587,13 @@ pub fn install_project_milan_mod(
         .ok_or("Project Milan ModDesc entry is missing from the archive index")?;
     let descriptor_bytes = match format {
         ArchiveFormat::SevenZip => {
-            let mut archive = ArchiveReader::open(&canonical, Password::empty())
+            let mut archive = ArchiveReader::open(archive_path, Password::empty())
                 .map_err(|e| format!("cannot reopen Project Milan 7z archive: {e}"))?;
             archive.read_file(&descriptor_entry.archive_name)
                 .map_err(|e| format!("cannot read Project Milan ModDesc: {e}"))?
         }
         ArchiveFormat::Zip => {
-            let file = File::open(&canonical).map_err(|e| format!("cannot reopen Project Milan ZIP archive: {e}"))?;
+            let file = File::open(archive_path).map_err(|e| format!("cannot reopen Project Milan ZIP archive: {e}"))?;
             let mut archive = ZipArchive::new(file).map_err(|e| format!("cannot reopen ZIP central directory: {e}"))?;
             let mut entry = archive.by_name(&descriptor_entry.archive_name)
                 .map_err(|e| format!("cannot read Project Milan ModDesc: {e}"))?;
@@ -619,9 +612,38 @@ pub fn install_project_milan_mod(
         .filter(|entry| !entry.is_directory && !entry.is_symlink)
         .map(|entry| (entry.path.clone(), entry.size))
         .collect();
-    let plan = crate::mod_installer::build_project_milan_install_plan(
+    crate::mod_installer::build_project_milan_install_plan(
         descriptor_path, &descriptor_text, &archive_files,
-    )?;
+    )
+}
+
+/// Inspect the actual ModInstaller file mapping without writing any files.
+/// This gives the slash planner the exact ModOutputs set before installation.
+pub fn inspect_project_milan_mod_archive(
+    archive_path: &Path,
+) -> Result<crate::mod_installer::ModInstallPlan, String> {
+    let (canonical, _) = checked_source(archive_path)?;
+    let format = detect_format(&canonical)?;
+    let (entries, components, has_delta, has_slash) = scan_entries(&canonical, format)?;
+    build_archive_mod_plan(&canonical, format, &entries, &components, has_delta, has_slash)
+}
+
+/// Install the Project Milan custom-DLC component using the supported
+/// ModDesc/CUSTOMDLC mapping semantics. The caller supplies an unpublished
+/// transaction staging root. The callback is invoked after each ModInstaller
+/// file is written, matching the upstream slash callback.
+///
+/// This initial native implementation deliberately fails closed on alternate
+/// options and non-CUSTOMDLC jobs instead of silently omitting their effects.
+pub fn install_project_milan_mod(
+    archive_path: &Path,
+    staging_root: &Path,
+    mut post_file_installed: impl FnMut(&str, &Path) -> Result<(), String>,
+) -> Result<ProjectMilanInstallResult, String> {
+    let (canonical, _) = checked_source(archive_path)?;
+    let format = detect_format(&canonical)?;
+    let (entries, components, has_delta, has_slash) = scan_entries(&canonical, format)?;
+    let plan = build_archive_mod_plan(&canonical, format, &entries, &components, has_delta, has_slash)?;
     let by_path: std::collections::HashMap<String, &EntryInfo> = entries.iter()
         .filter(|entry| !entry.is_directory && !entry.is_symlink)
         .map(|entry| (entry.path.to_ascii_lowercase(), entry))
