@@ -13,6 +13,20 @@ struct ProtocolVersion { major: u16, minor: u16 }
 #[derive(Deserialize)]
 struct ProtocolRange { major: u16, min_minor: u16, max_minor: u16 }
 #[derive(Deserialize)]
+struct InitializeRequest {
+    module_id: String,
+    module_version: String,
+    supported_protocols: Vec<ProtocolRange>,
+    host_version: String,
+}
+#[derive(Serialize)]
+struct InitializeResponse {
+    module_id: String,
+    module_version: String,
+    protocol: ProtocolVersion,
+    capabilities: Vec<String>,
+}
+#[derive(Deserialize)]
 struct Request {
     protocol: ProtocolVersion,
     id: u64,
@@ -39,36 +53,31 @@ fn dispatch(request: Request) -> Response {
         return failure(request.id, "protocol_mismatch", "Unsupported protocol major version");
     }
     match request.method.as_str() {
-        "initialize" => {
-            let init: Result<InitializeParams, _> = serde_json::from_value(request.params);
-            let Ok(init) = init else { return failure(request.id, "invalid_params", "Invalid initialize parameters"); };
-            let compatible = init.supported_protocols.iter().any(|range| range.major == PROTOCOL.major && range.min_minor <= PROTOCOL.minor && range.max_minor >= PROTOCOL.minor);
-            if init.module_id != MODULE_ID || !compatible {
-                return failure(request.id, "incompatible_host", "Host does not support this module identity or protocol version");
-            }
-            success(request.id, json!({
-                "module_id": MODULE_ID, "module_version": MODULE_VERSION, "protocol": PROTOCOL,
-                "capabilities": [
-                    "module.ui.describe", "mass_effect.install.inspect_existing",
-                    "mass_effect.install.discover_steam", "mass_effect.lmp.inspect",
-                    "mass_effect.update.check", "mass_effect.update.apply"
-                ]
-            }))
-        }
         "module.ui.describe" => success(request.id, json!({
-            "title": "Mass Effect Legendary Edition",
-            "platform": "linux",
-            "sections": [
-                {"id":"multiplayer","title":"Legendary Edition Multiplayer","description":"Install, inspect, repair and launch the LMP environment."},
-                {"id":"updates","title":"Updates","description":"Check for verified incremental updates and review changes before applying."},
-                {"id":"downloads","title":"Downloads","description":"Import LMP packages, Launcher Mod files and individual mod archives."},
-                {"id":"installed_mods","title":"Installed mods","description":"Review imported mods and their installation state."}
-            ],
-            "actions": [
-                {"id":"discover_steam","method":"mass_effect.install.discover_steam","label":"Find Steam installations"},
-                {"id":"inspect_existing","method":"mass_effect.install.inspect_existing","label":"Inspect existing installation"},
-                {"id":"inspect_lmp","method":"mass_effect.lmp.inspect","label":"Identify LMP installation and version"},
-                {"id":"check_updates","method":"mass_effect.update.check","label":"Check for updates"}
+            "schema_version": 1,
+            "module_id": MODULE_ID,
+            "screens": [
+                {
+                    "id": "installations",
+                    "title": "Installations",
+                    "nodes": [
+                        {"type":"text","id":"intro","text":"Find Mass Effect Legendary Edition through Steam, then inspect a selected game or LMP installation. Discovery is read-only."},
+                        {"type":"action","id":"discover-steam","label":"Find Steam installations","action":{"method":"mass_effect.install.discover_steam","params":{}}},
+                        {"type":"folder_picker","id":"game-path","label":"Mass Effect Legendary Edition folder","placeholder":"Select the game installation directory"},
+                        {"type":"action","id":"inspect-game","label":"Inspect selected game","action":{"method":"mass_effect.install.inspect_existing","params":{"path":{"$input":"game-path"}}}},
+                        {"type":"folder_picker","id":"lmp-path","label":"Standalone LMP folder","placeholder":"Select the LMP installation directory"},
+                        {"type":"action","id":"inspect-lmp","label":"Identify LMP and its version","action":{"method":"mass_effect.lmp.inspect","params":{"path":{"$input":"lmp-path"}}}}
+                    ]
+                },
+                {
+                    "id": "updates",
+                    "title": "LMP Updates",
+                    "nodes": [
+                        {"type":"text","id":"update-intro","text":"Check the classic ME3Tweaks incremental updater. Review the proposed file changes before approving an update."},
+                        {"type":"folder_picker","id":"update-path","label":"LMP mod directory","placeholder":"Select the installed mod directory containing ModDesc.ini"},
+                        {"type":"action","id":"check-updates","label":"Check for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}}
+                    ]
+                }
             ]
         })),
         "mass_effect.install.discover_steam" => {
@@ -147,20 +156,59 @@ fn dispatch(request: Request) -> Response {
     }
 }
 
-#[derive(Deserialize)]
-struct InitializeParams { module_id: String, supported_protocols: Vec<ProtocolRange> }
-
 fn main() {
     let stdin = io::stdin();
+    let mut lines = stdin.lock().lines();
     let mut stdout = io::BufWriter::new(io::stdout().lock());
-    for line in stdin.lock().lines() {
+
+    let Some(first_line) = lines.next() else { return; };
+    let Ok(first_line) = first_line else { return; };
+    if first_line.len() > MAX_LINE_BYTES { return; }
+    let Ok(init) = serde_json::from_str::<InitializeRequest>(&first_line) else {
+        eprintln!("Ferrum Core sent an invalid module initialization request");
+        return;
+    };
+    let compatible = init.supported_protocols.iter().any(|range| {
+        range.major == PROTOCOL.major
+            && range.min_minor <= PROTOCOL.minor
+            && range.max_minor >= PROTOCOL.minor
+    });
+    if init.module_id != MODULE_ID || init.module_version != MODULE_VERSION || !compatible {
+        eprintln!("Ferrum Core is incompatible with this Mass Effect module build");
+        return;
+    }
+    let initialize_response = InitializeResponse {
+        module_id: MODULE_ID.to_owned(),
+        module_version: MODULE_VERSION.to_owned(),
+        protocol: PROTOCOL,
+        capabilities: vec![
+            "module.ui.describe".into(),
+            "mass_effect.install.inspect_existing".into(),
+            "mass_effect.install.discover_steam".into(),
+            "mass_effect.lmp.inspect".into(),
+            "mass_effect.update.check".into(),
+            "mass_effect.update.apply".into(),
+        ],
+    };
+    if serde_json::to_writer(&mut stdout, &initialize_response).is_err()
+        || writeln!(&mut stdout).is_err()
+        || stdout.flush().is_err()
+    {
+        return;
+    }
+
+    for line in lines {
         let line = match line { Ok(line) => line, Err(_) => break };
         if line.len() > MAX_LINE_BYTES { break; }
         let response = match serde_json::from_str::<Request>(&line) {
             Ok(request) => dispatch(request),
             Err(error) => failure(0, "invalid_request", error.to_string()),
         };
-        if serde_json::to_writer(&mut stdout, &response).is_err() || writeln!(&mut stdout).is_err() { break; }
-        if stdout.flush().is_err() { break; }
+        if serde_json::to_writer(&mut stdout, &response).is_err()
+            || writeln!(&mut stdout).is_err()
+            || stdout.flush().is_err()
+        {
+            break;
+        }
     }
 }
