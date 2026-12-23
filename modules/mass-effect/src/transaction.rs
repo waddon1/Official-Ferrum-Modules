@@ -50,15 +50,17 @@ impl InstallTransaction {
         if parent_meta.file_type().is_symlink() || !parent_meta.is_dir() {
             return Err("installation parent must be a real directory".into());
         }
-        if let Ok(meta) = fs::symlink_metadata(target) {
-            if meta.file_type().is_symlink() || !meta.is_dir() {
+        let parent = parent.canonicalize()
+            .map_err(|e| format!("cannot resolve installation parent: {e}"))?;
+        let target = parent.join(name);
+        match fs::symlink_metadata(&target) {
+            Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
                 return Err("existing installation target must be a real directory".into());
             }
-        } else if target.exists() {
-            return Err("cannot safely inspect existing installation target".into());
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot inspect existing installation target: {error}")),
         }
-
-        let target = parent.join(name);
         let staging = allocate_sibling(&target, "staging")?;
         fs::create_dir(&staging)
             .map_err(|e| format!("cannot create installation staging directory {}: {e}", staging.display()))?;
