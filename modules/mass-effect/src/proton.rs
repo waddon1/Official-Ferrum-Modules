@@ -177,7 +177,25 @@ mod tests {
         let root = env::temp_dir().join(format!("ferrum-vdf-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join("config.vdf");
-        fs::write(&path, r#""InstallConfigStore" { "Software" { "Valve" { "Steam" { "CompatToolMapping" { "0" { "name" "proton_experimental" "config" "" } "1328670" { "name" "proton_10" "config" "" } } } } } }"#).unwrap();
+        fs::write(&path, r#"
+"InstallConfigStore"
+{
+  "Software"
+  {
+    "Valve"
+    {
+      "Steam"
+      {
+        "CompatToolMapping"
+        {
+          "0" { "name" "proton_experimental" "config" "" }
+          "1328670" { "name" "proton_10" "config" "" }
+        }
+      }
+    }
+  }
+}
+"#).unwrap();
         let map = read_compat_mapping(&path);
         assert_eq!(map.get("0").map(String::as_str), Some("proton_experimental"));
         assert_eq!(map.get(LMP_GAME_APP_ID).map(String::as_str), Some("proton_10"));
