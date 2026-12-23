@@ -35,13 +35,13 @@ Manual downloads and local archive imports are intended to work independently of
 The Mass Effect module now contains a Rust implementation of the ME3Tweaks classic updater-service workflow:
 
 - POSTs the classic update code to `https://me3tweaks.com/mods/updatecheck` and parses the upstream XML response.
-- Inventories files in the selected managed mod root and compares their MD5 hashes with the server manifest.
+- Reads the classic `ModDesc.ini` version and update code (or accepts explicit values), then inventories files in the selected managed mod root and compares their MD5 hashes with the server manifest.
 - Reuses matching local file content for moves, renames and duplicate files before downloading.
 - Calculates the actual incremental download size from the manifest's compressed payload sizes.
 - Downloads only required `.lzma` payloads, with a maximum of four concurrent transfers.
 - Verifies compressed payload size and MD5, decompresses the upstream LZMA stream, then verifies uncompressed size and MD5.
 - Preserves upstream timestamps, blacklisted-file handling and removal of files absent from the server manifest.
-- Stages downloads and local clones before applying them. Update application and obsolete-file removal require explicit user approval.
+- Stages downloads and local clones before applying them. Approval is bound to a fingerprint of the exact reviewed manifest and local file inventory; update application and obsolete-file removal require explicit user approval.
 
 The exact compatibility target and upstream source files are documented in [the updater compatibility specification](../../docs/mass-effect-me3tweaks-updater-compatibility.md).
 
