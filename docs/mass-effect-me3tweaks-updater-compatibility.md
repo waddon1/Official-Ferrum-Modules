@@ -38,7 +38,7 @@ Each `sourcefile` element carries its relative path as element text and attribut
 - `lzmahash`: MD5 of the compressed payload.
 - `size`: expected uncompressed byte size.
 - `lzmasize`: expected compressed payload byte size.
-- `timestamp`: optional file timestamp.
+- `timestamp`: optional .NET `DateTime` tick value, applied as the file's UTC last-write time (not a Unix timestamp).
 
 The response can also include `blacklistedfile` entries. Treat these as explicit obsolete-file instructions, subject to safe path validation and ownership rules.
 
@@ -79,7 +79,7 @@ The reference implementation downloads up to four payloads concurrently. It vali
 
 The updater service's LZMA payload format must be reproduced exactly. Its upload helper writes the five LZMA properties bytes, followed by an eight-byte size header, then the remaining compressed stream. The downloader/decompressor must be verified against real service payload fixtures; do not assume a generic .lzma container is interchangeable.
 
-After validation, each changed or cloned file is staged at its final relative path. The reference code applies staged files, removes obsolete files, and removes empty directories.
+After validation, each changed or cloned file is staged at its final relative path. The reference code applies staged files, removes files listed as blacklisted and any other installed files absent from the server file list, then removes empty directories. Ferrum must preserve this resulting file set while limiting deletion to the managed mod root and presenting removals for approval.
 
 ## Ferrum integration requirements
 
