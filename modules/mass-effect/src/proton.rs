@@ -25,11 +25,7 @@ pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
     // Multiple clients can coexist (for example native and Flatpak Steam).
     // Select the client that owns the actual LE3 installation, not simply the
     // first Steam directory found under HOME.
-    for steam_root in roots {
-        let libraries = steam_libraries(&steam_root);
-        let Some(steam_library) = find_game_library(&libraries, LMP_GAME_APP_ID) else {
-            continue;
-        };
+    for (steam_root, libraries, steam_library) in steam_installations_with_game(roots) {
         let config = read_compat_mapping(&steam_root.join("config/config.vdf"));
         let (tool, source) = if let Some((tool, source)) = selected_compat_tool(&config) {
             (tool.to_owned(), source)
@@ -95,6 +91,14 @@ fn steam_libraries(root: &Path) -> Vec<PathBuf> {
         }
     }
     paths
+}
+
+fn steam_installations_with_game(roots: Vec<PathBuf>) -> Vec<(PathBuf, Vec<PathBuf>, PathBuf)> {
+    roots.into_iter().filter_map(|steam_root| {
+        let libraries = steam_libraries(&steam_root);
+        let steam_library = find_game_library(&libraries, LMP_GAME_APP_ID)?;
+        Some((steam_root, libraries, steam_library))
+    }).collect()
 }
 
 fn quoted_pair(line: &str) -> Option<(String, String)> {
@@ -279,14 +283,10 @@ mod tests {
         fs::create_dir_all(second.join("steamapps")).unwrap();
         fs::write(first.join("steamapps/common/Proton - Experimental/proton"), b"#!/bin/sh").unwrap();
         fs::write(second.join("steamapps/appmanifest_1328670.acf"), b"").unwrap();
-        assert_eq!(
-            find_game_library(&steam_libraries(&first), LMP_GAME_APP_ID),
-            None
-        );
-        assert_eq!(
-            find_game_library(&steam_libraries(&second), LMP_GAME_APP_ID),
-            Some(second.clone())
-        );
+        let installations = steam_installations_with_game(vec![first, second.clone()]);
+        assert_eq!(installations.len(), 1);
+        assert_eq!(installations[0].0, second);
+        assert_eq!(installations[0].2, installations[0].0);
         fs::remove_dir_all(root).unwrap();
     }
 
