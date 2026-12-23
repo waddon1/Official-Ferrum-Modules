@@ -22,7 +22,7 @@
   "permissions": [
     {
       "permission": "read_game_directory",
-      "reason": "Discover Steam libraries and read the user-selected LE3 source or downloaded LMP package archive for inspection and installation planning."
+      "reason": "Discover Steam libraries and read the user-selected LE3 source installation or ME3Tweaks backup during installation planning."
     },
     {
       "permission": "write_game_directory",
