@@ -460,7 +460,7 @@ fn ensure_target_separate_from_sources(
 /// callback writes the vanilla database and restores user settings in upstream
 /// order, returning any additional required relative files it creates. These
 /// declared outputs must exist; optional system-specific extras remain in the
-/// context allowlist. Signed files and the complete tree are reverified after
+/// context allowlist. Manifest-declared files and the complete tree are reverified after
 /// those outputs are written. If any stage fails, the transaction is not
 /// published.
 pub fn execute_project_milan_install_transactionally<C, F, G>(
@@ -539,7 +539,7 @@ where
 /// The stage callback must write every operation's output beneath the supplied
 /// staging root and must not modify the source game, backup, or final target.
 /// Returning an error abandons staging and leaves any existing installation
-/// untouched. Publication is permitted only after the signed final-file list
+/// untouched. Publication is permitted only after the manifest-declared final-file list
 /// passes size, SHA-256, and optional MD5 verification.
 pub fn execute_install_transactionally<F>(
     target: impl AsRef<Path>,
