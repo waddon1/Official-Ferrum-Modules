@@ -90,7 +90,7 @@ pub fn build_project_milan_install_plan(
         .to_owned();
     let lower_name = mod_name.to_ascii_lowercase();
     if !(lower_name.contains("legendary edition multiplayer")
-        || lower_name.contains("project milan")
+        || lower_name.contains("milan")
         || lower_name == "lmp"
         || lower_name.starts_with("lmp ")) {
         return Err(format!("ModDesc name does not identify Project Milan/LMP: {mod_name}"));
