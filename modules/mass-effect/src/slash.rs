@@ -412,7 +412,7 @@ pub fn execute_supported_slash_operations_with_package_codec<C: crate::installer
             || !reopened_hash.eq_ignore_ascii_case(&patch.verification.destination_sha256) {
             return Err(format!("serialized slash package failed round-trip verification: {}", patch.filename));
         }
-        let destination = checked_path(staging_root, &patch.filename, false)?;
+        let destination = checked_path(staging_root, &patch.filename, true)?;
         let (temporary, mut output) = create_temporary_output(&destination, "package-patch")?;
         let written = (|| -> Result<(), String> {
             output.write_all(&serialized).map_err(|e| e.to_string())?;
@@ -538,6 +538,48 @@ pub fn execute_supported_raw_slash_operations(
         }
     }
     Ok(verified)
+}
+
+#[cfg(test)]
+mod package_slash_tests {
+    use super::*;
+    use crate::{install_plan::{FinalFileExpectation, SlashOperation, SlashPatchMode, SlashPatchOperation}, installer::{DeltaVerification, MilanPackageCodec}};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct IdentityCodec;
+    impl MilanPackageCodec for IdentityCodec {
+        fn decompress_package(&self, _path: &str, bytes: &[u8]) -> Result<Vec<u8>, String> { Ok(bytes.to_vec()) }
+        fn serialize_package(&self, _path: &str, bytes: &[u8], _compress: bool) -> Result<Vec<u8>, String> { Ok(bytes.to_vec()) }
+    }
+
+    #[test]
+    fn applies_package_slash_patch_and_verifies_final_file() {
+        let nonce=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("ferrum-slash-package-{}-{nonce}",std::process::id()));
+        let payload=root.join("payload"); let stage=root.join("stage");
+        fs::create_dir_all(payload.join("patches")).unwrap();
+        fs::create_dir_all(stage.join("BioGame")).unwrap();
+        fs::write(stage.join("BioGame/test.pcc"),b"abc").unwrap();
+        fs::write(payload.join("patches/test.jpd"),[0xA7,0xA6,b'x',b'y',b'z']).unwrap();
+        let operation=SlashOperation::Patch(SlashPatchOperation{
+            filename:"BioGame/test.pcc".into(),patch_path:PathBuf::from("patches/test.jpd"),
+            mode:SlashPatchMode::Package,compressed:true,source_file_size:3,
+            source_file_sha256:format!("{:x}",Sha256::digest(b"abc")),
+            verification:DeltaVerification{
+                source_size:3,source_sha256:format!("{:x}",Sha256::digest(b"abc")),
+                destination_size:3,destination_sha256:format!("{:x}",Sha256::digest(b"xyz")),
+            },
+        });
+        let final_files=vec![FinalFileExpectation{
+            filename:"BioGame/test.pcc".into(),size:3,
+            sha256:format!("{:x}",Sha256::digest(b"xyz")),md5:None,
+        }];
+        execute_supported_slash_operations_with_package_codec(
+            &[operation],&final_files,&IdentityCodec,&payload,&stage,
+        ).unwrap();
+        assert_eq!(fs::read(stage.join("BioGame/test.pcc")).unwrap(),b"xyz");
+        fs::remove_dir_all(root).unwrap();
+    }
 }
 
 #[cfg(test)]
