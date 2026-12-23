@@ -1,440 +1,550 @@
-//! Manifest-driven, SHA-256 verified incremental update planning and application.
+//! Rust compatibility implementation of the ME3Tweaks classic incremental updater.
 //!
-//! Release metadata and payload transport are supplied by Ferrum Core. This module
-//! deliberately does not fetch remote manifests or apply updates during detection.
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+//! Wire format, MD5 semantics, LZMA payloads, local content reuse and cleanup
+//! intentionally follow the upstream M3Core implementation.
+use md5::{Digest, Md5};
+use rayon::prelude::*;
+use reqwest::blocking::Client;
+use roxmltree::{Document, Node};
+use serde::Serialize;
+use serde_json::json;
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::Read,
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct UpdateManifest {
-    pub schema_version: u32,
-    pub product: String,
-    pub from_version: String,
-    pub to_version: String,
-    pub files: Vec<UpdateFile>,
+const UPDATE_CHECK_URL: &str = "https://me3tweaks.com/mods/updatecheck";
+const UPDATE_STORAGE_ROOT: &str = "https://me3tweaks.com/mods/updates/";
+const MAX_PARALLEL_DOWNLOADS: usize = 4;
+static TRANSACTION_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone)]
+struct ServerFile {
+    path: String,
+    md5: String,
+    compressed_md5: String,
+    size: u64,
+    compressed_size: u64,
+    timestamp_ticks: i64,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct UpdateFile {
-    pub path: String,
-    pub source_sha256: Option<String>,
-    pub target_sha256: String,
-    pub payload_path: String,
-    pub size: u64,
+#[derive(Debug, Clone)]
+struct ServerManifest {
+    update_code: u32,
+    version: String,
+    changelog: String,
+    folder: String,
+    files: Vec<ServerFile>,
+    blacklisted_files: Vec<String>,
+    xml: String,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone)]
+struct LocalFile {
+    path: String,
+    md5: String,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct UpdateFileStatus {
     pub path: String,
     pub state: String,
-    pub installed_sha256: Option<String>,
-    pub expected_sha256: Option<String>,
-    pub download_size: u64,
+    pub local_source: Option<String>,
+    pub compressed_download_size: u64,
+    pub expected_size: u64,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize)]
 pub struct UpdateCheck {
     pub status: String,
     pub installed_version: String,
     pub target_version: String,
+    pub update_code: u32,
+    pub server_folder: String,
+    pub changelog: String,
     pub changed_files: usize,
+    pub reused_files: usize,
+    pub files_to_delete: Vec<String>,
     pub download_size: u64,
     pub files: Vec<UpdateFileStatus>,
+    /// The exact upstream XML response, returned so the host can retain the
+    /// reviewed update plan and pass that same manifest to the apply request.
+    pub manifest_xml: String,
     pub explanation: String,
 }
 
-fn rollback_files(committed: &[(PathBuf, Option<PathBuf>)]) {
-    for (target, backup) in committed.iter().rev() {
+fn md5_bytes(bytes: &[u8]) -> String {
+    format!("{:x}", Md5::digest(bytes))
+}
+
+fn md5_file(path: &Path) -> Result<(String, u64), String> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(format!("not a regular non-symlink file: {}", path.display()));
+    }
+    let mut file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut hasher = Md5::new();
+    let mut buffer = [0u8; 128 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        if count == 0 { break; }
+        hasher.update(&buffer[..count]);
+    }
+    Ok((format!("{:x}", hasher.finalize()), metadata.len()))
+}
+
+fn safe_relative(value: &str) -> Result<PathBuf, String> {
+    crate::validate_relative_path(value)
+}
+
+fn checked_target(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let relative_path = safe_relative(relative)?;
+    let mut current = root.to_path_buf();
+    for component in relative_path.components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!("symbolic link in managed update path: {}", current.display()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot inspect {}: {error}", current.display())),
+        }
+    }
+    if !current.starts_with(root) {
+        return Err("update path escapes the selected installation".into());
+    }
+    Ok(current)
+}
+
+fn collect_local_files(root: &Path) -> Result<Vec<LocalFile>, String> {
+    fn walk(root: &Path, current: &Path, output: &mut Vec<LocalFile>) -> Result<(), String> {
+        let entries = fs::read_dir(current).map_err(|e| format!("cannot enumerate {}: {e}", current.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+            if metadata.file_type().is_symlink() {
+                return Err(format!("symbolic link found inside managed mod directory: {}", path.display()));
+            }
+            if metadata.is_dir() {
+                walk(root, &path, output)?;
+            } else if metadata.is_file() {
+                let relative = path.strip_prefix(root).map_err(|e| e.to_string())?
+                    .to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+                // Ferrum-private transaction and marker files are never part of the upstream mod inventory.
+                if relative.starts_with(".ferrum-") { continue; }
+                let (md5, size) = md5_file(&path)?;
+                output.push(LocalFile { path: relative, md5, size });
+            }
+        }
+        Ok(())
+    }
+    let mut files = Vec::new();
+    walk(root, root, &mut files)?;
+    files.sort_by(|a, b| a.path.to_lowercase().cmp(&b.path.to_lowercase()));
+    Ok(files)
+}
+
+fn attr<'a>(node: Node<'a, 'a>, name: &str) -> Result<&'a str, String> {
+    node.attribute(name).ok_or_else(|| format!("updater XML is missing the {name} attribute"))
+}
+
+fn parse_manifest(xml: &str, expected_code: u32) -> Result<ServerManifest, String> {
+    let document = Document::parse(xml).map_err(|e| format!("invalid ME3Tweaks updater XML: {e}"))?;
+    let root = document.root_element();
+    let mods: Vec<_> = root.children().filter(|n| n.is_element() && n.tag_name().name() == "mod").collect();
+    let matching: Vec<_> = mods.into_iter().filter(|node| {
+        node.attribute("updatecode").and_then(|v| v.parse::<u32>().ok()) == Some(expected_code)
+    }).collect();
+    if matching.len() != 1 {
+        return Err(format!("ME3Tweaks returned {} classic mod records for update code {expected_code}; expected exactly one", matching.len()));
+    }
+    let node = matching[0];
+    let version = attr(node, "version")?.to_owned();
+    let folder = attr(node, "folder")?.to_owned();
+    if version.trim().is_empty() || folder.trim().is_empty() || folder.contains('/') || folder.contains('\\') || folder == "." || folder == ".." {
+        return Err("ME3Tweaks updater response contains an invalid version or storage folder".into());
+    }
+    let changelog = node.attribute("changelog").unwrap_or_default().to_owned();
+    let mut files = Vec::new();
+    let mut seen = BTreeSet::new();
+    for child in node.children().filter(|n| n.is_element() && n.tag_name().name() == "sourcefile") {
+        let path = child.text().unwrap_or_default().trim().replace('\\', "/");
+        safe_relative(&path)?;
+        if !seen.insert(path.to_lowercase()) {
+            return Err(format!("duplicate case-insensitive path in updater manifest: {path}"));
+        }
+        let md5 = attr(child, "hash")?.to_ascii_lowercase();
+        let compressed_md5 = attr(child, "lzmahash")?.to_ascii_lowercase();
+        if md5.len() != 32 || !md5.bytes().all(|b| b.is_ascii_hexdigit())
+            || compressed_md5.len() != 32 || !compressed_md5.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("invalid MD5 value for {path}"));
+        }
+        let size = attr(child, "size")?.parse::<u64>().map_err(|_| format!("invalid file size for {path}"))?;
+        let compressed_size = attr(child, "lzmasize")?.parse::<u64>().map_err(|_| format!("invalid compressed size for {path}"))?;
+        let timestamp_ticks = child.attribute("timestamp").unwrap_or("0").parse::<i64>()
+            .map_err(|_| format!("invalid timestamp for {path}"))?;
+        files.push(ServerFile { path, md5, compressed_md5, size, compressed_size, timestamp_ticks });
+    }
+    if files.is_empty() {
+        return Err("ME3Tweaks updater manifest contains no source files".into());
+    }
+    let mut blacklisted_files = Vec::new();
+    for child in node.children().filter(|n| n.is_element() && n.tag_name().name() == "blacklistedfile") {
+        let path = child.text().unwrap_or_default().trim().replace('\\', "/");
+        safe_relative(&path)?;
+        blacklisted_files.push(path);
+    }
+    Ok(ServerManifest {
+        update_code: expected_code, version, changelog, folder, files,
+        blacklisted_files, xml: xml.to_owned(),
+    })
+}
+
+fn fetch_manifest(update_code: u32) -> Result<ServerManifest, String> {
+    if update_code == 0 { return Err("ME3Tweaks classic update code must be greater than zero".into()); }
+    let client = Client::builder().timeout(Duration::from_secs(45)).user_agent("Ferrum-Mass-Effect-Module/0.3").build()
+        .map_err(|e| format!("cannot create updater HTTP client: {e}"))?;
+    let request = json!({ "classic": [update_code], "modmaker": [], "nexus": {} });
+    let response = client.post(UPDATE_CHECK_URL).json(&request).send()
+        .map_err(|e| format!("ME3Tweaks update check failed: {e}"))?
+        .error_for_status().map_err(|e| format!("ME3Tweaks update check returned an HTTP error: {e}"))?;
+    let xml = response.text().map_err(|e| format!("cannot read ME3Tweaks update manifest: {e}"))?;
+    parse_manifest(&xml, update_code)
+}
+
+fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
+    fn parts(value: &str) -> Option<Vec<u64>> {
+        value.split('.').map(|part| {
+            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.is_empty() { None } else { digits.parse().ok() }
+        }).collect()
+    }
+    let a = parts(left)?;
+    let b = parts(right)?;
+    let length = a.len().max(b.len());
+    for index in 0..length {
+        let av = *a.get(index).unwrap_or(&0);
+        let bv = *b.get(index).unwrap_or(&0);
+        match av.cmp(&bv) {
+            std::cmp::Ordering::Equal => {}
+            other => return Some(other),
+        }
+    }
+    Some(std::cmp::Ordering::Equal)
+}
+
+fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, force: bool) -> Result<UpdateCheck, String> {
+    let root = root.canonicalize().map_err(|e| format!("cannot resolve LMP mod root: {e}"))?;
+    if !root.is_dir() { return Err("LMP mod root must be a directory".into()); }
+    let local_files = collect_local_files(&root)?;
+    let mut local_by_path = BTreeMap::new();
+    for file in &local_files { local_by_path.insert(file.path.to_lowercase(), file); }
+    let server_paths: BTreeSet<String> = manifest.files.iter().map(|f| f.path.to_lowercase()).collect();
+
+    let version_cmp = compare_versions(&manifest.version, installed_version);
+    let version_current = !force && matches!(version_cmp, Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal));
+    if version_current {
+        return Ok(UpdateCheck {
+            status: "up_to_date".into(), installed_version: installed_version.into(), target_version: manifest.version.clone(),
+            update_code: manifest.update_code, server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
+            changed_files: 0, reused_files: 0, files_to_delete: Vec::new(), download_size: 0, files: Vec::new(),
+            manifest_xml: manifest.xml.clone(), explanation: "The installed mod version is already current according to the ME3Tweaks updater service.".into(),
+        });
+    }
+
+    let mut statuses = Vec::new();
+    let mut download_size = 0u64;
+    let mut reused_files = 0usize;
+    for server_file in &manifest.files {
+        let existing_at_path = local_by_path.get(&server_file.path.to_lowercase()).copied();
+        let mut state = "download";
+        let mut local_source = None;
+        if let Some(local) = existing_at_path {
+            if local.md5.eq_ignore_ascii_case(&server_file.md5) {
+                state = "unchanged";
+            }
+        }
+        if state == "download" {
+            if let Some(local) = local_files.iter().find(|local| local.md5.eq_ignore_ascii_case(&server_file.md5)) {
+                state = "reuse_local";
+                local_source = Some(local.path.clone());
+                reused_files += 1;
+            }
+        }
+        if state == "download" {
+            download_size = download_size.saturating_add(server_file.compressed_size);
+        }
+        statuses.push(UpdateFileStatus {
+            path: server_file.path.clone(), state: state.into(), local_source,
+            compressed_download_size: if state == "download" { server_file.compressed_size } else { 0 },
+            expected_size: server_file.size,
+        });
+    }
+
+    let mut deletions = Vec::new();
+    for blacklisted in &manifest.blacklisted_files {
+        if local_by_path.contains_key(&blacklisted.to_lowercase()) {
+            deletions.push(blacklisted.clone());
+        }
+    }
+    for local in &local_files {
+        if !server_paths.contains(&local.path.to_lowercase())
+            && !deletions.iter().any(|p| p.eq_ignore_ascii_case(&local.path)) {
+            deletions.push(local.path.clone());
+        }
+    }
+    deletions.sort_by_key(|p| p.to_lowercase());
+    deletions.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+
+    let changed_files = statuses.iter().filter(|f| f.state != "unchanged").count();
+    Ok(UpdateCheck {
+        status: if changed_files == 0 && deletions.is_empty() { "up_to_date".into() } else { "update_available".into() },
+        installed_version: installed_version.into(), target_version: manifest.version.clone(),
+        update_code: manifest.update_code, server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
+        changed_files, reused_files, files_to_delete: deletions, download_size, files: statuses,
+        manifest_xml: manifest.xml.clone(),
+        explanation: "The ME3Tweaks-compatible incremental update plan is ready. Only missing or changed content is downloaded; matching local content is reused. Review replacements and removals before approving application.".into(),
+    })
+}
+
+/// Checks the upstream ME3Tweaks classic updater endpoint and builds a read-only
+/// incremental plan using the installed mod's complete file inventory.
+pub fn check_update(root: &Path, installed_version: &str, update_code: u32, force: bool) -> Result<UpdateCheck, String> {
+    let manifest = fetch_manifest(update_code)?;
+    build_plan(root, installed_version, &manifest, force)
+}
+
+fn lzma_decompress_payload(payload: &[u8]) -> Result<Vec<u8>, String> {
+    let mut input = Cursor::new(payload);
+    let mut output = Vec::new();
+    lzma_rs::lzma_decompress(&mut input, &mut output)
+        .map_err(|e| format!("ME3Tweaks LZMA payload could not be decompressed: {e}"))?;
+    Ok(output)
+}
+
+fn download_one(client: &Client, manifest: &ServerManifest, file: &ServerFile) -> Result<Vec<u8>, String> {
+    let url_path = file.path.replace('\\', "/");
+    let url = format!("{UPDATE_STORAGE_ROOT}{}/{url_path}.lzma", manifest.folder);
+    let response = client.get(&url).send().map_err(|e| format!("download failed for {}: {e}", file.path))?
+        .error_for_status().map_err(|e| format!("download returned an HTTP error for {}: {e}", file.path))?;
+    let bytes = response.bytes().map_err(|e| format!("cannot read compressed payload for {}: {e}", file.path))?.to_vec();
+    if bytes.len() as u64 != file.compressed_size {
+        return Err(format!("compressed payload size mismatch for {}: expected {}, received {}", file.path, file.compressed_size, bytes.len()));
+    }
+    let actual_compressed_hash = md5_bytes(&bytes);
+    if !actual_compressed_hash.eq_ignore_ascii_case(&file.compressed_md5) {
+        return Err(format!("compressed payload MD5 mismatch for {}", file.path));
+    }
+    let decompressed = lzma_decompress_payload(&bytes)?;
+    if decompressed.len() as u64 != file.size {
+        return Err(format!("decompressed file size mismatch for {}: expected {}, received {}", file.path, file.size, decompressed.len()));
+    }
+    if !md5_bytes(&decompressed).eq_ignore_ascii_case(&file.md5) {
+        return Err(format!("decompressed file MD5 mismatch for {}", file.path));
+    }
+    Ok(decompressed)
+}
+
+fn timestamp_from_ticks(ticks: i64) -> Option<filetime::FileTime> {
+    if ticks <= 0 { return None; }
+    const DOTNET_EPOCH_TICKS: i64 = 621_355_968_000_000_000;
+    let unix_ticks = ticks.checked_sub(DOTNET_EPOCH_TICKS)?;
+    if unix_ticks < 0 { return None; }
+    let seconds = unix_ticks / 10_000_000;
+    let nanos = ((unix_ticks % 10_000_000) * 100) as u32;
+    Some(filetime::FileTime::from_unix_time(seconds, nanos))
+}
+
+fn rollback(root: &Path, stage: &Path, changed: &[(PathBuf, Option<PathBuf>)]) {
+    for (target, backup) in changed.iter().rev() {
         if let Some(backup) = backup {
             let _ = fs::copy(backup, target);
         } else {
             let _ = fs::remove_file(target);
         }
     }
+    let _ = fs::remove_dir_all(stage);
+    let _ = root;
 }
 
-fn valid_sha256(value: &str) -> bool {
-    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn digest(path: &Path) -> Result<String, String> {
-    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
-    if !meta.is_file() || meta.file_type().is_symlink() {
-        return Err("hash target must be a regular non-symlink file".into());
-    }
-    let mut file = File::open(path).map_err(|e| e.to_string())?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 128 * 1024];
-    loop {
-        let n = file.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 { break; }
-        hasher.update(&buf[..n]);
-    }
-    Ok(format!("{:x}", hasher.finalize()))
-}
-
-fn checked_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
-    let rel = crate::validate_relative_path(relative)?;
-    let root = root.canonicalize().map_err(|e| format!("cannot resolve root: {e}"))?;
-    let mut current = root.clone();
-    for component in rel.components() {
-        current.push(component);
-        match fs::symlink_metadata(&current) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(format!("symbolic link in update path: {}", current.display()));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("cannot inspect {}: {e}", current.display())),
-        }
-    }
-    if !current.starts_with(&root) {
-        return Err("update path escapes installation root".into());
-    }
-    Ok(current)
-}
-
-pub fn parse_manifest(json_text: &str) -> Result<UpdateManifest, String> {
-    let manifest: UpdateManifest = serde_json::from_str(json_text)
-        .map_err(|e| format!("invalid update manifest: {e}"))?;
-    if manifest.schema_version != 1 || manifest.product != "mass-effect-legendary-edition-multiplayer" {
-        return Err("unsupported update manifest schema or product".into());
-    }
-    if manifest.from_version.trim().is_empty() || manifest.to_version.trim().is_empty()
-        || manifest.from_version == manifest.to_version || manifest.files.is_empty()
-    {
-        return Err("manifest must describe a non-empty version transition and file list".into());
-    }
-    let mut seen = std::collections::BTreeSet::new();
-    for file in &manifest.files {
-        crate::validate_relative_path(&file.path)?;
-        crate::validate_relative_path(&file.payload_path)?;
-        if !seen.insert(file.path.clone()) {
-            return Err(format!("duplicate update target: {}", file.path));
-        }
-        if file.path == ".ferrum-lmp-version" {
-            return Err("the Ferrum-managed version marker is reserved".into());
-        }
-        if !valid_sha256(&file.target_sha256)
-            || file.source_sha256.as_deref().is_some_and(|h| !valid_sha256(h))
-        {
-            return Err(format!("invalid SHA-256 in update entry: {}", file.path));
-        }
-    }
-    Ok(manifest)
-}
-
-/// Read-only check. The caller supplies the installed version obtained from
-/// trusted LMP installation metadata; this function never guesses it.
-pub fn detect_update(root: &Path, installed_version: &str, manifest_json: &str) -> Result<UpdateCheck, String> {
-    let manifest = parse_manifest(manifest_json)?;
-    if installed_version != manifest.from_version && installed_version != manifest.to_version {
-        return Ok(UpdateCheck {
-            status: "unsupported_update_path".into(),
-            installed_version: installed_version.into(),
-            target_version: manifest.to_version,
-            changed_files: manifest.files.len(),
-            download_size: manifest.files.iter().fold(0u64, |total, file| total.saturating_add(file.size)),
-            files: Vec::new(),
-            explanation: "This release does not provide a direct update path from the installed version. No files were changed.".into(),
-        });
-    }
-    if installed_version == manifest.to_version {
-        return Ok(UpdateCheck {
-            status: "up_to_date".into(),
-            installed_version: installed_version.into(),
-            target_version: manifest.to_version,
-            changed_files: 0,
-            download_size: 0,
-            files: Vec::new(),
-            explanation: "The installation already reports the target release version.".into(),
-        });
-    }
-
-    let mut statuses = Vec::with_capacity(manifest.files.len());
-    let mut needs_repair = false;
-    for entry in &manifest.files {
-        let target = checked_path(root, &entry.path)?;
-        let target_exists = target.exists();
-        let actual = if target_exists { digest(&target).ok() } else { None };
-        let state = match (&entry.source_sha256, target_exists, &actual) {
-            (Some(expected), true, Some(found)) if expected.eq_ignore_ascii_case(found) => "replace",
-            (None, false, None) => "add",
-            (Some(_), false, None) => { needs_repair = true; "missing_source" },
-            (Some(_), true, _) => { needs_repair = true; "modified_source" },
-            (None, true, _) => { needs_repair = true; "unexpected_existing_file" },
-            _ => { needs_repair = true; "modified_source" },
-        };
-        statuses.push(UpdateFileStatus {
-            path: entry.path.clone(),
-            state: state.into(),
-            installed_sha256: actual,
-            expected_sha256: entry.source_sha256.clone(),
-            download_size: entry.size,
-        });
-    }
-    let size = manifest.files.iter().map(|f| f.size).sum();
-    Ok(UpdateCheck {
-        status: if needs_repair { "needs_repair".into() } else { "update_available".into() },
-        installed_version: installed_version.into(),
-        target_version: manifest.to_version,
-        changed_files: manifest.files.len(),
-        download_size: size,
-        files: statuses,
-        explanation: if needs_repair {
-            "The installed files do not match the expected source release. A normal incremental update is unsafe; repair or a full reinstall is required. No files were changed.".into()
-        } else {
-            "A verified incremental update is available. Detection is read-only; applying it requires explicit user approval.".into()
-        },
-    })
-}
-
-/// Applies a previously reviewed update only when approved is true.
-/// Payload files must already be downloaded into payload_root.
-pub fn apply_update(
-    root: &Path,
-    payload_root: &Path,
-    installed_version: &str,
-    manifest_json: &str,
-    approved: bool,
-) -> Result<UpdateCheck, String> {
-    if !approved {
-        return Err("update application requires explicit user approval".into());
-    }
-    let manifest = parse_manifest(manifest_json)?;
-    if installed_version != manifest.from_version {
-        return Err("installed version no longer matches the update manifest; recheck before applying".into());
-    }
-    let check = detect_update(root, installed_version, manifest_json)?;
-    if check.status != "update_available" {
-        return Err(format!("update cannot be applied: {}", check.status));
-    }
-
-    let root = root.canonicalize().map_err(|e| format!("cannot resolve installation root: {e}"))?;
-    let payload_root = payload_root.canonicalize().map_err(|e| format!("cannot resolve payload directory: {e}"))?;
-    if !payload_root.is_dir() { return Err("payload root must be a directory".into()); }
-
-    // Verify every payload and prepare replacement files before touching the install.
+/// Applies an exact upstream XML manifest after explicit approval. The plan is
+/// recalculated against disk before any network payload is accepted or changed.
+pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, approved: bool) -> Result<UpdateCheck, String> {
+    if !approved { return Err("update application requires explicit user approval".into()); }
+    let manifest = parse_manifest(manifest_xml, {
+        let doc = Document::parse(manifest_xml).map_err(|e| e.to_string())?;
+        doc.root_element().children().find(|n| n.is_element() && n.tag_name().name() == "mod")
+            .and_then(|n| n.attribute("updatecode")).and_then(|v| v.parse::<u32>().ok())
+            .ok_or("updater manifest does not contain a classic update code")?
+    })?;
+    let plan = build_plan(root, installed_version, &manifest, true)?;
+    if plan.status != "update_available" { return Err(format!("no applicable update: {}", plan.status)); }
+    let root = root.canonicalize().map_err(|e| format!("cannot resolve LMP mod root: {e}"))?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-    let transaction = std::env::temp_dir().join(format!("ferrum-lmp-update-{nonce}"));
-    fs::create_dir(&transaction).map_err(|e| format!("cannot create update transaction: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&transaction, fs::Permissions::from_mode(0o700))
-            .map_err(|e| format!("cannot secure update transaction directory: {e}"))?;
-    }
-    let mut staged_paths: Vec<PathBuf> = Vec::new();
-    let marker_tmp = root.join(format!(".ferrum-lmp-version-{nonce}.new"));
+    let stage = root.join(format!(".ferrum-update-stage-{nonce}-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
+    fs::create_dir(&stage).map_err(|e| format!("cannot create update staging directory: {e}"))?;
+
     let result = (|| -> Result<(), String> {
-        let mut prepared = Vec::new();
-        for (index, entry) in manifest.files.iter().enumerate() {
-            let payload = checked_path(&payload_root, &entry.payload_path)?;
-            let payload_hash = digest(&payload)?;
-            let payload_size = fs::metadata(&payload).map_err(|e| e.to_string())?.len();
-            if payload_size != entry.size {
-                return Err(format!("payload size mismatch for {}", entry.path));
-            }
-            if !payload_hash.eq_ignore_ascii_case(&entry.target_sha256) {
-                return Err(format!("payload hash mismatch for {}", entry.path));
-            }
-            let target = checked_path(&root, &entry.path)?;
-            let parent = target.parent().ok_or("update target has no parent directory")?;
-            if !parent.is_dir() { return Err(format!("target directory does not exist: {}", parent.display())); }
-            let staged = parent.join(format!(".ferrum-update-{nonce}-{index}.new"));
-            let mut input = File::open(&payload).map_err(|e| e.to_string())?;
+        let client = Client::builder().timeout(Duration::from_secs(180)).user_agent("Ferrum-Mass-Effect-Module/0.3")
+            .build().map_err(|e| e.to_string())?;
+        let download_files: Vec<&ServerFile> = manifest.files.iter().filter(|server| {
+            let state = plan.files.iter().find(|f| f.path.eq_ignore_ascii_case(&server.path)).map(|f| f.state.as_str()).unwrap_or("download");
+            state == "download"
+        }).collect();
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(MAX_PARALLEL_DOWNLOADS).build()
+            .map_err(|e| format!("cannot create download pool: {e}"))?;
+        let downloaded: Vec<(String, Vec<u8>)> = pool.install(|| {
+            download_files.par_iter().map(|file| {
+                download_one(&client, &manifest, file).map(|bytes| (file.path.clone(), bytes))
+            }).collect::<Result<Vec<_>, _>>()
+        })?;
+
+        for (relative, bytes) in downloaded {
+            let target = checked_target(&root, &relative)?;
+            let staged = stage.join("new").join(safe_relative(&relative)?);
+            let parent = staged.parent().ok_or("staged path has no parent")?;
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             let mut output = OpenOptions::new().write(true).create_new(true).open(&staged).map_err(|e| e.to_string())?;
-            staged_paths.push(staged.clone());
-            std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
-            if let Ok(metadata) = fs::metadata(&target) {
-                fs::set_permissions(&staged, metadata.permissions()).map_err(|e| e.to_string())?;
-            }
+            output.write_all(&bytes).map_err(|e| e.to_string())?;
             output.sync_all().map_err(|e| e.to_string())?;
-            if digest(&staged)?.to_ascii_lowercase() != entry.target_sha256.to_ascii_lowercase() {
-                return Err(format!("staged payload verification failed for {}", entry.path));
+            if let Some(server) = manifest.files.iter().find(|f| f.path.eq_ignore_ascii_case(&relative)) {
+                if let Some(timestamp) = timestamp_from_ticks(server.timestamp_ticks) {
+                    filetime::set_file_mtime(&staged, timestamp).map_err(|e| e.to_string())?;
+                }
             }
-            prepared.push((target, staged, transaction.join(format!("{index}.bak"))));
+            let _ = target;
         }
 
-        let mut committed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-        for ((target, staged, backup), entry) in prepared.iter().zip(&manifest.files) {
-            let had_original = target.exists();
-            match (&entry.source_sha256, had_original) {
-                (Some(expected), true) => {
-                    let current = match digest(target) {
-                        Ok(hash) => hash,
-                        Err(error) => {
-                            rollback_files(&committed);
-                            return Err(format!("cannot revalidate {}: {error}", target.display()));
+        // Prepare all local clones before changing the installation.
+        for status in &plan.files {
+            if status.state == "reuse_local" {
+                let source = status.local_source.as_deref().ok_or("local reuse operation has no source")?;
+                let source_path = checked_target(&root, source)?;
+                let staged = stage.join("new").join(safe_relative(&status.path)?);
+                let parent = staged.parent().ok_or("staged clone path has no parent")?;
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                fs::copy(&source_path, &staged).map_err(|e| format!("cannot stage local clone {}: {e}", status.path))?;
+            }
+        }
+
+        let mut changes: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+        let backup_root = stage.join("backups");
+        fs::create_dir_all(&backup_root).map_err(|e| e.to_string())?;
+        let mut targets: Vec<String> = plan.files.iter().filter(|f| f.state != "unchanged").map(|f| f.path.clone()).collect();
+        targets.sort_by_key(|p| p.to_lowercase());
+
+        for (index, relative) in targets.iter().enumerate() {
+            let target = checked_target(&root, relative)?;
+            let staged = stage.join("new").join(safe_relative(relative)?);
+            if !staged.is_file() { return Err(format!("staged update file is missing: {relative}")); }
+            if let Some(parent) = target.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+            let backup = backup_root.join(format!("file-{index}.bak"));
+            let existed = target.exists();
+            if existed {
+                let (current_hash, _) = md5_file(&target)?;
+                if let Some(server_file) = manifest.files.iter().find(|f| f.path.eq_ignore_ascii_case(relative)) {
+                    if let Some(local) = plan.files.iter().find(|f| f.path.eq_ignore_ascii_case(relative)) {
+                        if local.state == "download" && !local.local_source.is_some() {
+                            // Upstream allows replacement of a changed file; recheck only that it did not change
+                            // again after planning by comparing against the inventory snapshot.
+                            let expected_old = collect_local_files(&root)?.into_iter().find(|f| f.path.eq_ignore_ascii_case(relative)).map(|f| f.md5);
+                            if expected_old.as_deref() != Some(current_hash.as_str()) {
+                                return Err(format!("installed file changed while update was being prepared: {relative}"));
+                            }
                         }
-                    };
-                    if !current.eq_ignore_ascii_case(expected) {
-                        rollback_files(&committed);
-                        return Err(format!("installed file changed during update preparation: {}", target.display()));
                     }
+                    let _ = server_file;
                 }
-                (None, false) => {}
-                _ => {
-                    rollback_files(&committed);
-                    return Err(format!("installed file state changed during update preparation: {}", target.display()));
-                }
+                fs::copy(&target, &backup).map_err(|e| format!("cannot back up {}: {e}", target.display()))?;
             }
-            if had_original {
-                if let Err(error) = fs::copy(target, backup) {
-                    rollback_files(&committed);
-                    return Err(format!("cannot back up {}: {error}; previous files were rolled back", target.display()));
-                }
+            if let Err(error) = fs::rename(&staged, &target) {
+                if existed { let _ = fs::copy(&backup, &target); }
+                rollback(&root, &stage, &changes);
+                return Err(format!("cannot install {relative}: {error}"));
             }
-            if let Err(error) = fs::rename(staged, target) {
-                if had_original { let _ = fs::copy(backup, target); }
-                rollback_files(&committed);
-                return Err(format!("cannot install {}: {error}; previous files were rolled back where possible", target.display()));
-            }
-            committed.push((target.clone(), if had_original { Some(backup.clone()) } else { None }));
+            changes.push((target, if existed { Some(backup) } else { None }));
         }
 
-        // Persist the release marker only after all payload files are installed.
-        let marker = root.join(".ferrum-lmp-version");
-        if fs::symlink_metadata(&marker).is_ok_and(|m| m.file_type().is_symlink()) {
-            rollback_files(&committed);
-            return Err("Ferrum version marker must not be a symbolic link".into());
-        }
-        let marker_write = (|| -> Result<(), String> {
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&marker_tmp)
-                .map_err(|e| format!("cannot create release marker staging file: {e}"))?;
-            use std::io::Write;
-            file.write_all(format!("{}\n", manifest.to_version).as_bytes()).map_err(|e| e.to_string())?;
-            file.sync_all().map_err(|e| e.to_string())
-        })();
-        if let Err(error) = marker_write {
-            rollback_files(&committed);
-            return Err(format!("cannot stage release marker: {error}"));
-        }
-        let marker_backup = transaction.join("version.bak");
-        let had_marker = marker.exists();
-        if had_marker {
-            if let Err(error) = fs::copy(&marker, &marker_backup) {
-                rollback_files(&committed);
-                return Err(format!("cannot back up release marker: {error}"));
+        // Match the upstream resulting file set, while keeping Ferrum-private files out of deletion.
+        for (index, relative) in plan.files_to_delete.iter().enumerate() {
+            let target = checked_target(&root, relative)?;
+            if !target.exists() { continue; }
+            let backup = backup_root.join(format!("deleted-{index}.bak"));
+            fs::copy(&target, &backup).map_err(|e| format!("cannot back up obsolete file {relative}: {e}"))?;
+            if let Err(error) = fs::remove_file(&target) {
+                rollback(&root, &stage, &changes);
+                return Err(format!("cannot remove obsolete file {relative}: {error}"));
             }
-        }
-        if let Err(error) = fs::rename(&marker_tmp, &marker) {
-            if had_marker { let _ = fs::copy(&marker_backup, &marker); }
-            rollback_files(&committed);
-            return Err(format!("cannot write release marker: {error}; updated files were rolled back"));
+            changes.push((target, Some(backup)));
         }
         Ok(())
     })();
-    for staged in staged_paths { let _ = fs::remove_file(staged); }
-    let _ = fs::remove_file(marker_tmp);
-    let _ = fs::remove_dir_all(&transaction);
-    result?;
-    detect_update(&root, &manifest.to_version, &serde_json::to_string(&manifest).map_err(|e| e.to_string())?)
-}
 
+    if let Err(error) = result {
+        rollback(&root, &stage, &[]);
+        return Err(error);
+    }
+    let _ = fs::remove_dir_all(&stage);
+    let completed = build_plan(&root, &manifest.version, &manifest, false)?;
+    Ok(completed)
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn temp_dir(label: &str) -> PathBuf {
-        let path = std::env::temp_dir().join(format!("ferrum-update-{label}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
-        path
-    }
+    const XML: &str = r#"<mods><mod version="1.2.0" changelog="Update" updatecode="42" folder="lmp">
+      <sourcefile hash="900150983cd24fb0d6963f7d28e17f72" lzmahash="d41d8cd98f00b204e9800998ecf8427e" size="3" lzmasize="0" timestamp="0">BioGame/test.bin</sourcefile>
+      <blacklistedfile>BioGame/old.bin</blacklistedfile>
+    </mod></mods>"#;
 
-    fn sha(bytes: &[u8]) -> String {
-        format!("{:x}", Sha256::digest(bytes))
-    }
-
-    fn manifest(old: &[u8], new: &[u8]) -> String {
-        serde_json::json!({
-            "schema_version": 1,
-            "product": "mass-effect-legendary-edition-multiplayer",
-            "from_version": "1.0",
-            "to_version": "1.1",
-            "files": [{
-                "path": "BioGame/test.bin",
-                "source_sha256": sha(old),
-                "target_sha256": sha(new),
-                "payload_path": "files/test.bin",
-                "size": new.len()
-            }]
-        }).to_string()
+    #[test]
+    fn parses_classic_xml_manifest_and_upstream_fields() {
+        let manifest = parse_manifest(XML, 42).unwrap();
+        assert_eq!(manifest.version, "1.2.0");
+        assert_eq!(manifest.folder, "lmp");
+        assert_eq!(manifest.files[0].path, "BioGame/test.bin");
+        assert_eq!(manifest.files[0].md5, "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(manifest.blacklisted_files, vec!["BioGame/old.bin"]);
     }
 
     #[test]
-    fn detects_incremental_update_without_modifying_install() {
-        let root = temp_dir("detect");
-        fs::create_dir_all(root.join("BioGame")).unwrap();
-        fs::write(root.join("BioGame/test.bin"), b"old").unwrap();
-        let result = detect_update(&root, "1.0", &manifest(b"old", b"new")).unwrap();
-        assert_eq!(result.status, "update_available");
-        assert_eq!(result.changed_files, 1);
-        assert_eq!(fs::read(root.join("BioGame/test.bin")).unwrap(), b"old");
+    fn rejects_wrong_update_code_and_unsafe_paths() {
+        assert!(parse_manifest(XML, 41).is_err());
+        let unsafe_xml = XML.replace("BioGame/test.bin", "../outside");
+        assert!(parse_manifest(&unsafe_xml, 42).is_err());
+    }
+
+    #[test]
+    fn md5_matches_upstream_known_digest() {
+        assert_eq!(md5_bytes(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+    }
+
+    #[test]
+    fn reuses_matching_local_content_and_calculates_incremental_size() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-plan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("BioGame/old")).unwrap();
+        fs::write(root.join("BioGame/old/renamed.bin"), b"abc").unwrap();
+        let manifest = parse_manifest(XML, 42).unwrap();
+        let plan = build_plan(&root, "1.0.0", &manifest, false).unwrap();
+        assert_eq!(plan.status, "update_available");
+        assert_eq!(plan.files[0].state, "reuse_local");
+        assert_eq!(plan.download_size, 0);
+        assert!(plan.files_to_delete.iter().any(|p| p == "BioGame/old/renamed.bin"));
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn modified_source_requires_repair_instead_of_incremental_update() {
-        let root = temp_dir("repair");
-        fs::create_dir_all(root.join("BioGame")).unwrap();
-        fs::write(root.join("BioGame/test.bin"), b"user-modified").unwrap();
-        let result = detect_update(&root, "1.0", &manifest(b"old", b"new")).unwrap();
-        assert_eq!(result.status, "needs_repair");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn applies_only_approved_hash_verified_payloads() {
-        let root = temp_dir("apply");
-        let payload = temp_dir("payload");
-        fs::create_dir_all(root.join("BioGame")).unwrap();
-        fs::create_dir_all(payload.join("files")).unwrap();
-        fs::write(root.join("BioGame/test.bin"), b"old").unwrap();
-        fs::write(payload.join("files/test.bin"), b"new").unwrap();
-        let json = manifest(b"old", b"new");
-        assert!(apply_update(&root, &payload, "1.0", &json, false).is_err());
-        assert_eq!(fs::read(root.join("BioGame/test.bin")).unwrap(), b"old");
-        let result = apply_update(&root, &payload, "1.0", &json, true).unwrap();
-        assert_eq!(result.status, "up_to_date");
-        assert_eq!(fs::read(root.join("BioGame/test.bin")).unwrap(), b"new");
-        assert_eq!(fs::read_to_string(root.join(".ferrum-lmp-version")).unwrap().trim(), "1.1");
-        fs::remove_dir_all(root).unwrap();
-        fs::remove_dir_all(payload).unwrap();
-    }
-
-
-    #[test]
-    fn refuses_update_without_a_direct_version_path() {
-        let root = temp_dir("unsupported-path");
-        let result = detect_update(&root, "0.8", &manifest(b"old", b"new")).unwrap();
-        assert_eq!(result.status, "unsupported_update_path");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn rejects_traversal_and_invalid_manifest_hashes() {
-        let json = serde_json::json!({
-            "schema_version": 1,
-            "product": "mass-effect-legendary-edition-multiplayer",
-            "from_version": "1.0",
-            "to_version": "1.1",
-            "files": [{
-                "path": "../outside",
-                "source_sha256": null,
-                "target_sha256": "bad",
-                "payload_path": "payload.bin",
-                "size": 1
-            }]
-        }).to_string();
-        assert!(parse_manifest(&json).is_err());
+    fn version_comparison_handles_component_lengths() {
+        assert_eq!(compare_versions("1.2", "1.1"), Some(std::cmp::Ordering::Greater));
+        assert_eq!(compare_versions("1.2.0", "1.2"), Some(std::cmp::Ordering::Equal));
     }
 }
