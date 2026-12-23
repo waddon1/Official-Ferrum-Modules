@@ -145,10 +145,11 @@ fn steam_root_candidates() -> Vec<PathBuf> {
 
 fn parse_vdf_quoted_value(line: &str, key: &str) -> Option<String> {
     let trimmed = line.trim();
-    let mut parts = trimmed.split('"').filter(|part| !part.is_empty());
-    let found_key = parts.next()?;
+    let after_key = trimmed.strip_prefix('"')?;
+    let (found_key, rest) = after_key.split_once('"')?;
     if found_key != key { return None; }
-    let value = parts.next()?;
+    let after_value_quote = rest.trim_start().strip_prefix('"')?;
+    let (value, _) = after_value_quote.split_once('"')?;
     Some(value.replace("\\\\", "\\"))
 }
 
