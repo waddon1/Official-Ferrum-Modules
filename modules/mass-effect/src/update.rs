@@ -67,7 +67,8 @@ fn split_moddesc_list(value: Option<&String>) -> Vec<String> {
 }
 
 fn moddesc_relative(directory: &str, file: &str) -> Result<String, String> {
-    let directory = directory.trim().replace('\\', "/").trim_matches('/');
+    let directory = directory.trim().replace('\\', "/");
+    let directory = directory.trim_matches('/');
     let file = file.trim().replace('\\', "/").trim_start_matches("./").to_owned();
     let relative = if directory.is_empty() || directory == "." { file } else { format!("{directory}/{file}") };
     safe_relative(&relative)?;
@@ -626,7 +627,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
         .filter(|n| n.is_element() && n.tag_name().name() == "mod")
         .find_map(|n| n.attribute("updatecode").and_then(|v| v.parse::<u32>().ok()))
         .ok_or("updater manifest does not contain a classic update code")?;
-    let manifest = parse_manifest(manifest_xml, code)?;
+    let _reviewed_manifest = parse_manifest(manifest_xml, code)?;
     // Re-fetch before applying so a stale or caller-forged manifest cannot silently
     // replace the server's currently published update plan after approval.
     let current_manifest = fetch_manifest(code)?;
