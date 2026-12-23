@@ -470,7 +470,7 @@ where
     crate::installer::apply_verified_raw_delta(&mut source_xml, patch, &mut patched_xml, expected)?;
     let encoded = compress_tlk_xml_v1(codec, patched_xml.get_ref())?;
     let round_trip_xml = decompress_tlk_xml_v1(codec, &encoded)?;
-    if round_trip_xml != *patched_xml.get_ref() {
+    if round_trip_xml.as_slice() != patched_xml.get_ref().as_slice() {
         return Err("re-encoded TLK does not preserve the patched canonical tlk-xml-v1 document".into());
     }
     Ok(encoded)
