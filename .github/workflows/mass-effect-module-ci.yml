@@ -67,10 +67,12 @@ jobs:
         run: bash tools/lec-bridge/prepare-lec.sh
       - name: Publish self-contained LEC bridge
         run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r win-x64 --self-contained true -o /tmp/ferrum-lec-bridge
+      - name: Build portable LEC verifier
+        run: dotnet build tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -o /tmp/ferrum-lec-bridge-portable
       - name: Verify Rust VDB2 output with pinned LEC
         run: |
-          dotnet /tmp/ferrum-lec-bridge/Ferrum.LecBridge.dll vdb2-verify --input "$RUNNER_TEMP/vdb2-md5.bin"
-          dotnet /tmp/ferrum-lec-bridge/Ferrum.LecBridge.dll vdb2-verify --input "$RUNNER_TEMP/vdb2-sha256.bin"
+          dotnet /tmp/ferrum-lec-bridge-portable/Ferrum.LecBridge.dll vdb2-verify --input "$RUNNER_TEMP/vdb2-md5.bin"
+          dotnet /tmp/ferrum-lec-bridge-portable/Ferrum.LecBridge.dll vdb2-verify --input "$RUNNER_TEMP/vdb2-sha256.bin"
       - name: Assemble Ferrum module package
         run: |
           mkdir -p dist/mass-effect/bin dist/mass-effect/share/licenses
