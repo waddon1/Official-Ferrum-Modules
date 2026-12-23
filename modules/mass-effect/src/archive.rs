@@ -487,6 +487,211 @@ pub fn list_imports() -> Result<Vec<PackageImport>, String> {
     Ok(imports)
 }
 
+/// Result of installing the Project Milan custom-DLC component into an
+/// unpublished LMP staging tree.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectMilanInstallResult {
+    pub mod_name: String,
+    pub mod_version: Option<String>,
+    pub installed_file_count: usize,
+    pub splash_installed: bool,
+    pub mod_outputs: Vec<String>,
+}
+
+fn checked_install_destination(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let relative = ferrum_mass_effect_module::installer::validate_manifest_path(relative)?;
+    let root_meta = fs::symlink_metadata(root)
+        .map_err(|e| format!("cannot inspect LMP staging root: {e}"))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err("LMP staging root must be an existing real directory".into());
+    }
+    let components: Vec<_> = relative.components().collect();
+    let mut current = root.to_path_buf();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        let last = index + 1 == components.len();
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!("ModInstaller output traverses a symbolic link: {}", current.display()));
+            }
+            Ok(metadata) if !last && !metadata.is_dir() => {
+                return Err(format!("ModInstaller output parent is not a directory: {}", current.display()));
+            }
+            Ok(metadata) if last && !metadata.is_file() => {
+                return Err(format!("ModInstaller output is not a regular file: {}", current.display()));
+            }
+            Ok(_) => {}
+            Err(error) if !last && error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current).map_err(|e| format!("cannot create ModInstaller output directory {}: {e}", current.display()))?;
+            }
+            Err(error) if last && error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot inspect ModInstaller output {}: {error}", current.display())),
+        }
+    }
+    Ok(current)
+}
+
+fn write_mod_output(
+    staging_root: &Path,
+    relative: &str,
+    bytes: &[u8],
+    mut post_file_installed: Option<&mut dyn FnMut(&str, &Path) -> Result<(), String>>,
+) -> Result<(), String> {
+    let destination = checked_install_destination(staging_root, relative)?;
+    let parent = destination.parent().ok_or("ModInstaller output has no parent directory")?;
+    let mut temporary = None;
+    for _ in 0..128 {
+        let sequence = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".ferrum-modinstall-{}-{sequence}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(format!("cannot write ModInstaller output {relative}: {error}"));
+                }
+                temporary = Some(candidate);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("cannot create ModInstaller output staging file: {error}")),
+        }
+    }
+    let temporary = temporary.ok_or("cannot allocate a unique ModInstaller output staging file")?;
+    if let Err(error) = fs::rename(&temporary, &destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot publish ModInstaller output {relative}: {error}"));
+    }
+    if let Some(callback) = post_file_installed.as_mut() {
+        callback(relative, &destination)?;
+    }
+    Ok(())
+}
+
+/// Install the Project Milan custom-DLC component using the supported
+/// ModDesc/CUSTOMDLC mapping semantics. The caller supplies an unpublished
+/// transaction staging root. The callback is invoked after each ModInstaller
+/// file is written, matching the upstream slash callback.
+///
+/// This initial native implementation deliberately fails closed on alternate
+/// options and non-CUSTOMDLC jobs instead of silently omitting their effects.
+pub fn install_project_milan_mod(
+    archive_path: &Path,
+    staging_root: &Path,
+    mut post_file_installed: impl FnMut(&str, &Path) -> Result<(), String>,
+) -> Result<ProjectMilanInstallResult, String> {
+    let (canonical, _) = checked_source(archive_path)?;
+    let format = detect_format(&canonical)?;
+    let (entries, components, has_delta, has_slash) = scan_entries(&canonical, format)?;
+    if !has_delta || !has_slash {
+        return Err("Project Milan archive is missing its MilanDelta or slash manifest".into());
+    }
+    let lmp_descriptors: Vec<_> = components.iter().filter(|component| component.kind == "lmp").collect();
+    if lmp_descriptors.len() != 1 {
+        return Err(format!("expected exactly one Project Milan ModDesc, found {}", lmp_descriptors.len()));
+    }
+    let descriptor_path = &lmp_descriptors[0].descriptor_path;
+    let descriptor_entry = entries.iter().find(|entry| entry.path.eq_ignore_ascii_case(descriptor_path))
+        .ok_or("Project Milan ModDesc entry is missing from the archive index")?;
+    let descriptor_bytes = match format {
+        ArchiveFormat::SevenZip => {
+            let mut archive = ArchiveReader::open(&canonical, Password::empty())
+                .map_err(|e| format!("cannot reopen Project Milan 7z archive: {e}"))?;
+            archive.read_file(&descriptor_entry.archive_name)
+                .map_err(|e| format!("cannot read Project Milan ModDesc: {e}"))?
+        }
+        ArchiveFormat::Zip => {
+            let file = File::open(&canonical).map_err(|e| format!("cannot reopen Project Milan ZIP archive: {e}"))?;
+            let mut archive = ZipArchive::new(file).map_err(|e| format!("cannot reopen ZIP central directory: {e}"))?;
+            let mut entry = archive.by_name(&descriptor_entry.archive_name)
+                .map_err(|e| format!("cannot read Project Milan ModDesc: {e}"))?;
+            let mut bytes = Vec::with_capacity(entry.size() as usize);
+            entry.take(MAX_MODDESC_BYTES + 1).read_to_end(&mut bytes)
+                .map_err(|e| format!("cannot extract Project Milan ModDesc: {e}"))?;
+            if bytes.len() as u64 > MAX_MODDESC_BYTES {
+                return Err("Project Milan ModDesc exceeds the 2 MiB safety limit".into());
+            }
+            bytes
+        }
+    };
+    let descriptor_text = String::from_utf8(descriptor_bytes)
+        .map_err(|_| "Project Milan ModDesc is not valid UTF-8".to_string())?;
+    let archive_files: Vec<(String, u64)> = entries.iter()
+        .filter(|entry| !entry.is_directory && !entry.is_symlink)
+        .map(|entry| (entry.path.clone(), entry.size))
+        .collect();
+    let plan = ferrum_mass_effect_module::mod_installer::build_project_milan_install_plan(
+        descriptor_path, &descriptor_text, &archive_files,
+    )?;
+    let by_path: std::collections::HashMap<String, &EntryInfo> = entries.iter()
+        .filter(|entry| !entry.is_directory && !entry.is_symlink)
+        .map(|entry| (entry.path.to_ascii_lowercase(), entry))
+        .collect();
+
+    let mut installed = 0usize;
+    match format {
+        ArchiveFormat::SevenZip => {
+            let mut archive = ArchiveReader::open(&canonical, Password::empty())
+                .map_err(|e| format!("cannot reopen Project Milan 7z archive: {e}"))?;
+            for output in &plan.files {
+                let entry = by_path.get(&output.source_path.to_ascii_lowercase())
+                    .ok_or_else(|| format!("ModInstaller source disappeared from archive: {}", output.source_path))?;
+                let bytes = archive.read_file(&entry.archive_name)
+                    .map_err(|e| format!("cannot extract ModInstaller source {}: {e}", output.source_path))?;
+                if bytes.len() as u64 != output.size {
+                    return Err(format!("ModInstaller source size changed: {}", output.source_path));
+                }
+                write_mod_output(staging_root, &output.destination_path, &bytes, Some(&mut post_file_installed))?;
+                installed += 1;
+            }
+            if let Some(splash) = &plan.splash_source_path {
+                let entry = by_path.get(&splash.to_ascii_lowercase())
+                    .ok_or_else(|| format!("Project Milan splash source disappeared: {splash}"))?;
+                let bytes = archive.read_file(&entry.archive_name)
+                    .map_err(|e| format!("cannot extract Project Milan splash: {e}"))?;
+                write_mod_output(staging_root, "BioGame/Splash/PC/splash.bmp", &bytes, None)?;
+            }
+        }
+        ArchiveFormat::Zip => {
+            let file = File::open(&canonical).map_err(|e| format!("cannot reopen Project Milan ZIP archive: {e}"))?;
+            let mut archive = ZipArchive::new(file).map_err(|e| format!("cannot reopen ZIP central directory: {e}"))?;
+            for output in &plan.files {
+                let entry = by_path.get(&output.source_path.to_ascii_lowercase())
+                    .ok_or_else(|| format!("ModInstaller source disappeared from archive: {}", output.source_path))?;
+                let mut source = archive.by_name(&entry.archive_name)
+                    .map_err(|e| format!("cannot open ModInstaller source {}: {e}", output.source_path))?;
+                let mut bytes = Vec::with_capacity(usize::try_from(output.size.min(64 * 1024 * 1024)).unwrap_or(0));
+                source.read_to_end(&mut bytes)
+                    .map_err(|e| format!("cannot extract ModInstaller source {}: {e}", output.source_path))?;
+                if bytes.len() as u64 != output.size {
+                    return Err(format!("ModInstaller source size changed: {}", output.source_path));
+                }
+                write_mod_output(staging_root, &output.destination_path, &bytes, Some(&mut post_file_installed))?;
+                installed += 1;
+            }
+            if let Some(splash) = &plan.splash_source_path {
+                let entry = by_path.get(&splash.to_ascii_lowercase())
+                    .ok_or_else(|| format!("Project Milan splash source disappeared: {splash}"))?;
+                let mut source = archive.by_name(&entry.archive_name)
+                    .map_err(|e| format!("cannot open Project Milan splash: {e}"))?;
+                let mut bytes = Vec::new();
+                source.read_to_end(&mut bytes)
+                    .map_err(|e| format!("cannot extract Project Milan splash: {e}"))?;
+                write_mod_output(staging_root, "BioGame/Splash/PC/splash.bmp", &bytes, None)?;
+            }
+        }
+    }
+
+    let mut mod_outputs: Vec<String> = plan.mod_outputs.into_iter().collect();
+    mod_outputs.sort();
+    Ok(ProjectMilanInstallResult {
+        mod_name: plan.mod_name,
+        mod_version: plan.mod_version,
+        installed_file_count: installed,
+        splash_installed: plan.splash_source_path.is_some(),
+        mod_outputs,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
