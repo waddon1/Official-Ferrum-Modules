@@ -248,7 +248,7 @@ mod tests {
         let plan = build_project_milan_install_plan("LMP/ModDesc.ini", MODDESC, &files).unwrap();
         assert_eq!(plan.mod_name, "Legendary Edition Multiplayer");
         assert_eq!(plan.mod_version.as_deref(), Some("1.1"));
-        assert_eq!(plan.files.len(), 2);
+        assert_eq!(plan.files.len(), 3);
         assert!(plan.files.iter().any(|file| file.destination_path == "BioGame/DLC/DLC_MOD_ProjectMilan/BioGame.pcc"));
         assert!(plan.files.iter().any(|file| file.destination_path == "BioGame/DLC/DLC_MOD_ProjectMilan/CookedPCConsole/BIOP_MP_Common.pcc"));
         assert_eq!(plan.splash_source_path.as_deref(), Some("LMP/MilanSplash/splash.bmp"));
