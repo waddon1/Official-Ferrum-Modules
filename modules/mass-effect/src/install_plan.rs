@@ -93,7 +93,7 @@ pub struct FinalFileExpectation {
     pub md5: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct DeltaManifest {
     milan: bool,
     version: f64,
@@ -110,6 +110,7 @@ struct DeltaEntry {
     sourcehash: String,
     destsize: u64,
     desthash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     format: Option<String>,
 }
 
@@ -169,6 +170,7 @@ struct FinalEntry {
     filename: String,
     size: u64,
     hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     md5: Option<String>,
 }
 #[derive(Serialize)]
