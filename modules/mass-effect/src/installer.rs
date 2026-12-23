@@ -387,7 +387,7 @@ fn validate_unique_output(path: &str, outputs: &mut HashSet<String>) -> Result<(
     Ok(())
 }
 
-/// Verify the signed Project Milan manifests and every referenced patch/payload
+/// Verify the upstream Project Milan manifest digests and every referenced patch/payload
 /// file. This is a read-only preflight; it does not inspect or modify the game.
 pub fn preflight_milan_delta(milan_delta_root: &Path) -> Result<ManifestPreflight, String> {
     let delta_path = safe_file_path(milan_delta_root, "manifest.json", "MilanDelta manifest")?;
