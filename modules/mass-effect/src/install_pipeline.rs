@@ -261,6 +261,84 @@ pub fn execute_post_install_slash_stages(
     Ok(())
 }
 
+/// Inputs required to execute the supported Project Milan file and mod stages.
+pub struct MilanInstallExecutionContext<'a, C> {
+    pub plan: &'a MilanInstallPlan,
+    pub schedule: &'a crate::install_plan::SlashExecutionSchedule,
+    pub resolved_copies: &'a crate::copy_manifest::ResolvedCopyPlan,
+    pub codec: &'a C,
+    pub game_root: &'a Path,
+    pub backup_root: Option<&'a Path>,
+    pub database: &'a crate::source::VanillaDatabase,
+    pub manifest_root: &'a Path,
+    pub slash_payload_root: &'a Path,
+    pub lmp_archive_path: &'a Path,
+    pub extra_unchecked: &'a [&'a str],
+    pub mem_marker: &'a [u8],
+    pub capabilities: ExecutionCapabilities,
+}
+
+/// Run the supported fresh-install workflow as one directory transaction:
+/// resolved CopyManifest files, MilanDelta/licensee, inline slash builds and
+/// base-file patches, Project Milan ModInstaller with its post-file callback,
+/// deferred slash builds/deletions, caller-supplied game finalization, then
+/// signed final-file verification and publication.
+///
+/// The finalizer is where linker merging, AutoTOC, Bink bypass, vanilla
+/// database generation and other remaining upstream game-target operations
+/// must be performed. If any stage fails, the transaction is not published.
+pub fn execute_project_milan_install_transactionally<C, F>(
+    target: impl AsRef<Path>,
+    context: MilanInstallExecutionContext<'_, C>,
+    finalize: F,
+) -> Result<(InstallCommit, crate::archive::ProjectMilanInstallResult), String>
+where
+    C: crate::installer::MilanPackageCodec,
+    F: FnOnce(&Path, &MilanInstallPlan) -> Result<(), String>,
+{
+    let mut mod_install_result = None;
+    let commit = execute_install_transactionally(
+        target,
+        context.plan,
+        context.capabilities,
+        |staging_root, plan| {
+            execute_scheduled_base_file_stages(
+                plan,
+                context.schedule,
+                context.resolved_copies,
+                context.codec,
+                context.game_root,
+                context.backup_root,
+                context.database,
+                context.manifest_root,
+                context.slash_payload_root,
+                staging_root,
+                context.extra_unchecked,
+                context.mem_marker,
+            )?;
+            let mod_result = install_project_milan_mod_with_slash_callback(
+                context.lmp_archive_path,
+                context.schedule,
+                context.codec,
+                context.slash_payload_root,
+                staging_root,
+            )?;
+            execute_post_install_slash_stages(
+                context.schedule,
+                context.slash_payload_root,
+                context.game_root,
+                staging_root,
+            )?;
+            finalize(staging_root, plan)?;
+            mod_install_result = Some(mod_result);
+            Ok(())
+        },
+    )?;
+    let mod_result = mod_install_result
+        .ok_or("Project Milan ModInstaller stage did not produce an installation result")?;
+    Ok((commit, mod_result))
+}
+
 /// Execute a fully prepared Milan plan inside one directory transaction.
 ///
 /// Capability validation happens before a staging directory is created.
