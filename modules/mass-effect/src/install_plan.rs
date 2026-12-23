@@ -220,7 +220,10 @@ fn verify_manifest_signature<T: Serialize>(body: &T, signature: &str, label: &st
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ExecutionCapabilities {
+    /// True only when the production LEC package codec is available.
     pub package_codec: bool,
+    /// True only when the complete TLK XML decode/patch/re-encode delta path
+    /// is wired and fixture-validated; native codec primitives alone do not qualify.
     pub tlk_xml_v1_codec: bool,
     pub lmp_licensee_conversion: bool,
     pub project_milan_mod_installer: bool,
