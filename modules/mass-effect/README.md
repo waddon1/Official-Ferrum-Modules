@@ -30,19 +30,13 @@ Planned delivery order:
 
 Manual downloads and local archive imports are intended to work independently of Nexus account/API access.
 
-## Incremental update workflow
+## Incremental update compatibility
 
-Ferrum Core supplies a release manifest and downloads its payload files. The module does not scrape release pages, contact Nexus, or perform network requests itself.
+The current updater code is a prototype and is **not yet compatible** with ME3Tweaks. It must be replaced with a Rust implementation of their classic incremental updater, preserving the upstream update-check request, XML response, update-code and server-folder fields, MD5 hashes, local file reuse, LZMA payload format, four-way downloads, size/hash verification, timestamps and obsolete-file handling.
 
-The manifest is JSON with schema version 1 and product identifier `mass-effect-legendary-edition-multiplayer`. It declares an exact source version, target version, and a list of changed files. Each entry contains a safe installation-relative target path, the expected source SHA-256 (null only for a new file), the target SHA-256, a payload-relative path, and byte size.
+The full compatibility specification is in [the ME3Tweaks updater compatibility document](../../docs/mass-effect-me3tweaks-updater-compatibility.md).
 
-- `mass_effect.update.check` compares the installed version and source hashes with the manifest. It is read-only and reports `update_available`, `up_to_date`, `needs_repair`, or `unsupported_update_path`.
-- `mass_effect.update.apply` requires `approved: true`, a previously reviewed manifest, and a local payload directory. It verifies all payload hashes and stages replacement files before changing the installation.
-- The updater refuses traversal paths, symlinked targets/payloads, duplicate targets, unexpected source-file states and mismatched hashes.
-- Only files listed in the manifest are downloaded/replaced; unchanged files are left alone. The module writes `.ferrum-lmp-version` after successful application.
-- The updater currently supports verified whole-file replacements of changed files. Binary JPatch/pkgdelta/TFC reconstruction, remote download/resume/chunk transport, signed-manifest authenticity, full-install repair and robust crash-recovery journaling are not implemented yet.
-
-Update detection never applies changes. Ferrum Core must display the proposed version, files and download size and obtain explicit user approval before invoking apply. The manifest must come from a trusted release source; SHA-256 validates payload integrity but does not authenticate who published the manifest.
+Ferrum's explicit approval and filesystem safety requirements remain in force. The updater must stage and validate the complete update before changing the installation, and obsolete-file deletion must be restricted to verified managed files inside the selected mod root.
 
 ## Build and test
 
@@ -61,7 +55,7 @@ cargo build --release --manifest-path modules/mass-effect/Cargo.toml
 - Selected installation roots are canonicalised before inspection; symlinked files are not accepted as game executables or required directories.
 - Archive-relative paths reject absolute paths, traversal components and backslashes.
 - Upstream-compatible updater fields use MD5 exactly where ME3Tweaks requires it; SHA-256 may be supplementary but must not replace upstream hashes.
-- No network, delete, full-repair or launch capability is currently exposed. Update writes are limited to the approved manifest-driven workflow.
+- The current updater prototype is not production-ready or ME3Tweaks-compatible. The replacement must retain explicit approval, path traversal protection, symlink checks, staging and rollback.
 
 ## Protocol
 
