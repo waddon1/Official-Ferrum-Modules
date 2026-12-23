@@ -175,7 +175,7 @@ mod tests {
 
     #[test]
     fn delete_skips_source_bytes() {
-        assert_eq!(run(b"abcdef", &[ESC, DEL, 2, ESC, EQL, 3]).unwrap(), b"cdef");
+        assert_eq!(run(b"abcdef", &[ESC, DEL, 2, ESC, EQL, 2]).unwrap(), b"cdef");
     }
 
     #[test]
