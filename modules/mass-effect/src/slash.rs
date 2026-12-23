@@ -1,4 +1,5 @@
 //! Project Milan slash build execution for raw file assembly.
+use md5::Md5;
 use sha2::{Digest, Sha256};
 use std::{fs::{self, File, OpenOptions}, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
 
@@ -375,7 +376,25 @@ pub fn execute_supported_raw_slash_operations(
         size: file.size,
         sha256: file.sha256.clone(),
     }).collect::<Vec<_>>();
-    verify_slash_final_files(&expected, staging_root)
+    let verified = verify_slash_final_files(&expected, staging_root)?;
+    for file in final_files {
+        if let Some(expected_md5) = &file.md5 {
+            let path = checked_path(staging_root, &file.filename, true)?;
+            let mut input = File::open(&path).map_err(|e| format!("cannot open final file for MD5 verification: {e}"))?;
+            let mut hasher = Md5::new();
+            let mut buffer = [0u8; 65536];
+            loop {
+                let count = input.read(&mut buffer).map_err(|e| format!("cannot hash final file {}: {e}", file.filename))?;
+                if count == 0 { break; }
+                hasher.update(&buffer[..count]);
+            }
+            let actual = format!("{:x}", hasher.finalize());
+            if !actual.eq_ignore_ascii_case(expected_md5) {
+                return Err(format!("final-file MD5 mismatch for {}", file.filename));
+            }
+        }
+    }
+    Ok(verified)
 }
 
 #[cfg(test)]
