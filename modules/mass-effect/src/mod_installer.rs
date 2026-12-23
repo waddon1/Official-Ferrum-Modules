@@ -242,6 +242,7 @@ mod tests {
             ("LMP/ModDesc.ini".into(), 128),
             ("LMP/ProjectMilan/BioGame.pcc".into(), 1024),
             ("LMP/ProjectMilan/Default.sfar".into(), 2048),
+            ("LMP/ProjectMilan/CookedPCConsole/BIOP_MP_Common.pcc".into(), 4096),
             ("LMP/MilanSplash/splash.bmp".into(), 256),
         ];
         let plan = build_project_milan_install_plan("LMP/ModDesc.ini", MODDESC, &files).unwrap();
@@ -249,6 +250,7 @@ mod tests {
         assert_eq!(plan.mod_version.as_deref(), Some("1.1"));
         assert_eq!(plan.files.len(), 2);
         assert!(plan.files.iter().any(|file| file.destination_path == "BioGame/DLC/DLC_MOD_ProjectMilan/BioGame.pcc"));
+        assert!(plan.files.iter().any(|file| file.destination_path == "BioGame/DLC/DLC_MOD_ProjectMilan/CookedPCConsole/BIOP_MP_Common.pcc"));
         assert_eq!(plan.splash_source_path.as_deref(), Some("LMP/MilanSplash/splash.bmp"));
         assert!(plan.mod_outputs.contains("biogame/splash/pc/splash.bmp"));
     }
