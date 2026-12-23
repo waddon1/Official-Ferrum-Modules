@@ -206,7 +206,11 @@ pub fn verify_final_state(
             .map_err(|e| format!("unsafe final-state path {}: {e}", item.filename))?;
         let full_path = staging_root.join(relative);
         match fs::symlink_metadata(&full_path) {
-            Ok(_) => expected.push(item.clone()),
+            Ok(_) => {
+                let mut normalized = item.clone();
+                normalized.filename = item.filename.replace('\\', "/");
+                expected.push(normalized);
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound
                 && crate::copy_manifest::is_optional_localization(&item.filename) => {}
             Err(error) => return Err(format!("cannot inspect expected final-state file {}: {error}", item.filename)),
@@ -259,6 +263,40 @@ mod tests {
             sha256: format!("{:x}", Sha256::digest(bytes)),
             md5: Some(format!("{:x}", Md5::digest(bytes))),
         }
+    }
+
+    #[test]
+    fn verifies_complete_final_state_and_rejects_unexpected_files() {
+        let root = temp_root();
+        fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
+        fs::write(root.join("expected.bin"), b"expected").unwrap();
+        fs::write(root.join("Binaries/Win64/bink2w64.dll"), b"excluded").unwrap();
+        let expected = vec![
+            expectation("expected.bin", b"expected"),
+            expectation("BioGame/CookedPCConsole/Voice_FRA.pcc", b"optional missing"),
+            expectation("Binaries/Win64/bink2w64.dll", b"excluded"),
+        ];
+        let verified = verify_final_state(&root, &expected, &[]).unwrap();
+        assert_eq!(verified.len(), 1);
+        fs::write(root.join("unexpected.bin"), b"unexpected").unwrap();
+        assert!(verify_final_state(&root, &expected, &[]).unwrap_err().contains("unexpected file"));
+        assert!(verify_final_state(&root, &expected, &["unexpected.bin".into()]).is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_directory_in_final_state_tree() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root();
+        fs::create_dir_all(&root).unwrap();
+        let outside = root.with_extension("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("hidden.bin"), b"hidden").unwrap();
+        symlink(&outside, root.join("linked")).unwrap();
+        assert!(verify_final_state(&root, &[expectation("expected.bin", b"missing")], &[]).is_err());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
     }
 
     #[test]
