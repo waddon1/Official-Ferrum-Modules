@@ -9,6 +9,7 @@ pub mod transaction;
 pub mod install_plan;
 pub mod licensee;
 pub mod delta_executor;
+pub mod copy_manifest;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
