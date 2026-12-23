@@ -30,13 +30,22 @@ Planned delivery order:
 
 Manual downloads and local archive imports are intended to work independently of Nexus account/API access.
 
-## Incremental update compatibility
+## ME3Tweaks incremental updater
 
-The current updater code is a prototype and is **not yet compatible** with ME3Tweaks. It must be replaced with a Rust implementation of their classic incremental updater, preserving the upstream update-check request, XML response, update-code and server-folder fields, MD5 hashes, local file reuse, LZMA payload format, four-way downloads, size/hash verification, timestamps and obsolete-file handling.
+The Mass Effect module now contains a Rust implementation of the ME3Tweaks classic updater-service workflow:
 
-The full compatibility specification is in [the ME3Tweaks updater compatibility document](../../docs/mass-effect-me3tweaks-updater-compatibility.md).
+- POSTs the classic update code to `https://me3tweaks.com/mods/updatecheck` and parses the upstream XML response.
+- Inventories files in the selected managed mod root and compares their MD5 hashes with the server manifest.
+- Reuses matching local file content for moves, renames and duplicate files before downloading.
+- Calculates the actual incremental download size from the manifest's compressed payload sizes.
+- Downloads only required `.lzma` payloads, with a maximum of four concurrent transfers.
+- Verifies compressed payload size and MD5, decompresses the upstream LZMA stream, then verifies uncompressed size and MD5.
+- Preserves upstream timestamps, blacklisted-file handling and removal of files absent from the server manifest.
+- Stages downloads and local clones before applying them. Update application and obsolete-file removal require explicit user approval.
 
-Ferrum's explicit approval and filesystem safety requirements remain in force. The updater must stage and validate the complete update before changing the installation, and obsolete-file deletion must be restricted to verified managed files inside the selected mod root.
+The exact compatibility target and upstream source files are documented in [the updater compatibility specification](../../docs/mass-effect-me3tweaks-updater-compatibility.md).
+
+This is an initial implementation, not yet verified against a live LMP update code or real ME3Tweaks payload fixtures. It must pass fixture-based compatibility tests and a successful build before being considered production-ready. The upstream update-check service and storage endpoints must also remain available for this workflow to function.
 
 ## Build and test
 
@@ -55,7 +64,7 @@ cargo build --release --manifest-path modules/mass-effect/Cargo.toml
 - Selected installation roots are canonicalised before inspection; symlinked files are not accepted as game executables or required directories.
 - Archive-relative paths reject absolute paths, traversal components and backslashes.
 - Upstream-compatible updater fields use MD5 exactly where ME3Tweaks requires it; SHA-256 may be supplementary but must not replace upstream hashes.
-- The current updater prototype is not production-ready or ME3Tweaks-compatible. The replacement must retain explicit approval, path traversal protection, symlink checks, staging and rollback.
+- Updater writes require explicit approval and retain path traversal protection, symlink checks, staging and rollback.
 
 ## Protocol
 
