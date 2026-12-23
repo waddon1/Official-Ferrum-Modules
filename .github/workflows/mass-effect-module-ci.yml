@@ -36,7 +36,11 @@ jobs:
           base="https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/$commit/ME3TweaksCore/GameFilesystem/Bink/64"
           curl -fsSL "$base/bink2w64.dll" -o "$RUNNER_TEMP/bink2w64.dll"
           curl -fsSL "$base/bink2w64_enhanced.dll" -o "$RUNNER_TEMP/bink2w64_enhanced.dll"
-          sha256sum "$RUNNER_TEMP/bink2w64.dll" "$RUNNER_TEMP/bink2w64_enhanced.dll"
+          curl -fsSL "https://github.com/ME3Tweaks/MilanClientServer/releases/download/MilanHost-v25.0/LMPMilanHost-v25.0.asi" -o "$RUNNER_TEMP/LMPMilanHost-v25.0.asi"
+          curl -fsSL "https://github.com/ME3Tweaks/ME3TweaksAssets/releases/download/msvc-v145/vc145.zip" -o "$RUNNER_TEMP/vc145.zip"
+          sha256sum "$RUNNER_TEMP/bink2w64.dll" "$RUNNER_TEMP/bink2w64_enhanced.dll" "$RUNNER_TEMP/LMPMilanHost-v25.0.asi" "$RUNNER_TEMP/vc145.zip"
+          echo "VC145 runtime archive contents:"
+          unzip -Z1 "$RUNNER_TEMP/vc145.zip"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
