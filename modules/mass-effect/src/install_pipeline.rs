@@ -12,6 +12,30 @@ use crate::{
 };
 use std::path::Path;
 
+/// Run MilanDelta against the transaction staging tree, then perform the
+/// upstream LE3-to-LMP licensee conversion over the complete staged tree.
+/// Vanilla CopyManifest files must already have been staged. TLK XML entries
+/// remain rejected by the delta executor until the exact codec is enabled.
+/// Slash, ModInstaller and finalization are later phases, not included here.
+pub fn execute_delta_and_licensee_stage<C: crate::installer::MilanPackageCodec>(
+    plan: &MilanInstallPlan,
+    codec: &C,
+    game_root: &Path,
+    backup_root: Option<&Path>,
+    database: &crate::source::VanillaDatabase,
+    manifest_root: &Path,
+    staging_root: &Path,
+    extra_unchecked: &[&str],
+    mem_marker: &[u8],
+) -> Result<Vec<crate::delta_executor::PackageDeltaResult>, String> {
+    let results = crate::delta_executor::execute_delta_operations_with_package_codec(
+        &plan.delta_operations, codec, game_root, backup_root, database,
+        manifest_root, staging_root, extra_unchecked, mem_marker,
+    )?;
+    crate::licensee::convert_tree_to_lmp(staging_root)?;
+    Ok(results)
+}
+
 /// Execute a fully prepared Milan plan inside one directory transaction.
 ///
 /// Capability validation happens before a staging directory is created.
@@ -89,6 +113,38 @@ mod tests {
             autotoc: true,
             bink_bypass: true,
         }
+    }
+
+    struct NoopCodec;
+    impl crate::installer::MilanPackageCodec for NoopCodec {
+        fn decompress_package(&self, _path: &str, bytes: &[u8]) -> Result<Vec<u8>, String> { Ok(bytes.to_vec()) }
+        fn serialize_package(&self, _path: &str, bytes: &[u8], _compress: bool) -> Result<Vec<u8>, String> { Ok(bytes.to_vec()) }
+    }
+
+    #[test]
+    fn delta_stage_runs_licensee_conversion_after_delta_phase() {
+        let parent = temp_root();
+        let game = parent.join("LE3");
+        let staging = parent.join("staging");
+        let manifests = parent.join("MilanDelta");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(staging.join("BioGame/CookedPCConsole")).unwrap();
+        fs::create_dir_all(&manifests).unwrap();
+        let mut package = vec![0u8; 64];
+        package[6] = 205;
+        fs::write(staging.join("BioGame/CookedPCConsole/Vanilla.pcc"), package).unwrap();
+
+        let mut install_plan = plan(b"unused");
+        install_plan.final_files.clear();
+        let database = crate::source::VanillaDatabase::default();
+        execute_delta_and_licensee_stage(
+            &install_plan, &NoopCodec, &game, None, &database,
+            &manifests, &staging, &[], b"",
+        ).unwrap();
+
+        let converted = fs::read(staging.join("BioGame/CookedPCConsole/Vanilla.pcc")).unwrap();
+        assert_eq!(converted[6], 206);
+        fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
