@@ -17,6 +17,7 @@ pub mod copy_manifest;
 pub mod upstream_manifest;
 pub mod mod_installer;
 pub mod archive;
+pub mod native_mods;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
