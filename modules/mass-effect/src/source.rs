@@ -297,7 +297,7 @@ mod tests {
     fn parses_upstream_md5t_name_and_hash_tables() {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&1i32.to_le_bytes());
-        bytes.extend_from_slice(b"BioGame\\Core.pcc\\0");
+        bytes.extend_from_slice(b"BioGame\\Core.pcc\0");
         bytes.extend_from_slice(&1i32.to_le_bytes());
         bytes.extend_from_slice(&0i32.to_le_bytes());
         bytes.extend_from_slice(&7i32.to_le_bytes());
