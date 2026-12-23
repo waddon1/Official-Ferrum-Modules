@@ -459,7 +459,7 @@ fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
             if component.is_empty() || !component.bytes().all(|byte| byte.is_ascii_digit()) {
                 return None;
             }
-            parsed[index] = component.parse::<i64>().ok()?;
+            parsed[index] = component.parse::<i32>().ok()? as i64;
         }
         Some(parsed)
     }
