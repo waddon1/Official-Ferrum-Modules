@@ -254,6 +254,12 @@ fn md5_bytes(bytes: &[u8]) -> String {
     format!("{:x}", Md5::digest(bytes))
 }
 
+/// Internal approval fingerprints are not part of the ME3Tweaks wire format.
+/// Use SHA-256 here while retaining MD5 for upstream file-hash compatibility.
+fn sha256_bytes(bytes: &[u8]) -> String {
+    format!("{:x}", sha2::Sha256::digest(bytes))
+}
+
 fn md5_file(path: &Path) -> Result<(String, u64), String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
@@ -467,7 +473,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     if version_current {
         return Ok(UpdateCheck {
             status: "up_to_date".into(), installed_version: installed_version.into(), target_version: manifest.version.clone(),
-            update_code: manifest.update_code, plan_id: md5_bytes(format!("{}|{}|{}", root.display(), installed_version, manifest.xml).as_bytes()), server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
+            update_code: manifest.update_code, plan_id: sha256_bytes(format!("{}|{}|{}", root.display(), installed_version, manifest.xml).as_bytes()), server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
             changed_files: 0, reused_files: 0, files_to_delete: Vec::new(), delete_file_md5: BTreeMap::new(), download_size: 0, files: Vec::new(),
             manifest_xml: manifest.xml.clone(), explanation: "The installed mod version is already current according to the ME3Tweaks updater service.".into(),
         });
@@ -532,7 +538,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     }).collect();
 
     let changed_files = statuses.iter().filter(|f| f.state != "unchanged").count();
-    let plan_id = md5_bytes(&serde_json::to_vec(&json!({
+    let plan_id = sha256_bytes(&serde_json::to_vec(&json!({
         "root": root.display().to_string(), "installed_version": installed_version,
         "target_version": manifest.version, "update_code": manifest.update_code,
         // Bind approval to the complete server manifest, not just the visible
