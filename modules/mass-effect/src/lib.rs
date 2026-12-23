@@ -8,6 +8,7 @@ pub mod slash;
 pub mod update;
 pub mod tlk;
 pub mod transaction;
+pub mod target_database;
 pub mod final_validation;
 pub mod install_plan;
 pub mod install_pipeline;
