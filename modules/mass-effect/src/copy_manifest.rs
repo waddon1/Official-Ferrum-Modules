@@ -1,5 +1,6 @@
 //! Safe expansion and staging for Project Milan CopyManifest entries.
-use std::{collections::HashMap, fs::{self, File}, io, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
+use std::{collections::HashMap, fs::{self, File}, io::{self, Read}, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
+use crate::source::{resolve_vanilla_source, VanillaDatabase, VanillaSourceOrigin};
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +220,146 @@ impl CopyPlan {
         self.modified_optional_localizations.dedup();
         Ok(())
     }
+}
+
+/// A copy whose vanilla bytes have been resolved from either the selected LE3
+/// installation or its verified backup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPlannedCopy {
+    pub destination: PathBuf,
+    /// Path relative to source_root.
+    pub source: PathBuf,
+    /// Canonical LE3 or backup root containing source.
+    pub source_root: PathBuf,
+    /// Effective vanilla byte length. This can be shorter than the file when
+    /// the resolver strips a verified trailing MEM marker.
+    pub source_length: u64,
+    pub source_origin: VanillaSourceOrigin,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ResolvedCopyPlan {
+    pub copies: Vec<ResolvedPlannedCopy>,
+    pub unavailable_languages: Vec<String>,
+    pub modified_optional_localizations: Vec<String>,
+}
+
+/// Resolve every planned source through the official MD5T database and
+/// optional LE3 backup. Required-file failures abort planning; optional
+/// localization failures remove that entire language, matching upstream.
+pub fn resolve_copy_sources(
+    plan: &CopyPlan,
+    game_root: &Path,
+    backup_root: Option<&Path>,
+    database: &VanillaDatabase,
+    extra_unchecked: &[&str],
+    mem_marker: &[u8],
+) -> Result<ResolvedCopyPlan, String> {
+    let game_root = game_root.canonicalize().map_err(|e| format!("cannot resolve LE3 source root: {e}"))?;
+    let backup_root = backup_root.map(|root| root.canonicalize().map_err(|e| format!("cannot resolve LE3 backup root: {e}"))).transpose()?;
+    let mut resolved = ResolvedCopyPlan::default();
+    let mut unavailable = std::collections::BTreeMap::<String, Vec<String>>::new();
+    let mut required_errors = Vec::new();
+
+    for copy in &plan.copies {
+        let relative = copy.source.to_string_lossy().replace('\\', "/");
+        match resolve_vanilla_source(&game_root, backup_root.as_deref(), &relative, database, extra_unchecked, mem_marker) {
+            Ok(source) => {
+                let source_root = if source.origin == VanillaSourceOrigin::Backup {
+                    backup_root.as_ref().ok_or("resolver returned a backup source without a backup root")?.clone()
+                } else {
+                    game_root.clone()
+                };
+                resolved.copies.push(ResolvedPlannedCopy {
+                    destination: copy.destination.clone(),
+                    source: copy.source.clone(),
+                    source_root,
+                    source_length: source.length,
+                    source_origin: source.origin,
+                });
+            }
+            Err(problem) if is_optional_localization(&copy.destination.to_string_lossy()) => {
+                if let Some(language) = localization_code(&copy.destination.to_string_lossy()) {
+                    unavailable.entry(language).or_default().push(copy.destination.to_string_lossy().into_owned());
+                } else {
+                    required_errors.push(format!("cannot identify language for {}: {problem}", copy.destination.display()));
+                }
+            }
+            Err(problem) => required_errors.push(problem),
+        }
+    }
+
+    if !required_errors.is_empty() {
+        return Err(format!("LE3 source preflight failed: {}", required_errors.join("; ")));
+    }
+    for (language, mut modified) in unavailable {
+        modified.sort();
+        modified.dedup();
+        resolved.modified_optional_localizations.extend(modified);
+        resolved.unavailable_languages.push(language);
+    }
+    resolved.unavailable_languages.extend(plan.unavailable_languages.iter().cloned());
+    resolved.modified_optional_localizations.extend(plan.modified_optional_localizations.iter().cloned());
+    resolved.unavailable_languages.sort();
+    resolved.unavailable_languages.dedup();
+    resolved.modified_optional_localizations.sort();
+    resolved.modified_optional_localizations.dedup();
+
+    let unavailable = resolved.unavailable_languages.iter().cloned().collect::<std::collections::HashSet<_>>();
+    resolved.copies.retain(|copy| {
+        localization_code(&copy.destination.to_string_lossy())
+            .is_none_or(|language| !unavailable.contains(&language))
+    });
+    Ok(resolved)
+}
+
+/// Stage already-resolved vanilla copies. Sources are accepted only from the
+/// selected LE3 root or its explicitly supplied backup; only source_length
+/// bytes are copied, so a verified MEM marker is never staged.
+pub fn stage_resolved_copies(
+    staging: &Path,
+    game_root: &Path,
+    backup_root: Option<&Path>,
+    copies: &[ResolvedPlannedCopy],
+) -> Result<(), String> {
+    real_dir(staging, "staging root")?;
+    let staging = staging.canonicalize().map_err(|e| e.to_string())?;
+    let game_root = game_root.canonicalize().map_err(|e| format!("cannot resolve LE3 source root: {e}"))?;
+    let backup_root = backup_root.map(|root| root.canonicalize().map_err(|e| format!("cannot resolve LE3 backup root: {e}"))).transpose()?;
+
+    for copy in copies {
+        let source_root = copy.source_root.canonicalize().map_err(|e| format!("cannot resolve planned source root: {e}"))?;
+        if source_root != game_root && backup_root.as_ref() != Some(&source_root) {
+            return Err(format!("planned source root is neither LE3 nor its backup: {}", source_root.display()));
+        }
+        let source = checked_file(&source_root, &copy.source)?;
+        let actual_size = fs::metadata(&source).map_err(|e| e.to_string())?.len();
+        if copy.source_length > actual_size {
+            return Err(format!("planned source length exceeds {} bytes for {}", actual_size, source.display()));
+        }
+        let destination = staging.join(valid(&copy.destination.to_string_lossy())?);
+        let parent = destination.parent().ok_or("destination has no parent")?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        check_dirs(&staging, parent)?;
+        if fs::symlink_metadata(&destination).is_ok() {
+            return Err(format!("staging destination already exists: {}", destination.display()));
+        }
+        let temp = parent.join(format!(".ferrum-copy-{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
+        let result = (|| {
+            let mut input = File::open(&source).map_err(|e| e.to_string())?;
+            let mut output = File::options().write(true).create_new(true).open(&temp).map_err(|e| e.to_string())?;
+            let copied = io::copy(&mut input.by_ref().take(copy.source_length), &mut output).map_err(|e| e.to_string())?;
+            if copied != copy.source_length {
+                return Err(format!("source changed while staging: expected {} bytes, copied {copied}", copy.source_length));
+            }
+            output.sync_all().map_err(|e| e.to_string())?;
+            drop(output);
+            fs::rename(&temp, &destination).map_err(|e| e.to_string())
+        })();
+        if result.is_err() { let _ = fs::remove_file(&temp); }
+        result.map_err(|e| format!("cannot stage {}: {e}", copy.destination.display()))?;
+    }
+    Ok(())
 }
 
 /// Copies plain files into an InstallTransaction staging directory only.
