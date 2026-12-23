@@ -48,7 +48,8 @@ impl Read for BoundedFile {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let remaining = self.length.saturating_sub(self.position);
         if remaining == 0 || buffer.is_empty() { return Ok(0); }
-        let count = self.file.read(&mut buffer[..(buffer.len() as u64).min(remaining) as usize])?;
+        let limit = (buffer.len() as u64).min(remaining) as usize;
+        let count = self.file.read(&mut buffer[..limit])?;
         self.position += count as u64;
         Ok(count)
     }
