@@ -82,7 +82,7 @@ impl InstallTransaction {
         &self.staging
     }
 
-    /// Verify every signed final-file expectation before publishing the staging tree.
+    /// Verify every manifest-declared final-file expectation before publishing the staging tree.
     /// Any verification failure drops this transaction and removes staging while
     /// leaving an existing installation untouched.
     pub fn commit_verified(self, expectations: &[FinalFileExpectation]) -> Result<InstallCommit, String> {
@@ -90,7 +90,7 @@ impl InstallTransaction {
         self.commit()
     }
 
-    /// Verify the complete signed final state, including rejection of
+    /// Verify the complete manifest-declared final state, including rejection of
     /// unexpected files and the upstream exclusions, before publication.
     pub fn commit_verified_final_state(
         self,
