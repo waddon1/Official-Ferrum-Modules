@@ -95,6 +95,9 @@ pub fn build_project_milan_install_plan(
         || lower_name.starts_with("lmp ")) {
         return Err(format!("ModDesc name does not identify Project Milan/LMP: {mod_name}"));
     }
+    if !get(&sections, "modinfo", "moddesc").is_some_and(|description| !description.trim().is_empty()) {
+        return Err("Project Milan ModDesc is missing required [ModInfo] ModDesc".into());
+    }
     let moddesc_version = get(&sections, "modmanager", "cmmver")
         .ok_or("Project Milan ModDesc is missing [ModManager] cmmver")?
         .parse::<f64>()
