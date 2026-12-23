@@ -24,6 +24,9 @@ pub struct SlashExecutionSchedule {
     pub post_install_builds: Vec<SlashBuildOperation>,
     /// Vanilla files omitted from the base copy because slash deletes/replaces them.
     pub base_files_to_skip: HashSet<String>,
+    /// Normalized paths of files produced by Project Milan's ModInstaller.
+    /// Post-install slash builds read these from the staging tree.
+    pub mod_output_paths: HashSet<String>,
     /// Deletions of files produced by Project Milan, applied after ModInstaller.
     pub post_install_deletions: Vec<SlashDeleteOperation>,
 }
@@ -387,6 +390,7 @@ pub fn schedule_slash_operations(
     let base: HashSet<String> = base_file_paths.iter().map(|path| key(path)).collect();
     let mod_outputs: HashSet<String> = mod_output_paths.iter().map(|path| key(path)).collect();
     let mut schedule = SlashExecutionSchedule::default();
+    schedule.mod_output_paths = mod_outputs.clone();
     let mut write_targets = HashSet::new();
 
     for operation in operations {
