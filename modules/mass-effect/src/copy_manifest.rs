@@ -255,6 +255,8 @@ pub fn resolve_copy_sources(
     extra_unchecked: &[&str],
     mem_marker: &[u8],
 ) -> Result<ResolvedCopyPlan, String> {
+    real_dir(game_root, "LE3 source root")?;
+    if let Some(root) = backup_root { real_dir(root, "LE3 backup root")?; }
     let game_root_canonical = game_root.canonicalize().map_err(|e| format!("cannot resolve LE3 source root: {e}"))?;
     let backup_root_canonical = backup_root.map(|root| root.canonicalize().map_err(|e| format!("cannot resolve LE3 backup root: {e}"))).transpose()?;
     let mut resolved = ResolvedCopyPlan::default();
