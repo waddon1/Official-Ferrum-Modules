@@ -343,8 +343,7 @@ pub fn stage_resolved_copies(
         }
         let destination = staging.join(valid(&copy.destination.to_string_lossy())?);
         let parent = destination.parent().ok_or("destination has no parent")?;
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        check_dirs(&staging, parent)?;
+        create_dirs_checked(&staging, parent)?;
         if fs::symlink_metadata(&destination).is_ok() {
             return Err(format!("staging destination already exists: {}", destination.display()));
         }
@@ -463,12 +462,31 @@ fn checked_file(root: &Path, relative: &Path) -> Result<PathBuf, String> {
     }
     if !path.is_file() { return Err(format!("source is not a regular file: {}", path.display())); } Ok(path)
 }
-fn check_dirs(root: &Path, directory: &Path) -> Result<(), String> {
+fn create_dirs_checked(root: &Path, directory: &Path) -> Result<(), String> {
     let rel = directory.strip_prefix(root).map_err(|_| "destination escaped staging root")?;
-    let mut path = root.to_path_buf();
-    for c in rel.components() { path.push(c.as_os_str()); let m = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
-        if m.file_type().is_symlink() || !m.is_dir() { return Err(format!("unsafe staging directory: {}", path.display())); }
-    } Ok(())
+    let mut current = root.to_path_buf();
+    for component in rel.components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(format!("unsafe staging directory: {}", current.display()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match fs::create_dir(&current) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => return Err(format!("cannot create staging directory {}: {error}", current.display())),
+                }
+                let metadata = fs::symlink_metadata(&current).map_err(|e| e.to_string())?;
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(format!("unsafe staging directory: {}", current.display()));
+                }
+            }
+            Err(error) => return Err(format!("cannot inspect staging directory {}: {error}", current.display())),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
