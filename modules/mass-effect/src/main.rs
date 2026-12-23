@@ -68,20 +68,31 @@ fn dispatch(request: Request) -> Response {
                 "module_id": MODULE_ID,
                 "module_version": MODULE_VERSION,
                 "protocol": PROTOCOL,
-                "capabilities": ["module.ui.describe", "mass_effect.install.inspect_existing"]
+                "capabilities": ["module.ui.describe", "mass_effect.install.inspect_existing", "mass_effect.install.discover_steam"]
             }))
         }
         "module.ui.describe" => success(request.id, json!({
             "title": "Mass Effect Legendary Edition",
+            "platform": "linux",
             "sections": [
                 {"id": "multiplayer", "title": "Legendary Edition Multiplayer", "description": "Install, inspect, repair and launch the LMP environment."},
                 {"id": "downloads", "title": "Downloads", "description": "Import LMP packages, Launcher Mod files and individual mod archives."},
                 {"id": "installed_mods", "title": "Installed mods", "description": "Review imported mods and their installation state."}
             ],
             "actions": [
+                {"id": "discover_steam", "method": "mass_effect.install.discover_steam", "label": "Find Steam installations"},
                 {"id": "inspect_existing", "method": "mass_effect.install.inspect_existing", "label": "Inspect existing installation"}
             ]
         })),
+        "mass_effect.install.discover_steam" => {
+            let results = ferrum_mass_effect_module::discover_steam_installs();
+            success(request.id, json!({
+                "platform": "linux",
+                "steam_app_id": ferrum_mass_effect_module::STEAM_APP_ID,
+                "installations": results,
+                "explanation": "Steam libraries were scanned read-only. A discovered game directory is not yet proof of LMP compatibility."
+            }))
+        }
         "mass_effect.install.inspect_existing" => {
             let Some(root) = request.params.get("path").and_then(Value::as_str) else {
                 return failure(request.id, "invalid_params", "A selected installation path is required");
