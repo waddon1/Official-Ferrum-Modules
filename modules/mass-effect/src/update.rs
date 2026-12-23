@@ -139,7 +139,7 @@ fn collect_local_files(root: &Path) -> Result<Vec<LocalFile>, String> {
                     .to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
                 // Ferrum-private transaction and marker files are never part of the upstream mod inventory.
                 if relative.starts_with(".ferrum-") { continue; }
-                let (md5, size) = md5_file(&path)?;
+                let (md5, _) = md5_file(&path)?;
                 output.push(LocalFile { path: relative, md5 });
             }
         }
@@ -348,7 +348,7 @@ fn lzma_decompress_payload(payload: &[u8], expected_size: u64) -> Result<Vec<u8>
 fn download_one(client: &Client, manifest: &ServerManifest, file: &ServerFile) -> Result<Vec<u8>, String> {
     let url_path = file.path.replace('\\', "/");
     let url = format!("{UPDATE_STORAGE_ROOT}{}/{url_path}.lzma", manifest.folder);
-    let mut response = client.get(&url).send().map_err(|e| format!("download failed for {}: {e}", file.path))?
+    let response = client.get(&url).send().map_err(|e| format!("download failed for {}: {e}", file.path))?
         .error_for_status().map_err(|e| format!("download returned an HTTP error for {}: {e}", file.path))?;
     let mut bytes = Vec::new();
     response.take(file.compressed_size.saturating_add(1)).read_to_end(&mut bytes)
