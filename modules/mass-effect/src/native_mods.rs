@@ -214,6 +214,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn official_me3tweaks_native_assets_match_pinned_hashes_in_ci() {
+        let Ok(proxy_path) = std::env::var("FERRUM_TEST_BINK_PROXY_PATH") else { return; };
+        let enhanced_path = std::env::var("FERRUM_TEST_BINK_ENHANCED_PATH").unwrap();
+        let milan_host_path = std::env::var("FERRUM_TEST_MILAN_HOST_PATH").unwrap();
+        let vc145_path = std::env::var("FERRUM_TEST_VC145_PATH").unwrap();
+
+        let proxy = fs::read(proxy_path).unwrap();
+        let enhanced = fs::read(enhanced_path).unwrap();
+        let milan_host = fs::read(milan_host_path).unwrap();
+        let vc145 = fs::read(vc145_path).unwrap();
+        verify_sha256(&proxy, BINK_PROXY_SHA256, "Bink proxy").unwrap();
+        verify_md5(&proxy, BINK_PROXY_MD5, "Bink proxy").unwrap();
+        verify_sha256(&enhanced, BINK_ENHANCED_SHA256, "enhanced Bink").unwrap();
+        verify_sha256(&milan_host, MILAN_HOST_SHA256, "MilanHost ASI").unwrap();
+        verify_sha256(&vc145, VC145_SHA256, "VC145 runtime").unwrap();
+        verify_md5(&vc145, VC145_MD5, "VC145 runtime").unwrap();
+
+        let root = std::env::temp_dir().join(format!("ferrum-real-vc145-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let installed = extract_vc145_runtime(&root, &vc145).unwrap();
+        assert!(installed.len() >= 20, "expected the full VC145 runtime set, found {}", installed.len());
+        for required in ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "concrt140.dll"] {
+            assert!(root.join("Binaries/Win64").join(required).is_file(), "missing {required}");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn asset_hash_verification_rejects_modified_content() {
         let bytes = b"official asset";
         let expected = format!("{:x}", Sha256::digest(bytes));
