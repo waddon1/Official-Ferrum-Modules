@@ -1,6 +1,9 @@
 using System.Globalization;
 using LegendaryExplorerCore.Compression;
 using LegendaryExplorerCore.Packages;
+using LegendaryExplorerCore.TLK;
+using LegendaryExplorerCore.TLK.ME2ME3;
+using System.Xml.Linq;
 
 internal static class Program
 {
@@ -10,9 +13,27 @@ internal static class Program
         {
             var options = Parse(args);
             var command = options.Remove("command", out var value) ? value : throw new ArgumentException("Missing command.");
-            var packagePath = Required(options, "package-path");
             var inputPath = Required(options, "input");
             var outputPath = Required(options, "output");
+
+            if (command == "tlk-encode")
+            {
+                var xmlBytes = File.ReadAllBytes(inputPath);
+                using var xmlStream = new MemoryStream(xmlBytes, writable: false);
+                var document = XDocument.Load(xmlStream, LoadOptions.PreserveWhitespace);
+                if (document.Root?.Name != "tlkFile")
+                    throw new InvalidDataException("Invalid TLK delta XML root.");
+                var entries = document.Root.Elements("String").Select(element =>
+                    new TLKStringRef(
+                        int.Parse(element.Attribute("id")?.Value ?? throw new InvalidDataException("TLK String is missing its id attribute."), CultureInfo.InvariantCulture),
+                        element.Value)).ToList();
+                using var encoded = HuffmanCompression.SaveToTlkStream(entries);
+                WriteOutput(outputPath, encoded.ToArray());
+                Console.WriteLine($"OK {encoded.Length.ToString(CultureInfo.InvariantCulture)}");
+                return 0;
+            }
+
+            var packagePath = Required(options, "package-path");
             var gameRoot = Required(options, "game-root");
             var oodleCache = Required(options, "oodle-cache");
 
@@ -52,10 +73,7 @@ internal static class Program
                     throw new ArgumentException($"Unknown command '{command}'.");
             }
 
-            var outputDirectory = Path.GetDirectoryName(Path.GetFullPath(outputPath));
-            if (!string.IsNullOrEmpty(outputDirectory))
-                Directory.CreateDirectory(outputDirectory);
-            File.WriteAllBytes(outputPath, outputBytes);
+            WriteOutput(outputPath, outputBytes);
             Console.WriteLine($"OK {outputBytes.LongLength.ToString(CultureInfo.InvariantCulture)}");
             return 0;
         }
@@ -64,6 +82,14 @@ internal static class Program
             Console.Error.WriteLine(exception.ToString());
             return 1;
         }
+    }
+
+    private static void WriteOutput(string outputPath, byte[] outputBytes)
+    {
+        var outputDirectory = Path.GetDirectoryName(Path.GetFullPath(outputPath));
+        if (!string.IsNullOrEmpty(outputDirectory))
+            Directory.CreateDirectory(outputDirectory);
+        File.WriteAllBytes(outputPath, outputBytes);
     }
 
     private static Dictionary<string, string> Parse(string[] args)
