@@ -589,23 +589,30 @@ where
     crate::final_validation::verify_declared_extra_files(staging_root, &linker_files)?;
     context.codec.run_milan_autotoc(staging_root)?;
     validate_project_milan_target(staging_root)?;
-    // A usable LMP installation needs the Bink ASI loader, the official
-    // MilanHost plugin, and the Wine/Proton VC145 runtime. All assets are
-    // pinned and hash-verified before any of them are written into staging.
-    let target_finalization_files =
-        crate::native_mods::install_required_lmp_native_support(staging_root)?;
-    crate::final_validation::verify_declared_extra_files(staging_root, &target_finalization_files)?;
+    // The Bink proxy is installed before final-state verification, matching
+    // ME3Tweaks. Its two files are excluded from the manifest-declared state.
+    let bink_files = crate::native_mods::install_bink_asi_loader(staging_root)?;
+    crate::final_validation::verify_declared_extra_files(staging_root, &bink_files)?;
 
     let mut required_extra_files = linker_files.clone();
-    required_extra_files.extend(target_finalization_files.clone());
+    required_extra_files.extend(bink_files.clone());
     let mut allowed_extra_files = context.allowed_extra_files.to_vec();
     allowed_extra_files.extend(linker_files);
-    allowed_extra_files.extend(target_finalization_files);
+    allowed_extra_files.extend(bink_files);
     crate::final_validation::verify_final_state(
         staging_root,
         &context.plan.final_files,
         &allowed_extra_files,
     )?;
+
+    // ASIManager installs the Wine VC runtime and required MilanHost ASI after
+    // the base-game final-state check. This keeps runtime DLLs out of the
+    // vanilla database comparison while still making them required commit files.
+    let milan_host_files =
+        crate::native_mods::install_milan_host_asi_and_vc145(staging_root)?;
+    crate::final_validation::verify_declared_extra_files(staging_root, &milan_host_files)?;
+    required_extra_files.extend(milan_host_files.clone());
+    allowed_extra_files.extend(milan_host_files);
 
     // Upstream writes the vanilla database and restores user settings only
     // after final-state verification. Keep those writes in a separate callback.
