@@ -756,7 +756,7 @@ mod tests {
         let file = File::create(&archive_path).unwrap();
         let mut zip = ZipWriter::new(file);
         let options = SimpleFileOptions::default();
-        let descriptor = "[ModManager]\ncmmver=9.0\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModVer=1.1\nGame=LMP\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_Milan\n";
+        let descriptor = "[ModManager]\ncmmver=9.0\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModDesc=Project Milan multiplayer installation\nModVer=1.1\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_Milan\n";
         for (name, bytes) in [
             ("LMP/ModDesc.ini", descriptor.as_bytes()),
             ("LMP/ProjectMilan/test.pcc", b"package payload".as_slice()),
