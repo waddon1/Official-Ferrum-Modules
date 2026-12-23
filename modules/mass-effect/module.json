@@ -54,6 +54,12 @@
       ]
     },
     {
+      "method": "mass_effect.lmp.discover",
+      "permissions": [
+        "read_game_directory"
+      ]
+    },
+    {
       "method": "mass_effect.lmp.inspect",
       "permissions": [
         "read_game_directory"
