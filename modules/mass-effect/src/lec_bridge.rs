@@ -5,7 +5,7 @@ use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicU64, Ordering},
 };
@@ -104,6 +104,63 @@ impl WineLecPackageCodec {
             }
         }
         Err("could not allocate a unique LEC workspace".into())
+    }
+
+    /// Run the pinned Legendary Explorer TOCCreator against an unpublished LMP staging tree.
+    /// The selected LE3 source is never modified; targets overlapping it are rejected.
+    pub fn run_milan_autotoc(&self, target_root: &Path) -> Result<(), String> {
+        if !self.helper_executable.is_file() {
+            return Err(format!("LEC bridge executable is missing: {}", self.helper_executable.display()));
+        }
+        if !self.runner.is_file() && self.runner.to_string_lossy().contains('/') {
+            return Err(format!("Wine/Proton runner is missing: {}", self.runner.display()));
+        }
+        let target = target_root.canonicalize()
+            .map_err(|e| format!("cannot resolve staged LMP target: {e}"))?;
+        let target_meta = fs::symlink_metadata(&target)
+            .map_err(|e| format!("cannot inspect staged LMP target: {e}"))?;
+        if target_meta.file_type().is_symlink() || !target_meta.is_dir() {
+            return Err("staged LMP target must be a real directory".into());
+        }
+        let game = self.game_root.canonicalize()
+            .map_err(|e| format!("cannot resolve protected LE3 source: {e}"))?;
+        if target == game || target.starts_with(&game) || game.starts_with(&target) {
+            return Err("refusing to run AutoTOC on a target that overlaps the original LE3 installation".into());
+        }
+
+        let mut command = Command::new(&self.runner);
+        command.args(&self.runner_args)
+            .arg(&self.helper_executable)
+            .arg("autotoc")
+            .arg("--target-root")
+            .arg(&target);
+        if let Some(prefix) = &self.wine_prefix {
+            command.env("WINEPREFIX", prefix);
+        }
+        if let Some(path) = &self.steam_compat_data_path {
+            command.env("STEAM_COMPAT_DATA_PATH", path)
+                .env("STEAM_COMPAT_APP_ID", crate::proton::LMP_GAME_APP_ID)
+                .env("SteamAppId", crate::proton::LMP_GAME_APP_ID);
+        }
+        if let Some(path) = &self.steam_client_install_path {
+            command.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", path);
+        }
+
+        let output = command.output().map_err(|e| format!(
+            "could not start LEC AutoTOC through {}: {e}", self.runner.display()
+        ))?;
+        if !output.status.success() {
+            return Err(format!(
+                "LEC AutoTOC failed ({}): {}{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&output.stdout),
+            ));
+        }
+        if !String::from_utf8_lossy(&output.stdout).contains("OK TOC") {
+            return Err("LEC AutoTOC exited successfully without its completion marker".into());
+        }
+        Ok(())
     }
 
     fn invoke_tlk_decode(&self, compressed: &[u8]) -> Result<Vec<u8>, String> {
