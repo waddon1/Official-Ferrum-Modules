@@ -23,8 +23,6 @@ pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
         let libraries = steam_libraries(&steam_root);
         for library in libraries {
             let compat_data = library.join("steamapps/compatdata").join(LMP_GAME_APP_ID);
-            let prefix = compat_data.join("pfx");
-            if !prefix.is_dir() { continue; }
             let config = read_compat_mapping(&steam_root.join("config/config.vdf"));
             let (tool, source) = if let Some(tool) = config.get(LMP_GAME_APP_ID) {
                 (tool.clone(), "per-game Steam compatibility selection")
@@ -32,12 +30,10 @@ pub fn discover_steam_proton() -> Result<SteamProtonSelection, String> {
                 (tool.clone(), "Steam global default compatibility selection")
             } else {
                 let version_file = compat_data.join("version");
-                let version = fs::read_to_string(&version_file).map_err(|_| format!(
-                    "Steam has no explicit Proton mapping for App ID {LMP_GAME_APP_ID}, and {} is missing. Steam's current default cannot be inferred safely.", version_file.display()
-                ))?;
+                let Ok(version) = fs::read_to_string(&version_file) else { continue; };
                 (version.trim().to_owned(), "last Proton version recorded by this game's Steam prefix")
             };
-            let proton = find_tool_directory(&steam_root, &library, &tool).ok_or_else(|| format!(
+            let proton = find_tool_directory(&steam_root, &libraries, &tool).ok_or_else(|| format!(
                 "Steam selected Proton tool '{tool}', but its installed Proton executable could not be located."
             ))?;
             let executable = proton.join("proton");
@@ -128,10 +124,9 @@ fn read_compat_mapping(path: &Path) -> BTreeMap<String, String> {
     mapping
 }
 
-fn find_tool_directory(steam_root: &Path, library: &Path, internal_name: &str) -> Option<PathBuf> {
-    let common = library.join("steamapps/common");
+fn find_tool_directory(steam_root: &Path, libraries: &[PathBuf], internal_name: &str) -> Option<PathBuf> {
     let normalized = internal_name.to_ascii_lowercase().replace([' ', '-', '_', '.'], "");
-    let mut roots = vec![common];
+    let mut roots = libraries.iter().map(|library| library.join("steamapps/common")).collect::<Vec<_>>();
     roots.push(steam_root.join("compatibilitytools.d"));
     if let Some(home) = env::var_os("HOME").map(PathBuf::from) {
         roots.push(home.join(".steam/root/compatibilitytools.d"));
@@ -161,8 +156,8 @@ fn find_tool_directory(steam_root: &Path, library: &Path, internal_name: &str) -
         "proton_8" => "Proton 8.0",
         _ => return None,
     };
-    let path = library.join("steamapps/common").join(display);
-    path.join("proton").is_file().then_some(path)
+    libraries.iter().map(|library| library.join("steamapps/common").join(display))
+        .find(|path| path.join("proton").is_file())
 }
 
 #[cfg(test)]
