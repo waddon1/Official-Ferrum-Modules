@@ -191,6 +191,7 @@ pub fn execute_mod_installed_slash_patch<C: crate::installer::MilanPackageCodec>
 /// scheduling; a mismatch aborts the enclosing directory transaction.
 pub fn install_project_milan_mod_with_slash_callback<C: crate::installer::MilanPackageCodec>(
     archive_path: &Path,
+    expected_archive_sha256: &str,
     schedule: &crate::install_plan::SlashExecutionSchedule,
     codec: &C,
     slash_payload_root: &Path,
@@ -201,8 +202,9 @@ pub fn install_project_milan_mod_with_slash_callback<C: crate::installer::MilanP
             .map(|patch| (patch.filename.replace('\\', "/").to_ascii_lowercase(), patch))
             .collect();
 
-    let installed = crate::archive::install_project_milan_mod(
+    let installed = crate::archive::install_imported_project_milan_mod(
         archive_path,
+        expected_archive_sha256,
         staging_root,
         |relative_path, _installed_path| {
             if let Some(patch) = patches.get(&relative_path.replace('\\', "/").to_ascii_lowercase()) {
@@ -303,6 +305,7 @@ pub struct MilanInstallExecutionContext<'a, C> {
     pub manifest_root: &'a Path,
     pub slash_payload_root: &'a Path,
     pub lmp_archive_path: &'a Path,
+    pub lmp_archive_sha256: &'a str,
     pub extra_unchecked: &'a [&'a str],
     pub mem_marker: &'a [u8],
     pub capabilities: ExecutionCapabilities,
@@ -348,6 +351,7 @@ where
             )?;
             let mod_result = install_project_milan_mod_with_slash_callback(
                 context.lmp_archive_path,
+                context.lmp_archive_sha256,
                 context.schedule,
                 context.codec,
                 context.slash_payload_root,
