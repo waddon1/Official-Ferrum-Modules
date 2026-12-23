@@ -80,6 +80,8 @@ fn moddesc_relative(directory: &str, file: &str) -> Result<String, String> {
 /// deliberately return no reference list, triggering ME3Tweaks' full-directory
 /// inventory fallback rather than guessing at file ownership.
 pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, String> {
+    reject_symlink_path_components(root)?;
+    reject_symlink_path_components(root)?;
     let root_metadata = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect selected mod root: {e}"))?;
     if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
         return Err("selected mod root must be a real directory, not a symbolic link".into());
@@ -248,6 +250,24 @@ pub struct UpdateCheck {
     /// reviewed update plan and pass that same manifest to the apply request.
     pub manifest_xml: String,
     pub explanation: String,
+}
+
+fn reject_symlink_path_components(path: &Path) -> Result<(), String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().map_err(|e| format!("cannot determine current directory: {e}"))?.join(path)
+    };
+    let mut current = PathBuf::new();
+    for component in absolute.components() {
+        current.push(component);
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|e| format!("cannot inspect {}: {e}", current.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("symbolic links are not accepted in the selected mod path: {}", current.display()));
+        }
+    }
+    Ok(())
 }
 
 fn md5_bytes(bytes: &[u8]) -> String {
@@ -561,6 +581,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
 /// incremental plan using the installed mod's complete file inventory.
 pub fn check_update(root: &Path, installed_version: &str, update_code: u32, force: bool) -> Result<UpdateCheck, String> {
     let Some(manifest) = fetch_manifest(update_code)? else {
+        reject_symlink_path_components(root)?;
         let metadata = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect selected mod root: {e}"))?;
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err("selected mod root must be a real directory, not a symbolic link".into());
@@ -699,6 +720,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
         return Err("the ME3Tweaks update manifest changed after it was reviewed; check for updates again before approving".into());
     }
     let manifest = current_manifest;
+    reject_symlink_path_components(root)?;
     let original_root_metadata = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect selected mod root: {e}"))?;
     if original_root_metadata.file_type().is_symlink() || !original_root_metadata.is_dir() {
         return Err("selected mod root must be a real directory, not a symbolic link".into());
