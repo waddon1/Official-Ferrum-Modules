@@ -144,9 +144,19 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
         if values.get("gamedirectorystructure").is_some_and(|value| value.eq_ignore_ascii_case("true")) {
             supported = false;
         }
-        let directory = values.get("moddir").map(String::as_str).unwrap_or(".");
-        for key in ["newfiles", "addfiles"] {
-            for file in split_moddesc_list(values.get(key)) {
+        let directory = values.get("moddir").map(String::as_str);
+        let new_files = split_moddesc_list(values.get("newfiles"));
+        let replace_targets = split_moddesc_list(values.get("replacefiles"));
+        let add_files = split_moddesc_list(values.get("addfiles"));
+        let add_targets = split_moddesc_list(values.get("addfilestargets"));
+        if new_files.len() != replace_targets.len() || add_files.len() != add_targets.len() {
+            supported = false;
+        }
+        if directory.is_none() && (!new_files.is_empty() || !add_files.is_empty()) {
+            supported = false;
+        }
+        if let Some(directory) = directory {
+            for file in new_files.into_iter().chain(add_files) {
                 match moddesc_relative(directory, &file) {
                     Ok(path) => referenced_files.push(path),
                     Err(_) => supported = false,
@@ -160,7 +170,10 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
             if custom.get(key).is_some_and(|value| !value.trim().is_empty()) { supported = false; }
         }
         if custom.keys().any(|key| key.starts_with("multilist")) { supported = false; }
-        for directory in split_moddesc_list(custom.get("sourcedirs")) {
+        let sources = split_moddesc_list(custom.get("sourcedirs"));
+        let destinations = split_moddesc_list(custom.get("destdirs"));
+        if sources.len() != destinations.len() { supported = false; }
+        for directory in sources {
             if safe_relative(&directory).is_ok() { referenced_directories.push(directory); }
             else { supported = false; }
         }
