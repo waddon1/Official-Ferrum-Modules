@@ -1,4 +1,5 @@
-//! Linux-first, read-only discovery and inspection for Mass Effect Legendary Edition.
+//! Linux-first discovery and management for Mass Effect Legendary Edition.
+pub mod update;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
