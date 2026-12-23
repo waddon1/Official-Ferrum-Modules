@@ -308,6 +308,7 @@ pub struct MilanInstallExecutionContext<'a, C> {
     pub lmp_archive_sha256: &'a str,
     pub extra_unchecked: &'a [&'a str],
     pub mem_marker: &'a [u8],
+    pub allowed_extra_files: &'a [String],
     pub capabilities: ExecutionCapabilities,
 }
 
@@ -329,47 +330,42 @@ where
     C: crate::installer::MilanPackageCodec,
     F: FnOnce(&Path, &MilanInstallPlan) -> Result<(), String>,
 {
-    let mut mod_install_result = None;
-    let commit = execute_install_transactionally(
-        target,
+    context.plan.validate_capabilities(context.capabilities)?;
+    let transaction = InstallTransaction::begin(target)?;
+    let staging_root = transaction.staging_root();
+    execute_scheduled_base_file_stages(
         context.plan,
-        context.capabilities,
-        |staging_root, plan| {
-            execute_scheduled_base_file_stages(
-                plan,
-                context.schedule,
-                context.resolved_copies,
-                context.codec,
-                context.game_root,
-                context.backup_root,
-                context.database,
-                context.manifest_root,
-                context.slash_payload_root,
-                staging_root,
-                context.extra_unchecked,
-                context.mem_marker,
-            )?;
-            let mod_result = install_project_milan_mod_with_slash_callback(
-                context.lmp_archive_path,
-                context.lmp_archive_sha256,
-                context.schedule,
-                context.codec,
-                context.slash_payload_root,
-                staging_root,
-            )?;
-            execute_post_install_slash_stages(
-                context.schedule,
-                context.slash_payload_root,
-                context.game_root,
-                staging_root,
-            )?;
-            finalize(staging_root, plan)?;
-            mod_install_result = Some(mod_result);
-            Ok(())
-        },
+        context.schedule,
+        context.resolved_copies,
+        context.codec,
+        context.game_root,
+        context.backup_root,
+        context.database,
+        context.manifest_root,
+        context.slash_payload_root,
+        staging_root,
+        context.extra_unchecked,
+        context.mem_marker,
     )?;
-    let mod_result = mod_install_result
-        .ok_or("Project Milan ModInstaller stage did not produce an installation result")?;
+    let mod_result = install_project_milan_mod_with_slash_callback(
+        context.lmp_archive_path,
+        context.lmp_archive_sha256,
+        context.schedule,
+        context.codec,
+        context.slash_payload_root,
+        staging_root,
+    )?;
+    execute_post_install_slash_stages(
+        context.schedule,
+        context.slash_payload_root,
+        context.game_root,
+        staging_root,
+    )?;
+    finalize(staging_root, context.plan)?;
+    let commit = transaction.commit_verified_final_state(
+        &context.plan.final_files,
+        context.allowed_extra_files,
+    )?;
     Ok((commit, mod_result))
 }
 
