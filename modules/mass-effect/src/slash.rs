@@ -217,8 +217,8 @@ fn execute_raw_builds_with_source_roots(
     let meta = fs::symlink_metadata(staging_root).map_err(|e| format!("cannot inspect staging root: {e}"))?;
     if meta.file_type().is_symlink() || !meta.is_dir() { return Err("staging root must be an existing real directory".into()); }
     let mut results = Vec::with_capacity(builds.len());
-    let mut verified_vanilla_sources = std::collections::HashSet::new();
     for build in builds {
+        let mut verified_vanilla_sources = std::collections::HashSet::new();
         if !valid_sha256(&build.destination_sha256) { return Err(format!("slash build {} has invalid SHA-256", build.filename)); }
         if build.sources.is_empty() || build.segments.is_empty() { return Err(format!("slash build {} has no sources or segments", build.filename)); }
         let mut total = 0u64;
