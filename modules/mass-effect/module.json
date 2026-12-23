@@ -9,17 +9,29 @@
     "min_minor": 0,
     "max_minor": 0
   },
-  "platforms": ["linux-x86_64"],
+  "platforms": [
+    "linux-x86_64"
+  ],
   "capabilities": [
     "module.ui.describe",
     "mass_effect.install.inspect_existing",
     "mass_effect.install.discover_steam",
-    "mass_effect.lmp.inspect"
+    "mass_effect.lmp.inspect",
+    "mass_effect.update.check",
+    "mass_effect.update.apply"
   ],
   "permissions": {
     "filesystem": {
-      "read": ["steam-library-folders", "steam-app-manifest", "mass-effect-game-installation", "proton-compatibility-prefix", "selected-lmp-installation"],
-      "write": []
+      "read": [
+        "steam-library-folders",
+        "steam-app-manifest",
+        "mass-effect-game-installation",
+        "proton-compatibility-prefix",
+        "selected-lmp-installation"
+      ],
+      "write": [
+        "approved-lmp-update-targets"
+      ]
     },
     "network": []
   }
