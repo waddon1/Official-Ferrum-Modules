@@ -296,6 +296,88 @@ pub fn verify_slash_final_files(files: &[SlashFinalFile], game_root: &Path) -> R
     Ok(results)
 }
 
+/// Execute the raw-file subset of a typed Milan slash plan inside an existing
+/// transaction staging tree. All unsupported package/compressed patch modes
+/// are rejected before the first staged file is changed.
+pub fn execute_supported_raw_slash_operations(
+    operations: &[crate::install_plan::SlashOperation],
+    final_files: &[crate::install_plan::FinalFileExpectation],
+    payload_root: &Path,
+    staging_root: &Path,
+) -> Result<Vec<SlashBuildResult>, String> {
+    let mut builds = Vec::new();
+    let mut patches = Vec::new();
+    let mut deletions = Vec::new();
+
+    // Complete capability/path preflight before any output is written.
+    for operation in operations {
+        match operation {
+            crate::install_plan::SlashOperation::Build(build) => {
+                validate_relative_path(&build.filename)?;
+                for source in &build.sources { validate_relative_path(&source.filename)?; }
+                builds.push(SlashBuild {
+                    filename: build.filename.clone(),
+                    sources: build.sources.iter().map(|source| SlashBuildSource {
+                        filename: source.filename.clone(),
+                        payload: source.is_payload,
+                        size: source.size,
+                    }).collect(),
+                    segments: build.segments.iter().map(|segment| SlashBuildSegment {
+                        source_index: segment.source_index,
+                        offset: segment.offset,
+                        length: segment.length,
+                    }).collect(),
+                    destination_size: build.destination_size,
+                    destination_sha256: build.destination_sha256.clone(),
+                });
+            }
+            crate::install_plan::SlashOperation::Patch(patch) => {
+                if patch.mode != crate::install_plan::SlashPatchMode::Raw || patch.compressed {
+                    return Err(format!(
+                        "slash patch {} requires the unsupported package or compressed-patch codec",
+                        patch.filename
+                    ));
+                }
+                validate_relative_path(&patch.filename)?;
+                validate_relative_path(&patch.patch_path.to_string_lossy())?;
+                patches.push(SlashRawPatch {
+                    filename: patch.filename.clone(),
+                    delta: patch.patch_path.to_string_lossy().into_owned(),
+                    source_file_size: patch.source_file_size,
+                    source_file_sha256: patch.source_file_sha256.clone(),
+                    source_size: patch.verification.source_size,
+                    source_sha256: patch.verification.source_sha256.clone(),
+                    destination_size: patch.verification.destination_size,
+                    destination_sha256: patch.verification.destination_sha256.clone(),
+                });
+            }
+            crate::install_plan::SlashOperation::Delete(deletion) => {
+                validate_relative_path(&deletion.filename)?;
+                deletions.push(SlashDeletion {
+                    filename: deletion.filename.clone(),
+                    expected_size: deletion.expected_size,
+                });
+            }
+        }
+    }
+    for file in final_files {
+        validate_relative_path(&file.filename)?;
+    }
+
+    // At this point all operations are known to be supported. The staging
+    // tree is both the source and destination: build outputs feed later builds
+    // and patches, while the original LE3 installation remains untouched.
+    execute_raw_builds(&builds, payload_root, staging_root, staging_root)?;
+    execute_raw_patches(&patches, payload_root, staging_root, staging_root)?;
+    apply_slash_deletions(&deletions, staging_root)?;
+    let expected = final_files.iter().map(|file| SlashFinalFile {
+        filename: file.filename.clone(),
+        size: file.size,
+        sha256: file.sha256.clone(),
+    }).collect::<Vec<_>>();
+    verify_slash_final_files(&expected, staging_root)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
