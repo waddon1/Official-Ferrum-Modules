@@ -458,11 +458,10 @@ pub fn list_imports() -> Result<Vec<PackageImport>, String> {
         let directory = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) { continue; }
-        let metadata = match fs::symlink_metadata(&directory) {
-            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => metadata,
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
             _ => continue,
-        };
-        let _ = metadata;
+        }
         let metadata_path = directory.join("package.json");
         let metadata = match fs::symlink_metadata(&metadata_path) {
             Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => metadata,
