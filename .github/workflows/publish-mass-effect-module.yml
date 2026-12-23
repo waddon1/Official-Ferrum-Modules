@@ -1,0 +1,137 @@
+name: Publish Mass Effect module development build
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Must match modules/mass-effect/Cargo.toml and module.json
+        required: true
+        default: "0.3.0"
+
+permissions:
+  contents: write
+
+jobs:
+  package-linux:
+    name: Build and publish Linux x86_64 Mass Effect module
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: Mass-Effect-Module
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Generate standalone module lockfile
+        run: cargo generate-lockfile --manifest-path modules/mass-effect/Cargo.toml
+
+      - name: Run Mass Effect module tests
+        run: cargo test --locked --manifest-path modules/mass-effect/Cargo.toml --all-targets
+
+      - name: Build Mass Effect module
+        run: cargo build --locked --release --manifest-path modules/mass-effect/Cargo.toml --bin ferrum-mass-effect-module
+
+      - name: Assemble package and release metadata
+        id: package
+        env:
+          MODULE_VERSION: ${{ inputs.version }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$MODULE_VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$ ]]; then
+            echo "Invalid module version: $MODULE_VERSION" >&2
+            exit 1
+          fi
+          python3 - "$MODULE_VERSION" <<'PY'
+          import json, pathlib, sys, tomllib
+          requested = sys.argv[1]
+          cargo = tomllib.loads(pathlib.Path("modules/mass-effect/Cargo.toml").read_text())
+          manifest = json.loads(pathlib.Path("modules/mass-effect/module.json").read_text())
+          if cargo["package"]["version"] != requested:
+            raise SystemExit("Requested version does not match Cargo.toml")
+          if manifest["version"] != requested:
+            raise SystemExit("Requested version does not match module.json")
+          PY
+          TAG="mass-effect-module-v${MODULE_VERSION}"
+          ASSET_BASE="https://github.com/${REPOSITORY}/releases/download/${TAG}"
+          STAGE="$RUNNER_TEMP/mass-effect-module"
+          mkdir -p "$STAGE/bin"
+          install -m 0755 target/release/ferrum-mass-effect-module "$STAGE/bin/ferrum-mass-effect-module"
+          cp modules/mass-effect/module.json "$STAGE/module.json"
+          tar -C "$STAGE" -czf "$RUNNER_TEMP/ferrum-mass-effect-linux-x86_64.tar.gz" .
+          SHA="$(sha256sum "$RUNNER_TEMP/ferrum-mass-effect-linux-x86_64.tar.gz" | cut -d' ' -f1)"
+          cp "$STAGE/module.json" "$RUNNER_TEMP/module.json"
+          python3 - "$RUNNER_TEMP/module-release.json" "$MODULE_VERSION" "$ASSET_BASE" "$SHA" <<'PY'
+          import json, pathlib, sys
+          path, version, base, sha = sys.argv[1:]
+          release = {
+            "schema_version": 1,
+            "module_id": "io.github.waddon1.mass-effect",
+            "version": version,
+            "manifest_url": base + "/module.json",
+            "assets": [{
+              "os": "linux",
+              "architecture": "x86_64",
+              "archive_url": base + "/ferrum-mass-effect-linux-x86_64.tar.gz",
+              "sha256": sha,
+              "archive_format": "tar.gz"
+            }]
+          }
+          pathlib.Path(path).write_text(json.dumps(release, indent=2) + "\n")
+          PY
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Create immutable GitHub release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.package.outputs.tag }}
+        run: |
+          gh release create "$TAG" \
+            "$RUNNER_TEMP/ferrum-mass-effect-linux-x86_64.tar.gz" \
+            "$RUNNER_TEMP/module.json" \
+            "$RUNNER_TEMP/module-release.json" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Mass Effect module $TAG (development)" \
+            --notes "Experimental Mass Effect Legendary Edition Multiplayer module for Ferrum. Linux x86_64 only."
+
+      - name: Publish the build in the official module catalogue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODULE_VERSION: ${{ inputs.version }}
+          TAG: ${{ steps.package.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch Mass-Effect-Module "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$RUNNER_TEMP/catalogue"
+          python3 - "$RUNNER_TEMP/catalogue/repository.json" "$MODULE_VERSION" "$GITHUB_REPOSITORY" "$TAG" <<'PY'
+          import json, pathlib, sys
+          path, version, repository, tag = sys.argv[1:]
+          catalogue = json.loads(pathlib.Path(path).read_text())
+          module_id = "io.github.waddon1.mass-effect"
+          release_url = f"https://github.com/{repository}/releases/download/{tag}/module-release.json"
+          module = next((item for item in catalogue["modules"] if item["id"] == module_id), None)
+          if module is None:
+            raise SystemExit(f"Module {module_id} is missing from the official catalogue")
+          if any(item["version"] == version for item in module["versions"]):
+            raise SystemExit(f"Catalogue already contains Mass Effect module version {version}")
+          module["versions"].insert(0, {"version": version, "release_metadata": release_url, "yanked": False})
+          pathlib.Path(path).write_text(json.dumps(catalogue, indent=2) + "\n")
+          PY
+          cd "$RUNNER_TEMP/catalogue"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add repository.json
+          git commit -m "Publish Mass Effect module $MODULE_VERSION"
+          git push origin HEAD:Mass-Effect-Module
+
+      - name: Upload build outputs for inspection
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferrum-mass-effect-module-linux-x86_64
+          path: |
+            ${{ runner.temp }}/ferrum-mass-effect-linux-x86_64.tar.gz
+            ${{ runner.temp }}/module.json
+            ${{ runner.temp }}/module-release.json
+          if-no-files-found: error
