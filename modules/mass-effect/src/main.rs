@@ -108,7 +108,10 @@ fn dispatch(request: Request) -> Response {
                 return failure(request.id, "invalid_params", "The ME3Tweaks classic update code is required");
             };
             let force = request.params.get("force").and_then(Value::as_bool).unwrap_or(false);
-            match ferrum_mass_effect_module::update::check_update(Path::new(root), version, update_code as u32, force) {
+            let Ok(update_code) = u32::try_from(update_code) else {
+                return failure(request.id, "invalid_params", "The ME3Tweaks update code is out of range");
+            };
+            match ferrum_mass_effect_module::update::check_update(Path::new(root), version, update_code, force) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "update_check_failed", error),
             }
@@ -123,8 +126,11 @@ fn dispatch(request: Request) -> Response {
             let Some(manifest) = request.params.get("manifest_xml").and_then(Value::as_str) else {
                 return failure(request.id, "invalid_params", "The reviewed ME3Tweaks XML manifest is required");
             };
+            let Some(plan_id) = request.params.get("plan_id").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "The reviewed update plan identifier is required");
+            };
             let approved = request.params.get("approved").and_then(Value::as_bool).unwrap_or(false);
-            match ferrum_mass_effect_module::update::apply_update(Path::new(root), version, manifest, approved) {
+            match ferrum_mass_effect_module::update::apply_update(Path::new(root), version, manifest, plan_id, approved) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "update_apply_failed", error),
             }
