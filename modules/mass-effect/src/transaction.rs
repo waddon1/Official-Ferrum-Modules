@@ -29,7 +29,7 @@ pub struct InstallCommit {
 /// renames remain on one filesystem. Dropping an uncommitted transaction
 /// removes only its staging directory; it never removes or modifies target.
 #[derive(Debug)]
-pub struct InstallTransaction {
+pub(crate) struct InstallTransaction {
     target: PathBuf,
     staging: PathBuf,
     committed: bool,
@@ -40,7 +40,7 @@ impl InstallTransaction {
     ///
     /// The target's parent must already exist and be a real directory. An
     /// existing target must also be a real directory, never a symlink.
-    pub fn begin(target: impl AsRef<Path>) -> Result<Self, String> {
+    pub(crate) fn begin(target: impl AsRef<Path>) -> Result<Self, String> {
         let target = target.as_ref();
         let name = target.file_name()
             .ok_or("installation target must have a final directory name")?;
@@ -78,21 +78,21 @@ impl InstallTransaction {
     }
 
     /// Directory into which all installation work must be written.
-    pub fn staging_root(&self) -> &Path {
+    pub(crate) fn staging_root(&self) -> &Path {
         &self.staging
     }
 
     /// Verify every manifest-declared final-file expectation before publishing the staging tree.
     /// Any verification failure drops this transaction and removes staging while
     /// leaving an existing installation untouched.
-    pub fn commit_verified(self, expectations: &[FinalFileExpectation]) -> Result<InstallCommit, String> {
+    pub(crate) fn commit_verified(self, expectations: &[FinalFileExpectation]) -> Result<InstallCommit, String> {
         final_validation::verify_final_files(&self.staging, expectations)?;
         self.commit()
     }
 
     /// Verify the complete manifest-declared final state, including rejection of
     /// unexpected files and the upstream exclusions, before publication.
-    pub fn commit_verified_final_state(
+    pub(crate) fn commit_verified_final_state(
         self,
         expectations: &[FinalFileExpectation],
         allowed_extra_files: &[String],
@@ -111,7 +111,7 @@ impl InstallTransaction {
     /// replaced. If publishing fails, Ferrum attempts to restore the empty directory.
     /// A backup cleanup failure does not turn a successful publication into
     /// a reported installation failure; its path is returned in the outcome.
-    pub fn commit(mut self) -> Result<InstallCommit, String> {
+    pub(crate) fn commit(mut self) -> Result<InstallCommit, String> {
         let target_exists = match fs::symlink_metadata(&self.target) {
             Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() => {
                 return Err("installation target changed and is no longer a real directory".into());
