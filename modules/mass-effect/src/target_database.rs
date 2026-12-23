@@ -6,7 +6,6 @@
 //! decompressed table length, then an LZMA-alone compressed table.
 
 use crate::install_plan::FinalFileExpectation;
-use sha2::{Digest, Sha256};
 use std::{
     fs::{self, OpenOptions},
     io::{Cursor, Read, Write},
@@ -211,7 +210,7 @@ fn parse_table(bytes: &[u8], algorithm: TargetHashAlgorithm) -> Result<TargetDat
     if record_count < 0 || record_count as usize != names.len() {
         return Err(format!("VDB2 record count {record_count} does not match filename count {}", names.len()));
     }
-    let mut entries = Vec::with_capacity(record_count as usize);
+    let mut entries: Vec<Option<TargetDatabaseEntry>> = vec![None; record_count as usize];
     let mut seen = std::collections::HashSet::new();
     for _ in 0..record_count {
         let index = read_i32(&mut cursor, "filename index")?;
@@ -225,7 +224,7 @@ fn parse_table(bytes: &[u8], algorithm: TargetHashAlgorithm) -> Result<TargetDat
         let mut hash = vec![0u8; algorithm.hash_length()];
         cursor.read_exact(&mut hash)
             .map_err(|e| format!("truncated VDB2 hash for {}: {e}", names[index as usize]))?;
-        entries.push(TargetDatabaseEntry {
+        entries[index as usize] = Some(TargetDatabaseEntry {
             filename: names[index as usize].clone(),
             size: size as u32,
             hash,
@@ -234,7 +233,9 @@ fn parse_table(bytes: &[u8], algorithm: TargetHashAlgorithm) -> Result<TargetDat
     if cursor.position() as usize != bytes.len() {
         return Err("VDB2 table contains trailing data".into());
     }
-    entries.sort_by_key(|entry| names.iter().position(|name| name == &entry.filename).unwrap_or(usize::MAX));
+    let entries = entries.into_iter().enumerate().map(|(index, entry)| {
+        entry.ok_or_else(|| format!("VDB2 is missing a record for filename index {index}"))
+    }).collect::<Result<Vec<_>, _>>()?;
     Ok(TargetDatabase { algorithm, entries })
 }
 
