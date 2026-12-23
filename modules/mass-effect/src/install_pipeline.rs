@@ -191,16 +191,39 @@ pub fn execute_mod_installed_slash_patch<C: crate::installer::MilanPackageCodec>
 pub fn execute_post_install_slash_stages(
     schedule: &crate::install_plan::SlashExecutionSchedule,
     slash_payload_root: &Path,
+    vanilla_root: &Path,
     staging_root: &Path,
 ) -> Result<(), String> {
-    let mut operations: Vec<crate::install_plan::SlashOperation> = schedule.post_install_builds
-        .iter().cloned().map(crate::install_plan::SlashOperation::Build).collect();
-    operations.extend(schedule.post_install_deletions.iter().cloned()
-        .map(crate::install_plan::SlashOperation::Delete));
-    if operations.is_empty() { return Ok(()); }
-    crate::slash::execute_supported_raw_slash_operations(
-        &operations, &[], slash_payload_root, staging_root,
-    )?;
+    let builds: Vec<crate::slash::SlashBuild> = schedule.post_install_builds.iter().map(|build| {
+        crate::slash::SlashBuild {
+            filename: build.filename.clone(),
+            sources: build.sources.iter().map(|source| crate::slash::SlashBuildSource {
+                filename: source.filename.clone(),
+                payload: source.is_payload,
+                size: source.size,
+            }).collect(),
+            segments: build.segments.iter().map(|segment| crate::slash::SlashBuildSegment {
+                source_index: segment.source_index,
+                offset: segment.offset,
+                length: segment.length,
+            }).collect(),
+            destination_size: build.destination_size,
+            destination_sha256: build.destination_sha256.clone(),
+        }
+    }).collect();
+    if !builds.is_empty() {
+        crate::slash::execute_scheduled_raw_builds(
+            &builds, slash_payload_root, vanilla_root,
+            &schedule.mod_output_paths, staging_root,
+        )?;
+    }
+    let deletions: Vec<crate::slash::SlashDeletion> = schedule.post_install_deletions.iter().map(|deletion| {
+        crate::slash::SlashDeletion {
+            filename: deletion.filename.clone(),
+            expected_size: deletion.expected_size,
+        }
+    }).collect();
+    crate::slash::apply_slash_deletions(&deletions, staging_root)?;
     Ok(())
 }
 
