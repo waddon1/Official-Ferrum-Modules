@@ -185,6 +185,40 @@ pub fn execute_mod_installed_slash_patch<C: crate::installer::MilanPackageCodec>
     Ok(())
 }
 
+/// Install Project Milan's custom-DLC component and apply each scheduled
+/// ModInstaller output patch immediately after its file is written. The actual
+/// archive-derived output set is compared with the set used during slash
+/// scheduling; a mismatch aborts the enclosing directory transaction.
+pub fn install_project_milan_mod_with_slash_callback<C: crate::installer::MilanPackageCodec>(
+    archive_path: &Path,
+    schedule: &crate::install_plan::SlashExecutionSchedule,
+    codec: &C,
+    slash_payload_root: &Path,
+    staging_root: &Path,
+) -> Result<crate::archive::ProjectMilanInstallResult, String> {
+    let patches: std::collections::HashMap<String, crate::install_plan::SlashPatchOperation> =
+        schedule.mod_file_patches.iter().cloned()
+            .map(|patch| (patch.filename.replace('\\', "/").to_ascii_lowercase(), patch))
+            .collect();
+
+    let installed = crate::archive::install_project_milan_mod(
+        archive_path,
+        staging_root,
+        |relative_path, _installed_path| {
+            if let Some(patch) = patches.get(&relative_path.replace('\\', "/").to_ascii_lowercase()) {
+                execute_mod_installed_slash_patch(patch, codec, slash_payload_root, staging_root)?;
+            }
+            Ok(())
+        },
+    )?;
+
+    let actual_outputs: std::collections::HashSet<String> = installed.mod_outputs.iter().cloned().collect();
+    if actual_outputs != schedule.mod_output_paths {
+        return Err("Project Milan archive outputs do not match the ModInstaller output set used to plan slash operations".into());
+    }
+    Ok(installed)
+}
+
 /// Finish the deferred slash work after Project Milan ModInstaller succeeds.
 /// Post-install builds may replace ModInstaller-created outputs; deletions are
 /// still size-checked and confined to the staging tree.
