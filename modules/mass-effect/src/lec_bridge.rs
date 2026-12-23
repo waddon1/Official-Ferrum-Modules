@@ -41,6 +41,22 @@ impl WineLecPackageCodec {
         }
     }
 
+    /// Locate the bridge bundled beside the Ferrum module executable.
+    pub fn from_module_executable(
+        runner: impl Into<PathBuf>,
+        module_executable: &std::path::Path,
+        game_root: impl Into<PathBuf>,
+        oodle_cache: impl Into<PathBuf>,
+    ) -> Result<Self, String> {
+        let directory = module_executable.parent()
+            .ok_or_else(|| "Ferrum module executable has no parent directory".to_string())?;
+        let helper = directory.join("Ferrum.LecBridge.exe");
+        if !helper.is_file() {
+            return Err(format!("bundled LEC bridge is missing: {}", helper.display()));
+        }
+        Ok(Self::new(runner, helper, game_root, oodle_cache))
+    }
+
     fn workspace(&self) -> Result<PathBuf, String> {
         for _ in 0..128 {
             let id = WORKSPACE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
