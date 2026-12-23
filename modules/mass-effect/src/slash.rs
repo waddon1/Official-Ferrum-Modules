@@ -51,6 +51,23 @@ fn checked_path(root: &Path, relative: &str, must_exist: bool) -> Result<PathBuf
     Ok(current)
 }
 
+fn ensure_parent_directories(root: &Path, relative: &str) -> Result<(), String> {
+    let relative = validate_relative_path(relative)?;
+    let components: Vec<_> = relative.components().collect();
+    let mut current = root.to_path_buf();
+    for component in components.iter().take(components.len().saturating_sub(1)) {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(format!("staging path traverses a symbolic link: {}", current.display())),
+            Ok(meta) if !meta.is_dir() => return Err(format!("staging parent is not a directory: {}", current.display())),
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fs::create_dir(&current).map_err(|e| format!("cannot create staging directory {}: {e}", current.display()))?,
+            Err(e) => return Err(format!("cannot inspect staging directory {}: {e}", current.display())),
+        }
+    }
+    Ok(())
+}
+
 fn hash_file(path: &Path) -> Result<(u64, String), String> {
     let mut file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let size = file.metadata().map_err(|e| e.to_string())?.len();
@@ -85,9 +102,7 @@ pub fn execute_raw_builds(builds: &[SlashBuild], payload_root: &Path, game_root:
         }
         if total != build.destination_size { return Err(format!("slash build {} segment lengths do not match destination size", build.filename)); }
 
-        let destination = checked_path(staging_root, &build.filename, false)?;
-        let parent = destination.parent().ok_or_else(|| "staging destination has no parent".to_string())?;
-        fs::create_dir_all(parent).map_err(|e| format!("cannot create staging directory: {e}"))?;
+        ensure_parent_directories(staging_root, &build.filename)?;
         let destination = checked_path(staging_root, &build.filename, false)?;
         let temp = destination.with_file_name(format!(".{}.ferrum-tmp-{}", destination.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
         let mut output = OpenOptions::new().write(true).create_new(true).open(&temp).map_err(|e| format!("cannot create temporary output: {e}"))?;
