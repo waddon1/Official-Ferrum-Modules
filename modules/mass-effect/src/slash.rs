@@ -140,6 +140,152 @@ pub fn execute_raw_builds(builds: &[SlashBuild], payload_root: &Path, game_root:
     Ok(results)
 }
 
+
+
+/// A raw-mode slash patch. Package-mode patches must use the Unreal package
+/// decompression/re-save handler and are intentionally not accepted here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashRawPatch {
+    pub filename: String,
+    pub delta: String,
+    pub source_file_size: u64,
+    pub source_file_sha256: String,
+    pub source_size: u64,
+    pub source_sha256: String,
+    pub destination_size: u64,
+    pub destination_sha256: String,
+}
+
+/// A slash deletion, checked against the expected pre-deletion file size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashDeletion {
+    pub filename: String,
+    pub expected_size: u64,
+}
+
+/// One signed expected file in the final LMP game tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashFinalFile {
+    pub filename: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
+fn digest_hex(hasher: Sha256) -> String { format!("{:x}", hasher.finalize()) }
+
+fn hash_regular_file(path: &Path) -> Result<(u64, String), String> {
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("cannot inspect {}: {e}", path.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("expected a regular file: {}", path.display()));
+    }
+    let mut file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = file.read(&mut buffer).map_err(|e| format!("cannot hash {}: {e}", path.display()))?;
+        if count == 0 { break; }
+        hasher.update(&buffer[..count]);
+    }
+    Ok((meta.len(), digest_hex(hasher)))
+}
+
+/// Apply raw slash patches to files read from game_root, publishing verified
+/// outputs into staging_root. This never writes to game_root.
+pub fn execute_raw_patches(
+    patches: &[SlashRawPatch],
+    payload_root: &Path,
+    game_root: &Path,
+    staging_root: &Path,
+) -> Result<Vec<SlashBuildResult>, String> {
+    let stage_meta = fs::symlink_metadata(staging_root).map_err(|e| format!("cannot inspect staging root: {e}"))?;
+    if stage_meta.file_type().is_symlink() || !stage_meta.is_dir() {
+        return Err("staging root must be an existing real directory".into());
+    }
+    let mut results = Vec::with_capacity(patches.len());
+    for patch in patches {
+        if !valid_sha256(&patch.source_file_sha256) || !valid_sha256(&patch.source_sha256)
+            || !valid_sha256(&patch.destination_sha256) {
+            return Err(format!("slash patch {} has malformed SHA-256 metadata", patch.filename));
+        }
+        let source_path = checked_path(game_root, &patch.filename, true)?;
+        let (disk_size, disk_hash) = hash_regular_file(&source_path)?;
+        if disk_size != patch.source_file_size || !disk_hash.eq_ignore_ascii_case(&patch.source_file_sha256) {
+            return Err(format!("slash patch source-file verification failed for {}", patch.filename));
+        }
+        if disk_size != patch.source_size || !disk_hash.eq_ignore_ascii_case(&patch.source_sha256) {
+            return Err(format!("raw slash patch input verification failed for {}", patch.filename));
+        }
+
+        let delta_path = checked_path(payload_root, &patch.delta, true)?;
+        ensure_parent_directories(staging_root, &patch.filename)?;
+        let destination = checked_path(staging_root, &patch.filename, false)?;
+        let temp = destination.with_file_name(format!(
+            ".{}.ferrum-patch-tmp-{}",
+            destination.file_name().unwrap_or_default().to_string_lossy(),
+            std::process::id()
+        ));
+        let mut output = OpenOptions::new().write(true).create_new(true).open(&temp)
+            .map_err(|e| format!("cannot create temporary slash patch output: {e}"))?;
+        let result = (|| -> Result<SlashBuildResult, String> {
+            let mut source = File::open(&source_path).map_err(|e| format!("cannot open slash source: {e}"))?;
+            let mut delta = File::open(&delta_path).map_err(|e| format!("cannot open slash delta: {e}"))?;
+            crate::jpatch::apply_jpatch(&mut source, &mut delta, &mut output)?;
+            output.flush().map_err(|e| e.to_string())?;
+            output.sync_all().map_err(|e| e.to_string())?;
+            drop(output);
+            let (size, hash) = hash_regular_file(&temp)?;
+            if size != patch.destination_size { return Err(format!("slash patch destination size mismatch: expected {}, found {size}", patch.destination_size)); }
+            if !hash.eq_ignore_ascii_case(&patch.destination_sha256) { return Err("slash patch destination SHA-256 mismatch".into()); }
+            fs::rename(&temp, &destination).map_err(|e| format!("cannot publish staged slash patch: {e}"))?;
+            Ok(SlashBuildResult { filename: patch.filename.clone(), size, sha256: hash })
+        })();
+        if result.is_err() { let _ = fs::remove_file(&temp); }
+        results.push(result?);
+    }
+    Ok(results)
+}
+
+/// Apply slash deletions only inside the staged LMP tree. Every deletion is
+/// checked against the signed expected size before the file is removed.
+pub fn apply_slash_deletions(deletions: &[SlashDeletion], staging_root: &Path) -> Result<(), String> {
+    let root_meta = fs::symlink_metadata(staging_root).map_err(|e| format!("cannot inspect staging root: {e}"))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err("staging root must be an existing real directory".into());
+    }
+    for deletion in deletions {
+        let path = checked_path(staging_root, &deletion.filename, true)?;
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("cannot inspect deletion target {}: {e}", deletion.filename))?;
+        if !meta.is_file() || meta.file_type().is_symlink() {
+            return Err(format!("slash deletion target is not a regular file: {}", deletion.filename));
+        }
+        if meta.len() != deletion.expected_size {
+            return Err(format!("slash deletion size mismatch for {}: expected {}, found {}", deletion.filename, deletion.expected_size, meta.len()));
+        }
+        fs::remove_file(&path).map_err(|e| format!("cannot delete staged slash file {}: {e}", deletion.filename))?;
+    }
+    Ok(())
+}
+
+/// Verify the signed final-file inventory after all builds, patches, deletions,
+/// and later installer steps (such as AutoTOC and Bink bypass) have completed.
+pub fn verify_slash_final_files(files: &[SlashFinalFile], game_root: &Path) -> Result<Vec<SlashBuildResult>, String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut results = Vec::with_capacity(files.len());
+    for expected in files {
+        let key = expected.filename.replace('\\', "/").to_ascii_lowercase();
+        if !seen.insert(key) { return Err(format!("duplicate final-file entry: {}", expected.filename)); }
+        if !valid_sha256(&expected.sha256) || expected.size == 0 {
+            return Err(format!("invalid final-file metadata for {}", expected.filename));
+        }
+        let path = checked_path(game_root, &expected.filename, true)?;
+        let (size, hash) = hash_regular_file(&path)?;
+        if size != expected.size { return Err(format!("final-file size mismatch for {}: expected {}, found {size}", expected.filename, expected.size)); }
+        if !hash.eq_ignore_ascii_case(&expected.sha256) { return Err(format!("final-file SHA-256 mismatch for {}", expected.filename)); }
+        results.push(SlashBuildResult { filename: expected.filename.clone(), size, sha256: hash });
+    }
+    Ok(results)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
