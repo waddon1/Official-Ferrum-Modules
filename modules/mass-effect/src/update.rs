@@ -81,7 +81,6 @@ fn moddesc_relative(directory: &str, file: &str) -> Result<String, String> {
 /// inventory fallback rather than guessing at file ownership.
 pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, String> {
     reject_symlink_path_components(root)?;
-    reject_symlink_path_components(root)?;
     let root_metadata = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect selected mod root: {e}"))?;
     if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
         return Err("selected mod root must be a real directory, not a symbolic link".into());
@@ -474,6 +473,7 @@ fn reference_inventory(root: &Path, all_files: &[LocalFile]) -> Vec<LocalFile> {
 }
 
 fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, force: bool) -> Result<UpdateCheck, String> {
+    reject_symlink_path_components(root)?;
     let root_metadata = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect selected mod root: {e}"))?;
     if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
         return Err("selected mod root must be a real directory, not a symbolic link".into());
