@@ -286,15 +286,15 @@ fn build_inspection(path: &Path) -> Result<(PackageInspection, ArchiveFormat), S
     let launcher_mod_found = components.iter().any(|component| component.kind == "launcher_mod");
     let uncompressed_size = entries.iter().filter(|entry| !entry.is_directory && !entry.is_symlink)
         .fold(0u64, |sum, entry| sum.saturating_add(entry.size));
-    let status = if launcher_mod_found && milan_delta && slash_manifest {
+    let status = if milan_delta && slash_manifest {
         "recognized_complete_package"
     } else {
         "recognized_package_needs_review"
     };
     let explanation = if status == "recognized_complete_package" {
-        "LMP and Launcher Mod descriptors were found, along with the Milan delta and slash manifests. The archive has not been installed and no game files were changed.".into()
+        "The LMP descriptor, MilanDelta manifest and slash manifest were found. The separate Project Milan Launcher is an optional, separately managed mod and is not required in this archive. The archive has not been installed and no game files were changed.".into()
     } else {
-        "An LMP package descriptor was found. One or more expected installer components were not identified; inspect the archive before installation. No game files were changed.".into()
+        "An LMP package descriptor was found, but one or more Project Milan installer manifests were not identified. Inspect the archive before installation. No game files were changed.".into()
     };
     Ok((PackageInspection {
         status: status.into(),
