@@ -263,13 +263,17 @@ pub fn apply_update(
         }
 
         let mut committed: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
-        for (target, staged, backup) in &prepared {
-            let entry = manifest.files.iter().find(|entry| root.join(&entry.path) == *target)
-                .ok_or("internal update plan mismatch")?;
+        for ((target, staged, backup), entry) in prepared.iter().zip(&manifest.files) {
             let had_original = target.exists();
             match (&entry.source_sha256, had_original) {
                 (Some(expected), true) => {
-                    let current = digest(target)?;
+                    let current = match digest(target) {
+                        Ok(hash) => hash,
+                        Err(error) => {
+                            rollback_files(&committed);
+                            return Err(format!("cannot revalidate {}: {error}", target.display()));
+                        }
+                    };
                     if !current.eq_ignore_ascii_case(expected) {
                         rollback_files(&committed);
                         return Err(format!("installed file changed during update preparation: {}", target.display()));
