@@ -8,6 +8,7 @@ The helper implements the package and TLK operations required by Project Milan:
 - `serialize`: reopen the patched decompressed stream with its real relative path and save with the requested compression flag.
 - `tlk-decode`: decode a compressed ME2/ME3/LE2/LE3 TLK with `ME2ME3TalkFile` and emit the canonical `tlk-xml-v1` XML representation.
 - `tlk-encode`: parse `tlk-xml-v1` and compress it with LEC's `HuffmanCompression.SaveToTlkStream`, preserving upstream Huffman tree ordering and output bytes.
+- `autotoc`: run LEC's `TOCCreator.CreateTOCForGame(MEGame.LMP, ..., targetRoot)` against an unpublished LMP staging tree. The helper checks the expected LMP executable/layout and rejects filesystem reparse points before TOC traversal.
 
 LE3/LMP compressed package saving uses Oodle Leviathan. The helper asks LEC to locate and load the game's `oo2core_8_win64.dll` from the selected LE3 installation, caching a copy in Ferrum data. Ferrum must not redistribute that proprietary game DLL.
 
@@ -29,6 +30,7 @@ Ferrum.LecBridge.exe decompress --package-path BioGame/CookedPCConsole/Core.pcc 
 Ferrum.LecBridge.exe serialize --package-path BioGame/CookedPCConsole/Core.pcc --input patched.pcc --output serialized.pcc --compress true --game-root /path/to/LE3 --oodle-cache /path/to/ferrum/oodle
 Ferrum.LecBridge.exe tlk-decode --input source.tlk --output source.tlk.xml
 Ferrum.LecBridge.exe tlk-encode --input patched.tlk.xml --output patched.tlk
+Ferrum.LecBridge.exe autotoc --target-root /path/to/staged/LMP
 ```
 
 The TLK commands do not require `--package-path`, `--game-root`, or `--oodle-cache`; they use the pinned LEC TLK implementation directly.
