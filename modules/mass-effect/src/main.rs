@@ -297,9 +297,11 @@ mod tests {
         assert_eq!(contribution["schema_version"], 1);
         assert_eq!(contribution["module_id"], MODULE_ID);
         assert!(contribution["screens"].as_array().is_some_and(|screens| !screens.is_empty()));
-        assert_eq!(contribution["screens"][0]["nodes"][1]["action"]["method"], "mass_effect.install.discover_steam");
-        assert_eq!(contribution["screens"][0]["nodes"][2]["action"]["method"], "mass_effect.lmp.discover");
         let nodes = contribution["screens"][0]["nodes"].as_array().unwrap();
+        assert!(nodes.iter().any(|node| node["id"] == "discover-steam"
+            && node["action"]["method"] == "mass_effect.install.discover_steam"));
+        assert!(nodes.iter().any(|node| node["id"] == "discover-lmp"
+            && node["action"]["method"] == "mass_effect.lmp.discover"));
         assert!(nodes.iter().any(|node| node["type"] == "folder_picker" && node["id"] == "lmp-path"));
         assert!(nodes.iter().any(|node| node["id"] == "inspect-lmp"
             && node["action"]["method"] == "mass_effect.lmp.inspect"
