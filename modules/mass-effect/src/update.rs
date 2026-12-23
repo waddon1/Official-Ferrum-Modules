@@ -699,7 +699,7 @@ fn remove_empty_directories(root: &Path) {
     visit(root);
 }
 
-fn rollback(root: &Path, stage: &Path, changed: &[(PathBuf, Option<PathBuf>)]) {
+fn rollback(stage: &Path, changed: &[(PathBuf, Option<PathBuf>)]) {
     for (target, backup) in changed.iter().rev() {
         if let Some(backup) = backup {
             let _ = fs::copy(backup, target);
@@ -708,7 +708,6 @@ fn rollback(root: &Path, stage: &Path, changed: &[(PathBuf, Option<PathBuf>)]) {
         }
     }
     let _ = fs::remove_dir_all(stage);
-    remove_empty_directories(root);
 }
 
 /// Applies an exact upstream XML manifest after explicit approval. The plan is
@@ -824,7 +823,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
             }
             if let Err(error) = fs::rename(&staged, &target) {
                 if existed { let _ = fs::copy(&backup, &target); }
-                rollback(&root, &stage, &changes);
+                rollback(&stage, &changes);
                 return Err(format!("cannot install {relative}: {error}"));
             }
             changes.push((target, if existed { Some(backup) } else { None }));
