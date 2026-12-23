@@ -702,56 +702,93 @@ pub fn install_project_milan_mod(
         .map(|entry| (entry.path.to_ascii_lowercase(), entry))
         .collect();
 
+    #[derive(Clone)]
+    struct WantedOutput {
+        destination: String,
+        size: u64,
+        is_splash: bool,
+    }
+    let mut wanted = std::collections::HashMap::<String, WantedOutput>::new();
+    for output in &plan.files {
+        let key = output.source_path.replace('\\', "/").to_ascii_lowercase();
+        if wanted.insert(key.clone(), WantedOutput {
+            destination: output.destination_path.clone(),
+            size: output.size,
+            is_splash: false,
+        }).is_some() {
+            return Err(format!("multiple ModInstaller destinations use the same archive source: {}", output.source_path));
+        }
+    }
+    if let Some(splash) = &plan.splash_source_path {
+        let entry = by_path.get(&splash.replace('\\', "/").to_ascii_lowercase())
+            .ok_or_else(|| format!("Project Milan splash source disappeared: {splash}"))?;
+        let key = splash.replace('\\', "/").to_ascii_lowercase();
+        if wanted.insert(key.clone(), WantedOutput {
+            destination: "BioGame/Splash/PC/splash.bmp".into(),
+            size: entry.size,
+            is_splash: true,
+        }).is_some() {
+            return Err("Project Milan splash source is also mapped as a custom-DLC file".into());
+        }
+    }
+
     let mut installed = 0usize;
     match format {
         ArchiveFormat::SevenZip => {
             let mut archive = ArchiveReader::open(&canonical, Password::empty())
                 .map_err(|e| format!("cannot reopen Project Milan 7z archive: {e}"))?;
-            for output in &plan.files {
-                let entry = by_path.get(&output.source_path.to_ascii_lowercase())
-                    .ok_or_else(|| format!("ModInstaller source disappeared from archive: {}", output.source_path))?;
-                let bytes = archive.read_file(&entry.archive_name)
-                    .map_err(|e| format!("cannot extract ModInstaller source {}: {e}", output.source_path))?;
-                if bytes.len() as u64 != output.size {
-                    return Err(format!("ModInstaller source size changed: {}", output.source_path));
+            let mut found = std::collections::HashSet::new();
+            let mut extraction_error = None;
+            archive.for_each_entries(|entry, reader| {
+                let key = entry.name().replace('\\', "/").trim_end_matches('/')
+                    .to_ascii_lowercase();
+                if let Some(output) = wanted.get(&key) {
+                    if extraction_error.is_none() {
+                        let callback = if output.is_splash {
+                            None
+                        } else {
+                            Some(&mut post_file_installed as &mut dyn FnMut(&str, &Path) -> Result<(), String>)
+                        };
+                        match write_mod_output_from_reader(
+                            staging_root, &output.destination, reader, output.size, callback,
+                        ) {
+                            Ok(()) => {
+                                found.insert(key);
+                                if !output.is_splash { installed += 1; }
+                            }
+                            Err(error) => extraction_error = Some(error),
+                        }
+                    } else {
+                        std::io::copy(reader, &mut std::io::sink())?;
+                    }
+                } else {
+                    std::io::copy(reader, &mut std::io::sink())?;
                 }
-                write_mod_output(staging_root, &output.destination_path, &bytes, Some(&mut post_file_installed))?;
-                installed += 1;
-            }
-            if let Some(splash) = &plan.splash_source_path {
-                let entry = by_path.get(&splash.to_ascii_lowercase())
-                    .ok_or_else(|| format!("Project Milan splash source disappeared: {splash}"))?;
-                let bytes = archive.read_file(&entry.archive_name)
-                    .map_err(|e| format!("cannot extract Project Milan splash: {e}"))?;
-                write_mod_output(staging_root, "BioGame/Splash/PC/splash.bmp", &bytes, None)?;
+                Ok(true)
+            }).map_err(|e| format!("cannot stream Project Milan 7z archive: {e}"))?;
+            if let Some(error) = extraction_error { return Err(error); }
+            let missing: Vec<String> = wanted.keys().filter(|key| !found.contains(*key)).cloned().collect();
+            if !missing.is_empty() {
+                return Err(format!("Project Milan archive is missing {} planned file(s); first: {}", missing.len(), missing[0]));
             }
         }
         ArchiveFormat::Zip => {
             let file = File::open(&canonical).map_err(|e| format!("cannot reopen Project Milan ZIP archive: {e}"))?;
             let mut archive = ZipArchive::new(file).map_err(|e| format!("cannot reopen ZIP central directory: {e}"))?;
-            for output in &plan.files {
-                let entry = by_path.get(&output.source_path.to_ascii_lowercase())
-                    .ok_or_else(|| format!("ModInstaller source disappeared from archive: {}", output.source_path))?;
+            for (key, output) in &wanted {
+                let entry = by_path.get(key)
+                    .ok_or_else(|| format!("ModInstaller source disappeared from archive: {key}"))?;
                 let mut source = archive.by_name(&entry.archive_name)
-                    .map_err(|e| format!("cannot open ModInstaller source {}: {e}", output.source_path))?;
-                let mut bytes = Vec::with_capacity(usize::try_from(output.size.min(64 * 1024 * 1024)).unwrap_or(0));
-                source.read_to_end(&mut bytes)
-                    .map_err(|e| format!("cannot extract ModInstaller source {}: {e}", output.source_path))?;
-                if bytes.len() as u64 != output.size {
-                    return Err(format!("ModInstaller source size changed: {}", output.source_path));
-                }
-                write_mod_output(staging_root, &output.destination_path, &bytes, Some(&mut post_file_installed))?;
-                installed += 1;
-            }
-            if let Some(splash) = &plan.splash_source_path {
-                let entry = by_path.get(&splash.to_ascii_lowercase())
-                    .ok_or_else(|| format!("Project Milan splash source disappeared: {splash}"))?;
-                let mut source = archive.by_name(&entry.archive_name)
-                    .map_err(|e| format!("cannot open Project Milan splash: {e}"))?;
-                let mut bytes = Vec::new();
-                source.read_to_end(&mut bytes)
-                    .map_err(|e| format!("cannot extract Project Milan splash: {e}"))?;
-                write_mod_output(staging_root, "BioGame/Splash/PC/splash.bmp", &bytes, None)?;
+                    .map_err(|e| format!("cannot open ModInstaller source {}: {e}", entry.archive_name))?;
+                let callback = if output.is_splash {
+                    None
+                } else {
+                    Some(&mut post_file_installed as &mut dyn FnMut(&str, &Path) -> Result<(), String>)
+                };
+                write_mod_output_from_reader(
+                    staging_root, &output.destination, &mut source, output.size, callback,
+                )?;
+                if !output.is_splash { installed += 1; }
             }
         }
     }
