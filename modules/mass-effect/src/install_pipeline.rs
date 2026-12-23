@@ -507,7 +507,7 @@ pub fn validate_project_milan_target(staging_root: &Path) -> Result<(), String> 
     require_real_file(staging_root, "Binaries/Win64/MassEffectMultiplayer.exe")?;
     require_real_file(staging_root, "BioGame/PCConsoleTOC.bin")?;
     let dlc_root = staging_root.join("BioGame/DLC");
-    let mut has_project_milan_dlc = false;
+    let mut has_nonempty_dlc = false;
     for entry in std::fs::read_dir(&dlc_root)
         .map_err(|e| format!("cannot enumerate LMP DLC directory: {e}"))?
     {
@@ -519,12 +519,15 @@ pub fn validate_project_milan_target(staging_root: &Path) -> Result<(), String> 
         if metadata.file_type().is_symlink() || !metadata.is_dir() {
             return Err(format!("LMP DLC entry is not a real directory: {}", entry.path().display()));
         }
-        if entry.path().join("ModDesc.ini").is_file() || entry.path().join("moddesc.ini").is_file() {
-            has_project_milan_dlc = true;
+        if std::fs::read_dir(entry.path())
+            .map_err(|e| format!("cannot enumerate LMP DLC {}: {e}", entry.path().display()))?
+            .next().is_some()
+        {
+            has_nonempty_dlc = true;
         }
     }
-    if !has_project_milan_dlc {
-        return Err("staged LMP target does not contain a custom DLC with ModDesc.ini".into());
+    if !has_nonempty_dlc {
+        return Err("staged LMP target does not contain a non-empty custom DLC directory".into());
     }
     Ok(())
 }
@@ -576,6 +579,9 @@ where
         context.slash_payload_root,
         staging_root,
     )?;
+    if mod_result.installed_file_count == 0 || mod_result.mod_outputs.is_empty() {
+        return Err("Project Milan ModInstaller produced no declared LMP output files".into());
+    }
     execute_post_install_slash_stages(
         context.schedule,
         context.slash_payload_root,
