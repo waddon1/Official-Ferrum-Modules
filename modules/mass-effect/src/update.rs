@@ -683,6 +683,21 @@ mod tests {
     }
 
     #[test]
+    fn reuses_case_mismatched_file_and_normalizes_server_path_on_linux() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-case-path-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("BioGame")).unwrap();
+        fs::write(root.join("BioGame/Test.bin"), b"abc").unwrap();
+        let manifest = parse_manifest(XML, 42).unwrap();
+        let plan = build_plan(&root, "1.0.0", &manifest, false).unwrap();
+        assert_eq!(plan.files[0].state, "reuse_local");
+        assert_eq!(plan.files[0].local_source.as_deref(), Some("BioGame/Test.bin"));
+        assert!(plan.files_to_delete.iter().any(|path| path == "BioGame/Test.bin"));
+        assert_eq!(plan.download_size, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn plan_fingerprint_changes_when_unmanaged_file_content_changes() {
         let root = std::env::temp_dir().join(format!("ferrum-lmp-fingerprint-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
