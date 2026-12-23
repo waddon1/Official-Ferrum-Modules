@@ -1,0 +1,519 @@
+//! Safe intake and inspection of manually downloaded LMP package archives.
+//!
+//! This deliberately does not write into the Steam game installation. It
+//! validates the archive, identifies the LMP and launcher components, and
+//! stores an immutable copy in Ferrum's module data directory. The actual
+//! Milan base-game build is a separate, explicitly planned operation.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeSet,
+    env,
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+use sevenz_rust2::{ArchiveReader, Password};
+use zip::ZipArchive;
+
+static TEMP_ID: AtomicU64 = AtomicU64::new(1);
+const MAX_MODDESC_BYTES: u64 = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageComponent {
+    pub kind: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub descriptor_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageInspection {
+    pub status: String,
+    pub source_path: String,
+    pub format: String,
+    pub archive_size: u64,
+    pub entry_count: usize,
+    pub uncompressed_size: u64,
+    pub components: Vec<PackageComponent>,
+    pub launcher_mod_found: bool,
+    pub milan_delta_manifest_found: bool,
+    pub slash_manifest_found: bool,
+    pub explanation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PackageImport {
+    #[serde(flatten)]
+    pub inspection: PackageInspection,
+    pub sha256: String,
+    pub stored_path: String,
+    pub deduplicated: bool,
+}
+
+#[derive(Debug, Clone)]
+struct EntryInfo {
+    path: String,
+    archive_name: String,
+    size: u64,
+    is_directory: bool,
+    is_symlink: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArchiveFormat {
+    SevenZip,
+    Zip,
+}
+
+impl ArchiveFormat {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::SevenZip => "7z",
+            Self::Zip => "zip",
+        }
+    }
+
+    fn extension(self) -> &'static str {
+        match self {
+            Self::SevenZip => "7z",
+            Self::Zip => "zip",
+        }
+    }
+}
+
+fn reject_symlink_components(path: &Path) -> Result<(), String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        env::current_dir().map_err(|e| format!("cannot determine current directory: {e}"))?.join(path)
+    };
+    let mut current = PathBuf::new();
+    for component in absolute.components() {
+        current.push(component);
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|e| format!("cannot inspect {}: {e}", current.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("symbolic links are not accepted: {}", current.display()));
+        }
+    }
+    Ok(())
+}
+
+fn checked_source(path: &Path) -> Result<(PathBuf, u64), String> {
+    reject_symlink_components(path)?;
+    let canonical = path.canonicalize().map_err(|e| format!("cannot resolve selected archive: {e}"))?;
+    let metadata = fs::symlink_metadata(&canonical).map_err(|e| format!("cannot inspect selected archive: {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("selected LMP package must be a regular file, not a directory or symbolic link".into());
+    }
+    if metadata.len() < 8 {
+        return Err("selected file is too small to be a supported LMP archive".into());
+    }
+    Ok((canonical, metadata.len()))
+}
+
+fn detect_signature(signature: &[u8]) -> Result<ArchiveFormat, String> {
+    if signature.len() >= 6 && &signature[..6] == b"7z\xBC\xAF\x27\x1C" {
+        return Ok(ArchiveFormat::SevenZip);
+    }
+    if signature.len() >= 4 && &signature[..2] == b"PK"
+        && (&signature[..4] == b"PK\x03\x04" || &signature[..4] == b"PK\x05\x06" || &signature[..4] == b"PK\x07\x08") {
+        return Ok(ArchiveFormat::Zip);
+    }
+    Err("unsupported archive signature".into())
+}
+
+fn detect_format(path: &Path) -> Result<ArchiveFormat, String> {
+    let mut file = File::open(path).map_err(|e| format!("cannot open archive: {e}"))?;
+    let mut signature = [0u8; 8];
+    let count = file.read(&mut signature).map_err(|e| format!("cannot read archive header: {e}"))?;
+    detect_signature(&signature[..count]).map_err(|_| "unsupported archive format. The current LMP importer accepts genuine 7z and ZIP archives; file extensions alone are not trusted.".to_owned())
+}
+
+fn validate_entry_path(raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.contains('\0') {
+        return Err("archive contains an empty or NUL-containing entry path".into());
+    }
+    let normalized = raw.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.starts_with("//")
+        || normalized.split('/').any(|part| part == ".." || part.contains(':'))
+    {
+        return Err(format!("archive contains an unsafe entry path: {raw}"));
+    }
+    let path = Path::new(&normalized);
+    if path.components().any(|part| !matches!(part, Component::Normal(_))) {
+        return Err(format!("archive contains a non-relative entry path: {raw}"));
+    }
+    Ok(normalized)
+}
+
+fn parse_descriptor(text: &str, descriptor_path: &str) -> PackageComponent {
+    let mut section = String::new();
+    let mut name = None;
+    let mut version = None;
+    for raw in text.trim_start_matches('\u{feff}').lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') { continue; }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue; };
+        if section != "modinfo" { continue; }
+        let value = value.trim().trim_matches('"').to_owned();
+        match key.trim().to_ascii_lowercase().as_str() {
+            "modname" => name = Some(value),
+            "modver" | "modversion" => version = Some(value),
+            _ => {}
+        }
+    }
+    let name = name.filter(|value| !value.is_empty())
+        .unwrap_or_else(|| Path::new(descriptor_path).parent()
+            .and_then(Path::file_name).map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Unnamed mod".into()));
+    let lower = name.to_ascii_lowercase();
+    let kind = if lower.contains("launcher") {
+        "launcher_mod"
+    } else if lower.contains("legendary edition multiplayer") || lower.contains("project milan") || lower.contains("milan") {
+        "lmp"
+    } else {
+        "other"
+    };
+    PackageComponent { kind: kind.into(), name, version, descriptor_path: descriptor_path.into() }
+}
+
+fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, Vec<PackageComponent>, bool, bool), String> {
+    let mut entries = Vec::new();
+    let mut seen_paths = BTreeSet::new();
+    let mut components = Vec::new();
+    let mut milan_delta = false;
+    let mut slash_manifest = false;
+
+    match format {
+        ArchiveFormat::SevenZip => {
+            let mut archive = ArchiveReader::open(path, Password::empty())
+                .map_err(|e| format!("cannot open 7z archive: {e}"))?;
+            for entry in &archive.archive().files {
+                let safe = validate_entry_path(entry.name())?;
+                if !seen_paths.insert(safe.to_ascii_lowercase()) {
+                    return Err(format!("archive contains duplicate case-insensitive entry paths: {}", entry.name()));
+                }
+                if entry.is_anti_item() {
+                    return Err(format!("archive contains an unsupported anti-item entry: {}", entry.name()));
+                }
+                let is_symlink = false;
+                entries.push(EntryInfo {
+                    path: safe.clone(),
+                    archive_name: entry.name().to_owned(),
+                    size: entry.size(),
+                    is_directory: entry.is_directory(),
+                    is_symlink,
+                });
+                let lower = safe.to_ascii_lowercase();
+                if lower.ends_with("milandelta/manifest.json") { milan_delta = true; }
+                if lower.ends_with("milandelta/slash/slash.json") || lower.ends_with("milandelta/slash.json") { slash_manifest = true; }
+            }
+            let descriptors: Vec<(String, String)> = entries.iter()
+                .filter(|entry| !entry.is_directory && Path::new(&entry.path).file_name()
+                    .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("moddesc.ini")))
+                .filter(|entry| entry.size <= MAX_MODDESC_BYTES)
+                .map(|entry| (entry.path.clone(), entry.archive_name.clone())).collect();
+            for (descriptor, archive_name) in descriptors {
+                let bytes = archive.read_file(&archive_name)
+                    .map_err(|e| format!("cannot read {} from archive: {e}", descriptor))?;
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| format!("{} is not valid UTF-8 text", descriptor))?;
+                components.push(parse_descriptor(&text, &descriptor));
+            }
+        }
+        ArchiveFormat::Zip => {
+            let file = File::open(path).map_err(|e| format!("cannot open ZIP archive: {e}"))?;
+            let mut archive = ZipArchive::new(file).map_err(|e| format!("cannot read ZIP central directory: {e}"))?;
+            for index in 0..archive.len() {
+                let entry = archive.by_index(index).map_err(|e| format!("cannot read ZIP entry {index}: {e}"))?;
+                let safe = validate_entry_path(entry.name())?;
+                if !seen_paths.insert(safe.to_ascii_lowercase()) {
+                    return Err(format!("archive contains duplicate case-insensitive entry paths: {}", entry.name()));
+                }
+                let is_symlink = entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000);
+                if is_symlink { return Err(format!("archive contains a symbolic link: {}", entry.name())); }
+                let is_directory = entry.is_dir();
+                let size = entry.size();
+                let lower = safe.to_ascii_lowercase();
+                if lower.ends_with("milandelta/manifest.json") { milan_delta = true; }
+                if lower.ends_with("milandelta/slash/slash.json") || lower.ends_with("milandelta/slash.json") { slash_manifest = true; }
+                entries.push(EntryInfo { path: safe, archive_name: entry.name().to_owned(), size, is_directory, is_symlink });
+            }
+            let descriptors: Vec<(String, String)> = entries.iter()
+                .filter(|entry| !entry.is_directory && Path::new(&entry.path).file_name()
+                    .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("moddesc.ini")))
+                .filter(|entry| entry.size <= MAX_MODDESC_BYTES)
+                .map(|entry| (entry.path.clone(), entry.archive_name.clone())).collect();
+            for (descriptor, archive_name) in descriptors {
+                let mut entry = archive.by_name(&archive_name)
+                    .map_err(|e| format!("cannot read {} from ZIP archive: {e}", descriptor))?;
+                let mut bytes = Vec::with_capacity(entry.size() as usize);
+                entry.take(MAX_MODDESC_BYTES + 1).read_to_end(&mut bytes)
+                    .map_err(|e| format!("cannot extract {}: {e}", descriptor))?;
+                if bytes.len() as u64 > MAX_MODDESC_BYTES {
+                    return Err(format!("{} exceeds the 2 MiB descriptor limit", descriptor));
+                }
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| format!("{} is not valid UTF-8 text", descriptor))?;
+                components.push(parse_descriptor(&text, &descriptor));
+            }
+        }
+    }
+
+    if components.is_empty() {
+        return Err("archive does not contain a readable ModDesc.ini; this is not a recognized ME3Tweaks mod package".into());
+    }
+    if !components.iter().any(|component| component.kind == "lmp") {
+        return Err(format!(
+            "archive contains {} mod descriptor(s), but none identifies Legendary Edition Multiplayer / Project Milan",
+            components.len()
+        ));
+    }
+    Ok((entries, components, milan_delta, slash_manifest))
+}
+
+fn build_inspection(path: &Path) -> Result<(PackageInspection, ArchiveFormat), String> {
+    let (canonical, size) = checked_source(path)?;
+    let format = detect_format(&canonical)?;
+    let (entries, components, milan_delta, slash_manifest) = scan_entries(&canonical, format)?;
+    let launcher_mod_found = components.iter().any(|component| component.kind == "launcher_mod");
+    let uncompressed_size = entries.iter().filter(|entry| !entry.is_directory && !entry.is_symlink)
+        .fold(0u64, |sum, entry| sum.saturating_add(entry.size));
+    let status = if milan_delta && slash_manifest {
+        "recognized_complete_package"
+    } else {
+        "recognized_package_needs_review"
+    };
+    let explanation = if status == "recognized_complete_package" {
+        "The LMP descriptor, MilanDelta manifest and slash manifest were found. The separate Project Milan Launcher is an optional, separately managed mod and is not required in this archive. The archive has not been installed and no game files were changed.".into()
+    } else {
+        "An LMP package descriptor was found, but one or more Project Milan installer manifests were not identified. Inspect the archive before installation. No game files were changed.".into()
+    };
+    Ok((PackageInspection {
+        status: status.into(),
+        source_path: canonical.display().to_string(),
+        format: format.as_str().into(),
+        archive_size: size,
+        entry_count: entries.len(),
+        uncompressed_size,
+        components,
+        launcher_mod_found,
+        milan_delta_manifest_found: milan_delta,
+        slash_manifest_found: slash_manifest,
+        explanation,
+    }, format))
+}
+
+pub fn inspect(path: &Path) -> Result<PackageInspection, String> {
+    build_inspection(path).map(|(inspection, _)| inspection)
+}
+
+fn data_root() -> Result<PathBuf, String> {
+    let base = if let Some(value) = env::var_os("XDG_DATA_HOME") {
+        PathBuf::from(value)
+    } else {
+        env::var_os("HOME").map(PathBuf::from)
+            .ok_or("HOME and XDG_DATA_HOME are both unavailable")?
+            .join(".local/share")
+    };
+    if !base.is_absolute() { return Err("XDG data directory must be an absolute path".into()); }
+    Ok(base.join("ferrum/mass-effect/imports"))
+}
+
+pub fn import(path: &Path) -> Result<PackageImport, String> {
+    let (inspection, format) = build_inspection(path)?;
+    let source = PathBuf::from(&inspection.source_path);
+    let root = data_root()?;
+    fs::create_dir_all(&root).map_err(|e| format!("cannot create Ferrum package library: {e}"))?;
+    reject_symlink_components(&root)?;
+    let temp_id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+    let temp_path = root.join(format!(".lmp-import-{}-{temp_id}.tmp", std::process::id()));
+    let mut input = File::open(&source).map_err(|e| format!("cannot reopen source archive: {e}"))?;
+    let mut output = OpenOptions::new().write(true).create_new(true).open(&temp_path)
+        .map_err(|e| format!("cannot create temporary archive import: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut copied = 0u64;
+    let mut buffer = [0u8; 1024 * 1024];
+    let copy_result = (|| -> Result<(), String> {
+        loop {
+            let count = input.read(&mut buffer).map_err(|e| format!("cannot read source archive: {e}"))?;
+            if count == 0 { break; }
+            output.write_all(&buffer[..count]).map_err(|e| format!("cannot write imported archive: {e}"))?;
+            hasher.update(&buffer[..count]);
+            copied = copied.saturating_add(count as u64);
+        }
+        output.sync_all().map_err(|e| format!("cannot flush imported archive: {e}"))?;
+        Ok(())
+    })();
+    if let Err(error) = copy_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    if copied != inspection.archive_size {
+        let _ = fs::remove_file(&temp_path);
+        return Err("source archive changed while it was being imported".into());
+    }
+    let sha256 = format!("{:x}", hasher.finalize());
+    let (mut copied_inspection, copied_format) = match build_inspection(&temp_path) {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = fs::remove_file(&temp_path);
+            return Err(format!("copied archive failed re-inspection: {error}"));
+        }
+    };
+    if copied_format != format
+        || copied_inspection.components != inspection.components
+        || copied_inspection.archive_size != inspection.archive_size {
+        let _ = fs::remove_file(&temp_path);
+        return Err("archive contents changed between inspection and import".into());
+    }
+    copied_inspection.source_path = source.display().to_string();
+    let final_dir = root.join(&sha256);
+    fs::create_dir_all(&final_dir).map_err(|e| {
+        let _ = fs::remove_file(&temp_path);
+        format!("cannot create content-addressed package directory: {e}")
+    })?;
+    reject_symlink_components(&final_dir)?;
+    let stored_path = final_dir.join(format!("lmp-package.{}", format.extension()));
+    let existing_metadata = fs::symlink_metadata(&stored_path);
+    let deduplicated = if existing_metadata.is_ok() {
+        let metadata = existing_metadata.map_err(|e| format!("cannot inspect cached archive: {e}"))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            let _ = fs::remove_file(&temp_path);
+            return Err("cached archive path is not a regular file".into());
+        }
+        let mut cached = File::open(&stored_path).map_err(|e| format!("cannot read cached archive: {e}"))?;
+        let mut cached_hash = Sha256::new();
+        let mut cache_buffer = [0u8; 1024 * 1024];
+        loop {
+            let count = cached.read(&mut cache_buffer).map_err(|e| format!("cannot verify cached archive: {e}"))?;
+            if count == 0 { break; }
+            cached_hash.update(&cache_buffer[..count]);
+        }
+        if format!("{:x}", cached_hash.finalize()) != sha256 {
+            let _ = fs::remove_file(&temp_path);
+            return Err("content-addressed archive cache entry failed its SHA-256 integrity check".into());
+        }
+        let _ = fs::remove_file(&temp_path);
+        true
+    } else {
+        fs::rename(&temp_path, &stored_path).map_err(|e| {
+            let _ = fs::remove_file(&temp_path);
+            format!("cannot finalize imported package: {e}")
+        })?;
+        false
+    };
+    let imported = PackageImport {
+        inspection: copied_inspection,
+        sha256,
+        stored_path: stored_path.display().to_string(),
+        deduplicated,
+    };
+    write_import_metadata(&final_dir, &imported)?;
+    Ok(imported)
+}
+
+fn write_import_metadata(directory: &Path, imported: &PackageImport) -> Result<(), String> {
+    let metadata_path = directory.join("package.json");
+    if metadata_path.exists() {
+        let metadata = fs::symlink_metadata(&metadata_path)
+            .map_err(|e| format!("cannot inspect imported package metadata: {e}"))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err("imported package metadata path is not a regular file".into());
+        }
+    }
+    let temp_id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+    let temp_path = directory.join(format!(".package-{}-{temp_id}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(imported)
+        .map_err(|e| format!("cannot serialize imported package metadata: {e}"))?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp_path)
+        .map_err(|e| format!("cannot create package metadata staging file: {e}"))?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("cannot persist package metadata: {error}"));
+    }
+    fs::rename(&temp_path, &metadata_path).map_err(|e| {
+        let _ = fs::remove_file(&temp_path);
+        format!("cannot finalize package metadata: {e}")
+    })
+}
+
+/// Lists previously imported archives from Ferrum's private module library.
+/// Cached files are checked for path, type and size consistency; their full
+/// SHA-256 is rechecked when the installer consumes them.
+pub fn list_imports() -> Result<Vec<PackageImport>, String> {
+    let root = data_root()?;
+    if !root.exists() { return Ok(Vec::new()); }
+    reject_symlink_components(&root)?;
+    let mut imports = Vec::new();
+    let directories = fs::read_dir(&root).map_err(|e| format!("cannot list imported packages: {e}"))?;
+    for entry in directories.flatten() {
+        let directory = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.len() != 64 || !name.bytes().all(|byte| byte.is_ascii_hexdigit()) { continue; }
+        match fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+            _ => continue,
+        }
+        let metadata_path = directory.join("package.json");
+        let metadata = match fs::symlink_metadata(&metadata_path) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => metadata,
+            _ => continue,
+        };
+        if metadata.len() > 4 * 1024 * 1024 { continue; }
+        let Ok(bytes) = fs::read(&metadata_path) else { continue; };
+        let Ok(imported) = serde_json::from_slice::<PackageImport>(&bytes) else { continue; };
+        if !imported.sha256.eq_ignore_ascii_case(&name)
+            || !matches!(imported.inspection.format.as_str(), "7z" | "zip") {
+            continue;
+        }
+        let expected_path = directory.join(format!("lmp-package.{}", imported.inspection.format));
+        if Path::new(&imported.stored_path) != expected_path.as_path() { continue; }
+        let archive_metadata = match fs::symlink_metadata(&expected_path) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => metadata,
+            _ => continue,
+        };
+        if archive_metadata.len() != imported.inspection.archive_size { continue; }
+        imports.push(imported);
+    }
+    imports.sort_by(|a, b| a.sha256.cmp(&b.sha256));
+    Ok(imports)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_7z_and_zip_by_signature_not_extension() {
+        assert_eq!(detect_signature(b"7z\xBC\xAF\x27\x1C\x00\x04").unwrap(), ArchiveFormat::SevenZip);
+        assert_eq!(detect_signature(b"PK\x03\x04rest").unwrap(), ArchiveFormat::Zip);
+        assert!(detect_signature(b"not an archive").is_err());
+    }
+
+    #[test]
+    fn rejects_archive_traversal_paths() {
+        for path in ["../outside", "/etc/passwd", "C:/Windows/file", "a/../../b", "a\\..\\b", ""] {
+            assert!(validate_entry_path(path).is_err(), "accepted {path:?}");
+        }
+        assert_eq!(validate_entry_path("LMP/BioGame/DLC/file.pcc").unwrap(), "LMP/BioGame/DLC/file.pcc");
+    }
+
+    #[test]
+    fn identifies_lmp_and_launcher_descriptors() {
+        let lmp = parse_descriptor("[ModInfo]\nModName=Legendary Edition Multiplayer\nModVer=1.1", "LMP/moddesc.ini");
+        let launcher = parse_descriptor("[ModInfo]\nModName=Legendary Edition Multiplayer Launcher\nModVer=1.1", "Launcher/moddesc.ini");
+        assert_eq!(lmp.kind, "lmp");
+        assert_eq!(launcher.kind, "launcher_mod");
+        assert_eq!(lmp.version.as_deref(), Some("1.1"));
+    }
+
+
+}

@@ -12,23 +12,26 @@ The first installation workflow targets Steam on Linux, including native Steam a
 - Locates the game directory and its corresponding Proton prefix under `steamapps/compatdata/1328670/pfx`.
 - Performs read-only structural inspection of the Mass Effect 3 Legendary Edition files.
 
-Discovery does not modify game files, Steam metadata or Proton prefixes. A structurally recognised base game installation is not proof that LMP is installed. The `mass_effect.lmp.discover` method automatically checks each discovered Steam game directory and conventional LMP subdirectories for the Mass Effect 3 executable and multiplayer DLC directories. Automatic detection is the primary path. The UI also retains an optional manual LMP folder picker as a fallback if discovery misses an installation; selecting a folder invokes the same read-only `mass_effect.lmp.inspect` validation. It reads a version only from explicit LMP version metadata; it never mistakes the base game's executable version for the LMP release version. If the files identify LMP but no supported version marker is present, it reports `recognized_version_unknown`. The module currently reports the presence of the Proton prefix but does not inspect or change its contents.
+Discovery does not modify game files, Steam metadata or Proton prefixes. A structurally recognised base game installation is not proof that LMP is installed. The `mass_effect.lmp.discover` method automatically checks each discovered Steam game directory and conventional LMP subdirectories for the 64-bit Mass Effect 3 executable and an installed custom DLC whose ModDesc identifies it as Legendary Edition Multiplayer or Project Milan. Automatic detection is the primary path. The UI also retains an optional manual LMP folder picker as a fallback if discovery misses an installation; selecting a folder invokes the same read-only `mass_effect.lmp.inspect` validation. It reads the release version from the LMP DLC ModDesc or explicit LMP version metadata; it never mistakes the base game's executable version for the LMP release version. If the files identify LMP but no supported version marker is present, it reports `recognized_version_unknown`. The module currently reports the presence of the Proton prefix but does not inspect or change its contents.
 
 Windows support is out of scope until explicitly planned.
 
 ## Initial scope
 
-This implementation establishes the module process boundary, read-only installation discovery and inspection, and an updater prototype that is being replaced with a Rust-compatible implementation of the ME3Tweaks incremental updater. It does not yet install LMP packages, import archives, or connect to Nexus Mods.
+This implementation establishes the module process boundary, read-only installation discovery and inspection, and an updater prototype that is being replaced with a Rust-compatible implementation of the ME3Tweaks incremental updater. It now inspects and imports manually downloaded full LMP 7z/ZIP packages (not incremental update archives) into Ferrum's private module library. It does not yet build the standalone LMP game installation or install the imported package into that target. Nexus API integration is not required for this manual-download workflow.
 
 Planned delivery order:
 
 1. Detect and adopt existing Linux Steam/Proton installations without changing their files.
-2. Import manually downloaded LMP packages, Launcher Mod files and individual mod archives.
-3. Reimplement the ME3Tweaks incremental updater in Rust, preserving its XML update-check protocol, MD5 file matching, local file reuse, LZMA payloads and incremental downloads.
-4. Launch and manage LMP installations.
-5. Add Nexus integration through Ferrum Core's shared provider service when public-app access is approved.
+2. Import and inspect manually downloaded LMP archives, identifying the LMP ModDesc and its installer manifests.
+3. Port the Project Milan base-installer plan: validate the LE3 source/backup, resolve required source files, apply MilanDelta patches, convert package licensee versions, apply the signed slash manifest, and build a separate LMP target.
+4. Verify, register, launch and manage LMP installations.
+5. Complete the ME3Tweaks incremental updater compatibility work, including real LMP fixtures and live service validation.
+6. Add Nexus integration through Ferrum Core's shared provider service when public-app access is approved.
 
 Manual downloads and local archive imports are intended to work independently of Nexus account/API access.
+
+The fresh-install port requirements are tracked in [the Project Milan installer compatibility specification](../../docs/mass-effect-project-milan-installer-compatibility.md). This is a separate base-game build workflow, not a normal archive extraction.
 
 ## ME3Tweaks incremental updater
 
@@ -64,7 +67,7 @@ The Mass Effect module CI workflow builds the Linux x86_64 binary and uploads a 
 - Discovery and inspection do not modify game, Steam or Proton files.
 - Update writes must remain behind explicit user approval and safe, installation-root-confined path validation. The current updater prototype is not production-ready or ME3Tweaks-compatible.
 - Selected installation roots are canonicalised before inspection; symlinked files are not accepted as game executables or required directories.
-- Archive-relative paths reject absolute paths, traversal components and backslashes.
+- Archive inspection rejects absolute paths, traversal components, drive-prefixed names and duplicate case-insensitive paths; ZIP symbolic-link entries are rejected. Archive contents are not extracted into the game.
 - Upstream-compatible updater fields use MD5 exactly where ME3Tweaks requires it; SHA-256 may be supplementary but must not replace upstream hashes.
 - Updater writes require explicit approval and retain path traversal protection, symlink checks, staging and rollback.
 
@@ -77,6 +80,9 @@ Protocol: `1.0`
 Implemented methods:
 
 - Core startup handshake (module identity, version and protocol negotiation)
+- mass_effect.lmp.package.inspect (read-only 7z/ZIP signature, entry and ModDesc inspection)
+- mass_effect.lmp.package.import (content-addressed archive import into Ferrum module data)
+- mass_effect.lmp.package.list (list previously imported package archives)
 - `module.ui.describe`
 - `mass_effect.install.discover_steam`
 - `mass_effect.install.inspect_existing`

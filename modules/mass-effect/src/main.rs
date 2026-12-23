@@ -1,3 +1,5 @@
+mod archive;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -71,6 +73,17 @@ fn dispatch(request: Request) -> Response {
                     ]
                 },
                 {
+                    "id": "lmp-install",
+                    "title": "Install LMP",
+                    "nodes": [
+                        {"type":"text","id":"lmp-install-intro","text":"Download the full main Legendary Edition Multiplayer 1.1 archive from Nexus Mods, not the smaller 1.0.36-to-1.1 update (which requires an existing 1.0.36 installation), then select the original archive here. Ferrum will inspect the package and import an immutable copy into its module library. The Project Milan Launcher is a separate optional mod, not part of this archive. This stage does not modify your Steam game installation."},
+                        {"type":"file_picker","id":"lmp-archive","label":"LMP package archive","placeholder":"Select the downloaded .7z or .zip package"},
+                        {"type":"action","id":"inspect-lmp-package","label":"Inspect LMP archive","action":{"method":"mass_effect.lmp.package.inspect","params":{"path":{"$input":"lmp-archive"}}}},
+                        {"type":"action","id":"import-lmp-package","label":"Import archive into Ferrum","action":{"method":"mass_effect.lmp.package.import","params":{"path":{"$input":"lmp-archive"}}}},
+                        {"type":"action","id":"list-lmp-packages","label":"Show imported LMP packages","action":{"method":"mass_effect.lmp.package.list","params":{}}}
+                    ]
+                },
+                {
                     "id": "updates",
                     "title": "LMP Updates",
                     "nodes": [
@@ -81,6 +94,30 @@ fn dispatch(request: Request) -> Response {
                 }
             ]
         })),
+        "mass_effect.lmp.package.inspect" => {
+            let Some(path) = request.params.get("path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select an LMP package archive first");
+            };
+            match archive::inspect(Path::new(path)) {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "lmp_package_inspection_failed", error),
+            }
+        }
+        "mass_effect.lmp.package.list" => {
+            match archive::list_imports() {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "lmp_package_list_failed", error),
+            }
+        }
+        "mass_effect.lmp.package.import" => {
+            let Some(path) = request.params.get("path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select an LMP package archive first");
+            };
+            match archive::import(Path::new(path)) {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "lmp_package_import_failed", error),
+            }
+        }
         "mass_effect.install.discover_steam" => {
             let results = ferrum_mass_effect_module::discover_steam_installs();
             success(request.id, json!({
@@ -199,6 +236,9 @@ fn main() {
             "mass_effect.install.discover_steam".into(),
             "mass_effect.lmp.inspect".into(),
             "mass_effect.lmp.discover".into(),
+            "mass_effect.lmp.package.inspect".into(),
+            "mass_effect.lmp.package.import".into(),
+            "mass_effect.lmp.package.list".into(),
             "mass_effect.update.check".into(),
             "mass_effect.update.apply".into(),
         ],
@@ -265,12 +305,22 @@ mod tests {
         assert_eq!(contribution["schema_version"], 1);
         assert_eq!(contribution["module_id"], MODULE_ID);
         assert!(contribution["screens"].as_array().is_some_and(|screens| !screens.is_empty()));
-        assert_eq!(contribution["screens"][0]["nodes"][1]["action"]["method"], "mass_effect.install.discover_steam");
-        assert_eq!(contribution["screens"][0]["nodes"][2]["action"]["method"], "mass_effect.lmp.discover");
         let nodes = contribution["screens"][0]["nodes"].as_array().unwrap();
+        assert!(nodes.iter().any(|node| node["id"] == "discover-steam"
+            && node["action"]["method"] == "mass_effect.install.discover_steam"));
+        assert!(nodes.iter().any(|node| node["id"] == "discover-lmp"
+            && node["action"]["method"] == "mass_effect.lmp.discover"));
         assert!(nodes.iter().any(|node| node["type"] == "folder_picker" && node["id"] == "lmp-path"));
         assert!(nodes.iter().any(|node| node["id"] == "inspect-lmp"
             && node["action"]["method"] == "mass_effect.lmp.inspect"
             && node["action"]["params"]["path"]["$input"] == "lmp-path"));
+        let install_nodes = contribution["screens"][1]["nodes"].as_array().unwrap();
+        assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));
+        assert!(install_nodes.iter().any(|node| node["id"] == "inspect-lmp-package"
+            && node["action"]["method"] == "mass_effect.lmp.package.inspect"));
+        assert!(install_nodes.iter().any(|node| node["id"] == "import-lmp-package"
+            && node["action"]["method"] == "mass_effect.lmp.package.import"));
+        assert!(install_nodes.iter().any(|node| node["id"] == "list-lmp-packages"
+            && node["action"]["method"] == "mass_effect.lmp.package.list"));
     }
 }
