@@ -497,14 +497,6 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     }
     let root = root.canonicalize().map_err(|e| format!("cannot resolve LMP mod root: {e}"))?;
     if !root.is_dir() { return Err("LMP mod root must be a directory".into()); }
-    let local_files = collect_local_files(&root)?;
-    let reference_files = reference_inventory(&root, &local_files);
-    let mut all_by_path = BTreeMap::new();
-    for file in &local_files { all_by_path.insert(file.path.to_lowercase(), file); }
-    let mut reference_by_path = BTreeMap::new();
-    for file in &reference_files { reference_by_path.insert(file.path.to_lowercase(), file); }
-    let server_paths: BTreeSet<String> = manifest.files.iter().map(|f| f.path.clone()).collect();
-
     let version_cmp = compare_versions(&manifest.version, installed_version);
     let version_current = !force && matches!(version_cmp, Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal));
     if version_current {
@@ -515,6 +507,14 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
             manifest_xml: manifest.xml.clone(), explanation: "The installed mod version is already current according to the ME3Tweaks updater service.".into(),
         });
     }
+
+    let local_files = collect_local_files(&root)?;
+    let reference_files = reference_inventory(&root, &local_files);
+    let mut all_by_path = BTreeMap::new();
+    for file in &local_files { all_by_path.insert(file.path.to_lowercase(), file); }
+    let mut reference_by_path = BTreeMap::new();
+    for file in &reference_files { reference_by_path.insert(file.path.to_lowercase(), file); }
+    let server_paths: BTreeSet<String> = manifest.files.iter().map(|f| f.path.clone()).collect();
 
     let mut statuses = Vec::new();
     let mut download_size = 0u64;
