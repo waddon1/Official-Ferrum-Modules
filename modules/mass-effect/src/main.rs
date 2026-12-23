@@ -320,5 +320,7 @@ mod tests {
             && node["action"]["method"] == "mass_effect.lmp.package.inspect"));
         assert!(install_nodes.iter().any(|node| node["id"] == "import-lmp-package"
             && node["action"]["method"] == "mass_effect.lmp.package.import"));
+        assert!(install_nodes.iter().any(|node| node["id"] == "list-lmp-packages"
+            && node["action"]["method"] == "mass_effect.lmp.package.list"));
     }
 }
