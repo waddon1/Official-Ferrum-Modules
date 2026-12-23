@@ -65,8 +65,7 @@ fn dispatch(request: Request) -> Response {
                         {"type":"action","id":"discover-steam","label":"Find Steam installations","action":{"method":"mass_effect.install.discover_steam","params":{}}},
                         {"type":"folder_picker","id":"game-path","label":"Mass Effect Legendary Edition folder","placeholder":"Select the game installation directory"},
                         {"type":"action","id":"inspect-game","label":"Inspect selected game","action":{"method":"mass_effect.install.inspect_existing","params":{"path":{"$input":"game-path"}}}},
-                        {"type":"folder_picker","id":"lmp-path","label":"Standalone LMP folder","placeholder":"Select the LMP installation directory"},
-                        {"type":"action","id":"inspect-lmp","label":"Identify LMP and its version","action":{"method":"mass_effect.lmp.inspect","params":{"path":{"$input":"lmp-path"}}}}
+                        {"type":"action","id":"discover-lmp","label":"Detect LMP installations","action":{"method":"mass_effect.lmp.discover","params":{}}}
                     ]
                 },
                 {
@@ -86,6 +85,13 @@ fn dispatch(request: Request) -> Response {
                 "platform":"linux", "steam_app_id":ferrum_mass_effect_module::STEAM_APP_ID,
                 "installations":results,
                 "explanation":"Steam libraries were scanned read-only. A discovered game directory is not proof that LMP is installed."
+            }))
+        }
+        "mass_effect.lmp.discover" => {
+            let results = ferrum_mass_effect_module::discover_lmp_installs();
+            success(request.id, json!({
+                "installations": results,
+                "explanation": "LMP was searched for automatically in each discovered Steam Legendary Edition installation and its conventional LMP subdirectories. No files were changed."
             }))
         }
         "mass_effect.lmp.inspect" => {
@@ -190,6 +196,7 @@ fn main() {
             "mass_effect.install.inspect_existing".into(),
             "mass_effect.install.discover_steam".into(),
             "mass_effect.lmp.inspect".into(),
+            "mass_effect.lmp.discover".into(),
             "mass_effect.update.check".into(),
             "mass_effect.update.apply".into(),
         ],
@@ -257,5 +264,7 @@ mod tests {
         assert_eq!(contribution["module_id"], MODULE_ID);
         assert!(contribution["screens"].as_array().is_some_and(|screens| !screens.is_empty()));
         assert_eq!(contribution["screens"][0]["nodes"][1]["action"]["method"], "mass_effect.install.discover_steam");
+        assert_eq!(contribution["screens"][0]["nodes"][2]["action"]["method"], "mass_effect.lmp.discover");
+        assert!(contribution["screens"][0]["nodes"].iter().all(|node| node["type"] != "folder_picker" || node["id"] != "lmp-path"));
     }
 }
