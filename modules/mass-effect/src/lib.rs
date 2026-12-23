@@ -92,13 +92,15 @@ pub fn inspect_existing_install(root: &Path) -> Result<InstallInspection, String
         return Err("selected installation must be a real directory".into());
     }
 
+    // Legendary Edition uses the 64-bit ME3 executable. The second layout is
+    // the Steam LE root; the first is a directly selected Game/ME3 directory.
     let candidates = [
-        ("Binaries/Win32/MassEffect3.exe", "BioGame/CookedPCConsole"),
-        ("Game/ME3/Binaries/Win32/MassEffect3.exe", "Game/ME3/BioGame/CookedPCConsole"),
+        ("Binaries/Win64/MassEffect3.exe", "BioGame/CookedPCConsole"),
+        ("Game/ME3/Binaries/Win64/MassEffect3.exe", "Game/ME3/BioGame/CookedPCConsole"),
     ];
     for (exe_relative, cooked_relative) in candidates {
         let exe = canonical.join(exe_relative);
-        let prefix = exe_relative.strip_suffix("Binaries/Win32/MassEffect3.exe").unwrap_or("");
+        let prefix = exe_relative.strip_suffix("Binaries/Win64/MassEffect3.exe").unwrap_or("");
         let bio = canonical.join(format!("{prefix}BioGame"));
         let cooked = canonical.join(cooked_relative);
         let exe_ok = regular_file(&exe);
@@ -290,9 +292,11 @@ pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
         return Err("selected LMP installation must be a real directory".into());
     }
 
+    // Project Milan produces a standalone 64-bit LE3 target. Also accept
+    // callers that select the enclosing Legendary Edition root.
     let layouts = [
-        ("Binaries/Win32/MassEffect3.exe", "BioGame/DLC"),
-        ("Game/ME3/Binaries/Win32/MassEffect3.exe", "Game/ME3/BioGame/DLC"),
+        ("Binaries/Win64/MassEffect3.exe", "BioGame/DLC"),
+        ("Game/ME3/Binaries/Win64/MassEffect3.exe", "Game/ME3/BioGame/DLC"),
     ];
     for (exe_relative, dlc_relative) in layouts {
         let exe = canonical.join(exe_relative);
@@ -429,9 +433,9 @@ mod tests {
     fn identifies_lmp_only_when_multiplayer_dlc_is_present() {
         let root = env::temp_dir().join(format!("ferrum-me-lmp-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("Binaries/Win32")).unwrap();
+        fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
         fs::create_dir_all(root.join("BioGame/DLC/DLC_CON_MP1")).unwrap();
-        fs::write(root.join("Binaries/Win32/MassEffect3.exe"), b"test executable").unwrap();
+        fs::write(root.join("Binaries/Win64/MassEffect3.exe"), b"test executable").unwrap();
         fs::write(root.join("LMPVersion.txt"), "1.1").unwrap();
         let result = inspect_lmp_install(&root).unwrap();
         assert_eq!(result.status, "recognized");
@@ -443,9 +447,9 @@ mod tests {
     fn ordinary_le3_is_not_misidentified_as_lmp() {
         let root = env::temp_dir().join(format!("ferrum-me-not-lmp-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("Binaries/Win32")).unwrap();
+        fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
         fs::create_dir_all(root.join("BioGame/DLC/DLC_MOD_SOME_SINGLEPLAYER_MOD")).unwrap();
-        fs::write(root.join("Binaries/Win32/MassEffect3.exe"), b"test executable").unwrap();
+        fs::write(root.join("Binaries/Win64/MassEffect3.exe"), b"test executable").unwrap();
         let result = inspect_lmp_install(&root).unwrap();
         assert_eq!(result.status, "not_lmp");
         assert_eq!(result.version, None);
