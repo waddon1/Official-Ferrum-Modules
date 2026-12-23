@@ -124,7 +124,7 @@ pub struct ManifestPreflight {
 }
 
 
-/// Expected hashes and sizes for one signed MilanDelta entry.
+/// Expected hashes and sizes for one manifest-declared MilanDelta entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeltaVerification {
     pub source_size: u64,
@@ -311,7 +311,7 @@ fn read_json(path: &Path, label: &str) -> Result<Vec<u8>, String> {
 // It detects accidental corruption; it does not authenticate the publisher against an attacker who can rewrite the manifest.
 fn verify_signature<T: Serialize>(body: &T, signature: &str, label: &str) -> Result<(), String> {
     let bytes = serde_json::to_vec(body)
-        .map_err(|e| format!("cannot serialize {label} signed body: {e}"))?;
+        .map_err(|e| format!("cannot serialize {label} manifest body: {e}"))?;
     let expected = sha256_hex(&bytes);
     if !expected.eq_ignore_ascii_case(signature) {
         return Err(format!("{label} SHA-256 digest mismatch: expected {expected}, found {signature}"));
@@ -650,7 +650,7 @@ mod tests {
 
 
     #[test]
-    fn verifies_signed_empty_upstream_manifests_without_writing() {
+    fn verifies_upstream_manifest_digests_without_writing() {
         let root = std::env::temp_dir().join(format!("ferrum-milan-preflight-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
