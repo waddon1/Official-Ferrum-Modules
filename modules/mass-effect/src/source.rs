@@ -1,6 +1,6 @@
 use md5::{Digest, Md5};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
