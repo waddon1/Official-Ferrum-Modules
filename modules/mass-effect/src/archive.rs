@@ -678,7 +678,7 @@ pub fn inspect_project_milan_mod_archive(
 ///
 /// This initial native implementation deliberately fails closed on alternate
 /// options and non-CUSTOMDLC jobs instead of silently omitting their effects.
-pub fn install_project_milan_mod(
+pub(crate) fn install_project_milan_mod(
     archive_path: &Path,
     staging_root: &Path,
     mut post_file_installed: impl FnMut(&str, &Path) -> Result<(), String>,
