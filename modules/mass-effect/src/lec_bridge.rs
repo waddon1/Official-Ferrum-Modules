@@ -58,11 +58,16 @@ impl WineLecPackageCodec {
         ferrum_compat_data_path: impl Into<PathBuf>,
     ) -> Result<Self, String> {
         let compat_data = ferrum_compat_data_path.into();
-        if compat_data == selection.compat_data_path || compat_data.starts_with(&selection.compat_data_path) {
-            return Err("Ferrum Proton compatdata must not be inside the game's Steam compatdata directory".into());
+        if compat_data.starts_with(&selection.compat_data_path) || selection.compat_data_path.starts_with(&compat_data) {
+            return Err("Ferrum Proton compatdata must be separate from the game's Steam compatdata directory".into());
         }
         fs::create_dir_all(&compat_data)
             .map_err(|error| format!("cannot create Ferrum-owned Proton compatdata directory {}: {error}", compat_data.display()))?;
+        if let (Ok(game_prefix), Ok(ferrum_prefix)) = (selection.compat_data_path.canonicalize(), compat_data.canonicalize()) {
+            if ferrum_prefix == game_prefix || ferrum_prefix.starts_with(&game_prefix) || game_prefix.starts_with(&ferrum_prefix) {
+                return Err("Ferrum Proton compatdata resolves to a path overlapping the game's Steam compatdata directory".into());
+            }
+        }
         let mut codec = Self::new(&selection.proton_executable, helper_executable, game_root, oodle_cache);
         codec.runner_args.push(OsString::from("run"));
         codec.steam_compat_data_path = Some(compat_data);
