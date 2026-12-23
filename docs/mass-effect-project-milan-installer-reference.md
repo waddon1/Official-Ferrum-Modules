@@ -1,0 +1,90 @@
+# Project Milan fresh-install installer compatibility reference
+
+This document records the upstream ME3Tweaks implementation used as the compatibility reference for Ferrum's fresh-install LMP installer. It is deliberately a behavioural contract, not a substitute implementation. When code and this note disagree with the upstream source, re-check the upstream source and update this note.
+
+## Upstream references
+
+Repository: https://github.com/ME3Tweaks/ME3TweaksModManager/tree/Milan
+
+- `MassEffectModManagerCore/modmanager/milan/MilanBaseInstaller.cs`
+- `MassEffectModManagerCore/modmanager/milan/MilanInstallPlan.cs`
+- `MassEffectModManagerCore/modmanager/milan/MilanDeltaManifest.cs`
+- `MassEffectModManagerCore/modmanager/milan/TlkDeltaXml.cs`
+- `MassEffectModManagerCore/modmanager/milan/slash/MilanSlashApplier.cs`
+- `MassEffectModManagerCore/modmanager/milan/slash/MilanSlashManifest.cs`
+- `MassEffectModManagerCore/modmanager/milan/slash/MilanFinalState.cs`
+
+Package and TLK primitives are supplied by Legendary Explorer Core:
+https://github.com/ME3Tweaks/LegendaryExplorer/tree/Beta/LegendaryExplorer/LegendaryExplorerCore
+
+Relevant LEC files include `Packages/MEPackage.cs`, `Packages/MEPackageHandler.cs`, `TLK/ME2ME3/ME2ME3TalkFile.cs`, and `TLK/ME2ME3/HuffmanCompression.cs`.
+
+## Required execution order
+
+The upstream base installer builds an install plan before touching the destination. The plan resolves vanilla source files, decides which files are copied, records MilanDelta and slash operations, handles localization availability, and separates operations that depend on files installed by the Project Milan mod.
+
+For each LE3 file copied into the new LMP target, the effective order is:
+
+1. Resolve a vanilla LE3 source (including the upstream backup and MEM-marker rules).
+2. Apply a MilanDelta entry against the original LE3 data, if present.
+3. For package files, decompress with LEC, verify decompressed source size and SHA-256, apply JPatch, verify patched size and SHA-256, open the patched package with its real destination path, and save it through LEC compressed.
+4. For raw files, apply JPatch to raw bytes. If the entry declares `tlk-xml-v1`, convert the source TLK to the canonical XML representation before hashing/patching and convert the patched XML back to a compressed TLK afterwards.
+5. Apply the LMP licensee conversion where `LMPLicensee.AppliesTo` says it applies.
+6. Apply any slash patch against the already converted final LMP file.
+7. Write the resulting file to the staging/destination tree.
+
+Large raw slash patches may be streamed directly from the LE3 source into the output; the upstream code has a special path for this to avoid loading very large shader-cache files into memory.
+
+Slash builds are assembled from ranges in source files and payload files. They are not all post-install operations: the plan distinguishes builds that can be assembled while copying from post-install builds that need files supplied by the Project Milan mod. Likewise, slash patches targeting Project Milan mod outputs are applied as those files are installed. Deletions are deferred until the required data has been assembled.
+
+## Project Milan mod and finalization
+
+After the base files and inline slash builds are ready, the upstream installer installs the Project Milan mod through ME3Tweaks' normal ModInstaller path. It applies slash changes to installed mod outputs, performs post-install builds/deletions, and handles optional launcher/splash and linker-patch outputs.
+
+Finalization order in the upstream installer is significant:
+
+1. Rename `Binaries/Win64/MassEffect3.exe` to `MassEffectMultiplayer.exe`.
+2. Install Project Milan into the standalone target.
+3. Complete mod-output slash operations and post-install slash builds/deletions.
+4. Run linker-patch merge if required and validate its outputs.
+5. Run AutoTOC.
+6. Validate the LMP target.
+7. Install the required Bink bypass.
+8. Verify the signed final-file state (or record it in the development manifest-generation path).
+9. Write the vanilla database and restore any settings changed during installation.
+
+Ferrum must preserve this dependency order while using a separate LMP destination. The user's ordinary Steam LE3 installation is a read-only source and must never become the installation destination.
+
+## Package-mode slash semantics
+
+A slash patch with mode `package` applies its JPatch stream to the LEC-decompressed package bytes, not the on-disk compressed package bytes. The upstream implementation verifies:
+
+- on-disk source file size and SHA-256 (when requested);
+- decompressed source size and SHA-256;
+- patched decompressed destination size and SHA-256.
+
+It then opens the patched bytes through `MEPackageHandler.OpenMEPackageFromStream(patched, packagePath)` and serializes with `SaveToStream(patch.Compressed)`. The real package path is supplied because package serializers may depend on the file extension. The `compressed` manifest field controls the final package serialization.
+
+Raw slash mode patches the file bytes as-is. It is intended for uncompressed files and large streaming workloads.
+
+## TLK XML v1 contract
+
+The exact format literal is `tlk-xml-v1`.
+
+The upstream converter uses LEC's `ME2ME3TalkFile` to read the compressed TLK and emits a stable XML document:
+
+- root element: `tlkFile`;
+- one `String` child per TLK entry, in original order;
+- `id` attribute is the invariant-culture string ID;
+- for non-negative IDs, element text is the entry's data;
+- for negative IDs, element text is the invariant-culture flags value (negative IDs encode offsets/sentinels, not localized text);
+- UTF-8 without BOM, two-space indentation, LF newlines, and XML newline entitization;
+- no tool-version metadata or generated comments.
+
+On conversion back, the root must be `tlkFile`; each `String` is read in document order as an integer `id` plus element text. LEC's `HuffmanCompression.SaveToTlkStream` produces the compressed TLK. Do not replace this with a generic XML serializer or reorder entries: the XML bytes are the delta input and must be deterministic.
+
+## Current Ferrum implementation boundary
+
+Ferrum currently has manifest preflight, JPatch interpretation, vanilla source resolution, and raw slash build/patch/deletion/final-file primitives. Those primitives are not yet a complete Milan install plan. In particular, do not claim full slash support until package-mode patching, inline-vs-post-install scheduling, TLK conversion, LMP licensee conversion, Project Milan mod installation, AutoTOC/Bink finalization, and final-state verification are integrated and tested against real manifests and fixtures.
+
+The incremental LMP updater is a separate workflow and must not be changed as part of this fresh-install installer work.
