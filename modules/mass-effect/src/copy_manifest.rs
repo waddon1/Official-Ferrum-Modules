@@ -156,15 +156,20 @@ impl CopyPlan {
 
         // If any optional localization file is missing or has no vanilla source,
         // upstream drops that entire language rather than producing a partial VO set.
+        let unavailable = unavailable.into_iter().filter(|language| {
+            plan.copies.iter().any(|copy| {
+                localization_code(&copy.destination.to_string_lossy()).as_deref() == Some(language.as_str())
+            })
+        }).collect::<std::collections::BTreeSet<_>>();
         if !unavailable.is_empty() {
             plan.copies.retain(|copy| {
                 localization_code(&copy.destination.to_string_lossy())
                     .is_none_or(|language| !unavailable.contains(&language))
             });
-            plan.missing_optional_localizations.sort();
-            plan.missing_optional_localizations.dedup();
             plan.unavailable_languages = unavailable.into_iter().collect();
         }
+        plan.missing_optional_localizations.sort();
+        plan.missing_optional_localizations.dedup();
 
         // Project Milan mod outputs supersede LE3 copies. TFCs can be left in the
         // source tree only in slash-generation mode, never staged into the target.
@@ -647,12 +652,15 @@ mod tests {
     fn optional_localizations_and_drm_exceptions_match_upstream_rules() {
         let root=temp();
         fs::create_dir_all(root.join("Binaries")).unwrap();
+        fs::write(root.join("Binaries/Core.pcc"),b"core").unwrap();
+        fs::write(root.join("Binaries/Core_FRA.pcc"),b"french-core").unwrap();
         let manifest=CopyManifest::new(
             "Binaries",
             "Binaries",
-            vec!["missing.dll".into(),"Activation.dll".into(),"Voice_FRA.pcc".into(),"Voice_INT.pcc".into()],
+            vec!["missing.dll".into(),"Activation.dll".into(),"Core.pcc".into(),"Voice_FRA.pcc".into(),"Voice_INT.pcc".into()],
         );
-        let plan=CopyPlan::build(&root,&[manifest], |_| true).unwrap();
+        let options=CopyPlanOptions { localizations: vec!["FRA".into()], ..Default::default() };
+        let plan=CopyPlan::build_with_options(&root,&[manifest],&options, |_| true).unwrap();
         assert_eq!(plan.missing_required,vec!["missing.dll","Voice_INT.pcc"]);
         assert_eq!(plan.skipped_drm_files,vec!["Activation.dll"]);
         assert_eq!(plan.missing_optional_localizations,vec!["Voice_FRA.pcc"]);
