@@ -13,11 +13,11 @@
   "capabilities": [
     "module.ui.describe",
     "mass_effect.install.inspect_existing",
-    "mass_effect.install.discover_steam"
+    "mass_effect.install.discover_steam",\n    "mass_effect.lmp.inspect"
   ],
   "permissions": {
     "filesystem": {
-      "read": ["steam-library-folders", "steam-app-manifest", "mass-effect-game-installation", "proton-compatibility-prefix"],
+      "read": ["steam-library-folders", "steam-app-manifest", "mass-effect-game-installation", "proton-compatibility-prefix", "selected-lmp-installation"],
       "write": []
     },
     "network": []
