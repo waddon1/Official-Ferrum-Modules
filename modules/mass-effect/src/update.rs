@@ -140,7 +140,7 @@ pub fn detect_update(root: &Path, installed_version: &str, manifest_json: &str) 
             installed_version: installed_version.into(),
             target_version: manifest.to_version,
             changed_files: manifest.files.len(),
-            download_size: manifest.files.iter().map(|f| f.size).sum(),
+            download_size: manifest.files.iter().fold(0u64, |total, file| total.saturating_add(file.size)),
             files: Vec::new(),
             explanation: "This release does not provide a direct update path from the installed version. No files were changed.".into(),
         });
