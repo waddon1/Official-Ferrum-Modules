@@ -55,13 +55,9 @@ fn convert_package(path: &Path) -> Result<(bool, u64), String> {
         .map_err(|e| format!("cannot open package {}: {e}", path.display()))?;
     let original_len = file.metadata().map_err(|e| e.to_string())?.len();
     if original_len < 8 { return Err(format!("package is too short: {}", path.display())); }
-    file.seek(SeekFrom::Start(0x06)).map_err(|e| e.to_string())?;
-    let mut licensee = [0u8; 1];
-    file.read_exact(&mut licensee).map_err(|e| format!("cannot read licensee byte: {e}"))?;
-    if licensee[0] != LE3_LICENSEE_VERSION && licensee[0] != LMP_LICENSEE_VERSION {
-        return Err(format!("{} has unsupported licensee {}; expected 205 or 206", path.display(), licensee[0]));
-    }
-
+    // Upstream RunPipeline writes the LMP licensee byte unconditionally for
+    // every .pcc under the target. SetGame's 205/206 validation is a separate
+    // helper and is not used by this bulk conversion pipeline.
     let mut trailer = [0u8; 4];
     file.seek(SeekFrom::End(-4)).map_err(|e| e.to_string())?;
     file.read_exact(&mut trailer).map_err(|e| e.to_string())?;
@@ -126,10 +122,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_licensee_without_mutating_package() {
+    fn converts_package_licensee_unconditionally_like_upstream_pipeline() {
         let root = temp_root(); let path = root.join("Bad.pcc");
         let mut bytes = vec![0u8; 32]; bytes[6] = 12; fs::write(&path, &bytes).unwrap();
-        assert!(convert_tree_to_lmp(&root).is_err()); assert_eq!(fs::read(&path).unwrap(), bytes);
+        assert!(convert_tree_to_lmp(&root).is_ok());
+        let converted = fs::read(&path).unwrap(); assert_eq!(converted[6], LMP_LICENSEE_VERSION);
         fs::remove_dir_all(root).unwrap();
     }
 
