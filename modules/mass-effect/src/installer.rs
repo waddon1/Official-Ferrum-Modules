@@ -254,7 +254,7 @@ where C: MilanPackageCodec, S: Read + Seek, P: Read + Seek {
         return Err(format!("serialized package round-trip size mismatch: expected {}, found {reopened_size}", expected.destination_size));
     }
     if !reopened_hash.eq_ignore_ascii_case(&expected.destination_sha256) {
-        return Err(format!("serialized package round-trip SHA-256 mismatch: expected {}, found {reopened_hash}"));
+        return Err(format!("serialized package round-trip SHA-256 mismatch: expected {}, found {reopened_hash}", expected.destination_sha256));
     }
     Ok(serialized)
 }
