@@ -93,6 +93,117 @@ pub fn execute_copy_and_core_file_stages<C: crate::installer::MilanPackageCodec>
     )
 }
 
+/// Execute the base-game portion of an upstream-classified slash schedule.
+///
+/// Vanilla files replaced by slash builds or deletions are omitted from
+/// CopyManifest staging. Remaining copies receive MilanDelta and LMP licensee
+/// conversion; inline builds read their unmodified sources directly from LE3;
+/// base-file slash patches are then applied to the completed staged files.
+/// ModInstaller-owned patches/builds/deletions are intentionally deferred to
+/// the post-install helpers and must not be run before ModInstaller completes.
+pub fn execute_scheduled_base_file_stages<C: crate::installer::MilanPackageCodec>(
+    plan: &MilanInstallPlan,
+    schedule: &crate::install_plan::SlashExecutionSchedule,
+    resolved_copies: &crate::copy_manifest::ResolvedCopyPlan,
+    codec: &C,
+    game_root: &Path,
+    backup_root: Option<&Path>,
+    database: &crate::source::VanillaDatabase,
+    manifest_root: &Path,
+    slash_payload_root: &Path,
+    staging_root: &Path,
+    extra_unchecked: &[&str],
+    mem_marker: &[u8],
+) -> Result<Vec<crate::delta_executor::PackageDeltaResult>, String> {
+    let normalized = |value: &str| value.replace('\\', "/").to_ascii_lowercase();
+    let skipped: std::collections::HashSet<String> = schedule.base_files_to_skip
+        .iter().map(|path| normalized(path)).collect();
+
+    let mut filtered_copies = resolved_copies.clone();
+    filtered_copies.copies.retain(|copy| {
+        !skipped.contains(&normalized(&copy.destination.to_string_lossy()))
+    });
+    let retained: std::collections::HashSet<String> = filtered_copies.copies
+        .iter().map(|copy| normalized(&copy.destination.to_string_lossy())).collect();
+
+    let mut base_plan = plan.clone();
+    base_plan.delta_operations.retain(|operation| retained.contains(&normalized(&operation.filename)));
+    base_plan.slash_operations = schedule.base_file_patches.iter()
+        .cloned().map(crate::install_plan::SlashOperation::Patch).collect();
+    base_plan.final_files.clear();
+
+    crate::copy_manifest::stage_resolved_copies(
+        staging_root, game_root, backup_root, &filtered_copies.copies,
+    )?;
+    let delta_results = execute_delta_and_licensee_stage(
+        &base_plan, codec, game_root, backup_root, database, manifest_root,
+        staging_root, extra_unchecked, mem_marker,
+    )?;
+
+    let inline_builds: Vec<crate::slash::SlashBuild> = schedule.inline_builds.iter().map(|build| {
+        crate::slash::SlashBuild {
+            filename: build.filename.clone(),
+            sources: build.sources.iter().map(|source| crate::slash::SlashBuildSource {
+                filename: source.filename.clone(),
+                payload: source.is_payload,
+                size: source.size,
+            }).collect(),
+            segments: build.segments.iter().map(|segment| crate::slash::SlashBuildSegment {
+                source_index: segment.source_index,
+                offset: segment.offset,
+                length: segment.length,
+            }).collect(),
+            destination_size: build.destination_size,
+            destination_sha256: build.destination_sha256.clone(),
+        }
+    }).collect();
+    crate::slash::execute_raw_builds(
+        &inline_builds, slash_payload_root, game_root, staging_root,
+    )?;
+
+    if !base_plan.slash_operations.is_empty() {
+        crate::slash::execute_supported_slash_operations_with_package_codec(
+            &base_plan.slash_operations, &[], codec, slash_payload_root, staging_root,
+        )?;
+    }
+    Ok(delta_results)
+}
+
+/// Apply one Project Milan ModInstaller output patch from the
+/// post-file-installed callback. The target file must already exist beneath
+/// the unpublished staging tree.
+pub fn execute_mod_installed_slash_patch<C: crate::installer::MilanPackageCodec>(
+    patch: &crate::install_plan::SlashPatchOperation,
+    codec: &C,
+    slash_payload_root: &Path,
+    staging_root: &Path,
+) -> Result<(), String> {
+    crate::slash::execute_supported_slash_operations_with_package_codec(
+        &[crate::install_plan::SlashOperation::Patch(patch.clone())],
+        &[], codec, slash_payload_root, staging_root,
+    )?;
+    Ok(())
+}
+
+/// Finish the deferred slash work after Project Milan ModInstaller succeeds.
+/// Post-install builds may replace ModInstaller-created outputs; deletions are
+/// still size-checked and confined to the staging tree.
+pub fn execute_post_install_slash_stages(
+    schedule: &crate::install_plan::SlashExecutionSchedule,
+    slash_payload_root: &Path,
+    staging_root: &Path,
+) -> Result<(), String> {
+    let mut operations: Vec<crate::install_plan::SlashOperation> = schedule.post_install_builds
+        .iter().cloned().map(crate::install_plan::SlashOperation::Build).collect();
+    operations.extend(schedule.post_install_deletions.iter().cloned()
+        .map(crate::install_plan::SlashOperation::Delete));
+    if operations.is_empty() { return Ok(()); }
+    crate::slash::execute_supported_raw_slash_operations(
+        &operations, &[], slash_payload_root, staging_root,
+    )?;
+    Ok(())
+}
+
 /// Execute a fully prepared Milan plan inside one directory transaction.
 ///
 /// Capability validation happens before a staging directory is created.
