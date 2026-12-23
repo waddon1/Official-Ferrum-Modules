@@ -1,6 +1,6 @@
 //! Safe expansion and staging for Project Milan CopyManifest entries.
 use std::{collections::HashMap, fs::{self, File}, io::{self, Read}, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
-use crate::source::{resolve_vanilla_source, VanillaDatabase, VanillaSourceOrigin};
+use crate::source::{resolve_vanilla_source, VanillaDatabase, VanillaFileRecord, VanillaSourceOrigin};
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
