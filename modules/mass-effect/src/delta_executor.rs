@@ -1,0 +1,289 @@
+//! Staged execution for the raw-file subset of signed MilanDelta operations.
+//!
+//! Package (.pcc) and TLK XML operations are rejected before any output is
+//! written. They require the LEC package/TLK codecs and must not be treated as
+//! ordinary byte streams.
+use crate::{
+    install_plan::{DeltaOperation, DeltaPreprocessing},
+    installer::{apply_verified_raw_delta, validate_manifest_path},
+    source::{resolve_vanilla_source, VanillaDatabase},
+};
+use std::{
+    collections::HashSet,
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static OUTPUT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawDeltaResult {
+    pub filename: String,
+    pub size: u64,
+    pub sha256: String,
+    pub source_origin: crate::source::VanillaSourceOrigin,
+    pub marker_bytes_stripped: u64,
+}
+
+struct BoundedFile {
+    file: File,
+    length: u64,
+    position: u64,
+}
+
+impl BoundedFile {
+    fn open(path: &Path, length: u64) -> Result<Self, String> {
+        let file = File::open(path).map_err(|e| format!("cannot open vanilla source {}: {e}", path.display()))?;
+        let actual = file.metadata().map_err(|e| e.to_string())?.len();
+        if length > actual {
+            return Err(format!("resolved source length {length} exceeds {} bytes in {}", actual, path.display()));
+        }
+        Ok(Self { file, length, position: 0 })
+    }
+}
+
+impl Read for BoundedFile {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let remaining = self.length.saturating_sub(self.position);
+        if remaining == 0 || buffer.is_empty() { return Ok(0); }
+        let count = self.file.read(&mut buffer[..buffer.len().min(remaining as usize)])?;
+        self.position += count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for BoundedFile {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        let next = match from {
+            SeekFrom::Start(position) => position as i128,
+            SeekFrom::Current(offset) => self.position as i128 + offset as i128,
+            SeekFrom::End(offset) => self.length as i128 + offset as i128,
+        };
+        if next < 0 || next > self.length as i128 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "seek outside bounded vanilla source"));
+        }
+        let next = next as u64;
+        self.file.seek(SeekFrom::Start(next))?;
+        self.position = next;
+        Ok(next)
+    }
+}
+
+fn checked_file(root: &Path, relative: &str, label: &str) -> Result<PathBuf, String> {
+    let relative = validate_manifest_path(relative)?;
+    let root_meta = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect {label} root {}: {e}", root.display()))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err(format!("{label} root must be a real directory"));
+    }
+    let mut path = root.to_path_buf();
+    let components: Vec<_> = relative.components().collect();
+    for (index, component) in components.iter().enumerate() {
+        path.push(component.as_os_str());
+        let meta = fs::symlink_metadata(&path).map_err(|e| format!("cannot inspect {label} {}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!("{label} path traverses a symbolic link: {}", path.display()));
+        }
+        if index + 1 < components.len() && !meta.is_dir() {
+            return Err(format!("{label} parent is not a directory: {}", path.display()));
+        }
+        if index + 1 == components.len() && !meta.is_file() {
+            return Err(format!("{label} is not a regular file: {}", path.display()));
+        }
+    }
+    Ok(path)
+}
+
+fn ensure_output_parent(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let relative = validate_manifest_path(relative)?;
+    let components: Vec<_> = relative.components().collect();
+    let mut current = root.to_path_buf();
+    for component in components.iter().take(components.len().saturating_sub(1)) {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(format!("staging path traverses symlink: {}", current.display())),
+            Ok(meta) if !meta.is_dir() => return Err(format!("staging parent is not a directory: {}", current.display())),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(&current)
+                .map_err(|e| format!("cannot create staging directory {}: {e}", current.display()))?,
+            Err(e) => return Err(format!("cannot inspect staging directory {}: {e}", current.display())),
+        }
+    }
+    let destination = root.join(relative);
+    match fs::symlink_metadata(&destination) {
+        Ok(_) => return Err(format!("staging output already exists: {}", destination.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("cannot inspect staging output {}: {e}", destination.display())),
+    }
+    Ok(destination)
+}
+
+fn allocate_temp(destination: &Path) -> Result<(PathBuf, File), String> {
+    for _ in 0..128 {
+        let sequence = OUTPUT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let path = destination.with_file_name(format!(
+            ".{}.ferrum-delta-{}-{sequence}",
+            destination.file_name().unwrap_or_default().to_string_lossy(),
+            std::process::id()
+        ));
+        match OpenOptions::new().write(true).read(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot create staged delta output {}: {e}", path.display())),
+        }
+    }
+    Err(format!("cannot allocate temporary output beside {}", destination.display()))
+}
+
+fn hash_output(path: &Path) -> Result<(u64, String), String> {
+    use sha2::{Digest, Sha256};
+    let meta = fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_file() { return Err("delta output is not a regular file".into()); }
+    let mut file = File::open(path).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        if count == 0 { break; }
+        hash.update(&buffer[..count]);
+    }
+    Ok((meta.len(), format!("{:x}", hash.finalize())))
+}
+
+/// Apply all supported raw MilanDelta operations into an empty transaction
+/// staging tree. The vanilla game and optional backup are read-only sources.
+/// Every operation is checked for support before the first staged file is made.
+pub fn execute_raw_delta_operations(
+    operations: &[DeltaOperation],
+    game_root: &Path,
+    backup_root: Option<&Path>,
+    database: &VanillaDatabase,
+    manifest_root: &Path,
+    staging_root: &Path,
+    extra_unchecked: &[&str],
+    mem_marker: &[u8],
+) -> Result<Vec<RawDeltaResult>, String> {
+    let stage_meta = fs::symlink_metadata(staging_root).map_err(|e| format!("cannot inspect staging root: {e}"))?;
+    if stage_meta.file_type().is_symlink() || !stage_meta.is_dir() {
+        return Err("delta staging root must be an existing real directory".into());
+    }
+
+    let mut seen = HashSet::new();
+    for operation in operations {
+        let relative = operation.filename.replace('\\', "/");
+        validate_manifest_path(&relative)?;
+        let key = relative.to_ascii_lowercase();
+        if !seen.insert(key) { return Err(format!("duplicate MilanDelta output path: {}", operation.filename)); }
+        if operation.preprocessing.is_some() {
+            return Err(format!("{} requires TLK XML preprocessing and cannot run in the raw executor", operation.filename));
+        }
+        if Path::new(&relative).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pcc")) {
+            return Err(format!("{} requires the LEC Unreal package codec", operation.filename));
+        }
+        validate_manifest_path(&operation.patch_path.to_string_lossy())?;
+        checked_file(manifest_root, &operation.patch_path.to_string_lossy(), "MilanDelta patch")?;
+        let _ = ensure_output_parent(staging_root, &relative)?;
+    }
+
+    let mut results = Vec::with_capacity(operations.len());
+    for operation in operations {
+        let source = resolve_vanilla_source(
+            game_root, backup_root, &operation.filename, database, extra_unchecked, mem_marker
+        )?;
+        let patch_path = checked_file(manifest_root, &operation.patch_path.to_string_lossy(), "MilanDelta patch")?;
+        let relative = operation.filename.replace('\\', "/");
+        let destination = ensure_output_parent(staging_root, &relative)?;
+        let (temporary, mut output) = allocate_temp(&destination)?;
+        let applied = (|| -> Result<(), String> {
+            let mut source_file = BoundedFile::open(&source.path, source.length)?;
+            let mut patch = File::open(&patch_path).map_err(|e| format!("cannot open delta patch {}: {e}", patch_path.display()))?;
+            apply_verified_raw_delta(&mut source_file, &mut patch, &mut output, &operation.verification)?;
+            output.flush().map_err(|e| e.to_string())?;
+            output.sync_all().map_err(|e| e.to_string())?;
+            drop(output);
+            let (size, sha256) = hash_output(&temporary)?;
+            if size != operation.verification.destination_size
+                || !sha256.eq_ignore_ascii_case(&operation.verification.destination_sha256) {
+                return Err(format!("staged MilanDelta output verification failed for {}", operation.filename));
+            }
+            fs::rename(&temporary, &destination)
+                .map_err(|e| format!("cannot publish staged delta {}: {e}", operation.filename))?;
+            Ok(())
+        })();
+        if applied.is_err() { let _ = fs::remove_file(&temporary); }
+        applied?;
+        results.push(RawDeltaResult {
+            filename: operation.filename.clone(),
+            size: operation.verification.destination_size,
+            sha256: operation.verification.destination_sha256.to_ascii_lowercase(),
+            source_origin: source.origin,
+            marker_bytes_stripped: source.marker_bytes_stripped,
+        });
+    }
+    Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{install_plan::{DeltaOperation, DeltaPreprocessing}, installer::DeltaVerification, source::{VanillaFileRecord, VanillaDatabase}};
+    use md5::{Digest as Md5Digest, Md5};
+    use sha2::{Digest, Sha256};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn root(label: &str) -> PathBuf {
+        let n = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("ferrum-raw-exec-{label}-{}-{n}", std::process::id()))
+    }
+    fn db_with(path: &str, bytes: &[u8]) -> VanillaDatabase {
+        let mut h=Md5::new(); h.update(bytes);
+        let mut db=VanillaDatabase::default();
+        db.insert(path, VanillaFileRecord { size: bytes.len() as u64, md5: format!("{:x}",h.finalize()) }).unwrap();
+        db
+    }
+    fn operation(path: &str, source: &[u8], destination: &[u8]) -> DeltaOperation {
+        DeltaOperation {
+            filename:path.into(), patch_path:"patches/test.jpd".into(), preprocessing:None,
+            verification:DeltaVerification {
+                source_size:source.len() as u64, source_sha256:format!("{:x}",Sha256::digest(source)),
+                destination_size:destination.len() as u64, destination_sha256:format!("{:x}",Sha256::digest(destination)),
+            }
+        }
+    }
+
+    #[test]
+    fn executes_verified_raw_delta_and_respects_mem_marker_boundary() {
+        let root=root("ok"); let game=root.join("game"); let payload=root.join("payload"); let stage=root.join("stage");
+        fs::create_dir_all(game.join("BioGame")).unwrap(); fs::create_dir_all(payload.join("patches")).unwrap(); fs::create_dir_all(&stage).unwrap();
+        let mut vanilla=b"abc".to_vec(); vanilla.extend_from_slice(b"MEM!");
+        fs::write(game.join("BioGame/test.bin"),vanilla).unwrap();
+        fs::write(payload.join("patches/test.jpd"),[0xA7,0xA6,b'x',b'y',b'z']).unwrap();
+        let op=operation("BioGame/test.bin",b"abc",b"xyz");
+        let result=execute_raw_delta_operations(&[op],&game,None,&db_with("BioGame/test.bin",b"abc"),&payload,&stage,&[],b"MEM!").unwrap();
+        assert_eq!(fs::read(stage.join("BioGame/test.bin")).unwrap(),b"xyz");
+        assert_eq!(result[0].marker_bytes_stripped,4);
+        assert_eq!(fs::read(game.join("BioGame/test.bin")).unwrap(),b"abcMEM!");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_unsupported_tlk_before_writing_anything() {
+        let root=root("tlk"); let game=root.join("game"); let payload=root.join("payload"); let stage=root.join("stage");
+        fs::create_dir_all(&game).unwrap(); fs::create_dir_all(&payload).unwrap(); fs::create_dir_all(&stage).unwrap();
+        let mut op=operation("BioGame/test.tlk",b"a",b"b"); op.preprocessing=Some(DeltaPreprocessing::TlkXmlV1);
+        assert!(execute_raw_delta_operations(&[op],&game,None,&VanillaDatabase::default(),&payload,&stage,&[],b"").is_err());
+        assert_eq!(fs::read_dir(&stage).unwrap().count(),0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_package_operations_before_staging() {
+        let root=root("pcc"); let game=root.join("game"); let payload=root.join("payload"); let stage=root.join("stage");
+        fs::create_dir_all(&game).unwrap(); fs::create_dir_all(&payload).unwrap(); fs::create_dir_all(&stage).unwrap();
+        let op=operation("BioGame/test.pcc",b"a",b"b");
+        assert!(execute_raw_delta_operations(&[op],&game,None,&VanillaDatabase::default(),&payload,&stage,&[],b"").is_err());
+        assert_eq!(fs::read_dir(&stage).unwrap().count(),0);
+        fs::remove_dir_all(root).unwrap();
+    }
+}
