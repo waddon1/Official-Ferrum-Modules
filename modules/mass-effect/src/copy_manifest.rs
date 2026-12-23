@@ -396,13 +396,17 @@ mod tests {
         let root=temp();
         fs::create_dir_all(root.join("Cooked")).unwrap();
         fs::write(root.join("Cooked/Core.pcc"), b"core").unwrap();
-        fs::write(root.join("Cooked/Core_FRA.pcc"), b"modified").unwrap();
-        fs::write(root.join("Cooked/Voice_FRA.pcc"), b"voice").unwrap();
-        let manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec!["Core.pcc".into()]);
-        let options=CopyPlanOptions { localizations: vec!["FRA".into()], ..Default::default() };
+        fs::write(root.join("Cooked/Core_FRA.pcc"), b"localized-core").unwrap();
+        fs::write(root.join("Cooked/Voice_FRA.pcc"), b"modified-voice").unwrap();
+        let manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec!["Core.pcc".into(),"Voice_FRA.pcc".into()]);
+        let options=CopyPlanOptions {
+            localizations: vec!["FRA".into()],
+            optional_localizations: vec!["Voice_FRA.pcc".into()],
+            ..Default::default()
+        };
         let mut plan=CopyPlan::build_with_options(&root,&[manifest],&options, |_| true).unwrap();
         plan.validate_optional_localization_sources(
-            |path| path.contains("_FRA."),
+            |path| path.ends_with("Voice_FRA.pcc"),
             |path| if path.ends_with("Voice_FRA.pcc") { Err("no backup".into()) } else { Ok(()) },
         ).unwrap();
         assert!(plan.copies.iter().any(|x|x.destination.ends_with("Core.pcc")));
