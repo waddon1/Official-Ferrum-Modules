@@ -108,3 +108,11 @@ Synthetic binary tests cover minimal Huffman decoding, malformed input, negative
 Ferrum now has a same-filesystem directory-swap primitive in `transaction.rs`. It creates an empty staging directory beside the selected LMP target, leaves any existing target untouched while work is prepared, and publishes the completed tree only when `commit` is called. If replacing an existing target, it first moves the old directory to a unique sibling backup and attempts to restore it if publication fails. An uncommitted transaction removes only its staging directory when dropped.
 
 This is a low-level publication primitive, not yet the complete installer transaction. The install-plan executor must still route every generated file and finalization step into the staging root, run all signed final-file checks there, and call `commit` only after validation. The current implementation does not yet preserve an existing installation by copying it into staging; it is designed for building a complete replacement tree.
+
+## Typed installation plan
+
+Ferrum now converts the signed MilanDelta and slash manifests into a typed `MilanInstallPlan` after read-only preflight. The plan retains each delta's source/destination size and SHA-256 requirements, TLK preprocessing marker, slash build source/segment definitions, raw/package patch mode and compression flag, deferred deletions, and final-file SHA-256/optional MD5 inventory.
+
+The plan loader re-verifies both signatures against the exact manifest bytes it parses, so a manifest replaced between preflight and plan construction is rejected. The plan also has a fail-closed capability gate: execution must not begin unless the required TLK/package codecs and the mandatory LMP licensee conversion, Project Milan mod installation, linker merge, AutoTOC, and Bink bypass steps are available.
+
+This is plan construction and validation, not yet the execution engine. No operation is applied by loading a plan. The next implementation step is to connect each supported operation to a staging-root executor and keep unsupported package/TLK/finalization paths blocked until their real codecs and behaviours are implemented.
