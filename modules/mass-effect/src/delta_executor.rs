@@ -172,6 +172,117 @@ fn hash_output(path: &Path) -> Result<(u64, String), String> {
     Ok((meta.len(), format!("{:x}", hash.finalize())))
 }
 
+/// Result of a package-mode MilanDelta operation. The manifest hashes describe
+/// the decompressed package stream; output_size/output_sha256 describe the
+/// serialized on-disk package written into staging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageDeltaResult {
+    pub filename: String,
+    pub output_size: u64,
+    pub output_sha256: String,
+    pub decompressed_size: u64,
+    pub decompressed_sha256: String,
+    pub source_origin: crate::source::VanillaSourceOrigin,
+    pub marker_bytes_stripped: u64,
+}
+
+/// Execute a mixed raw/package MilanDelta set. Package operations are delegated
+/// to the supplied LEC-compatible codec; raw operations retain streaming JPatch.
+/// All source files, patch files and output destinations are preflighted before
+/// the first staged file is published. TLK XML preprocessing remains gated.
+pub fn execute_delta_operations_with_package_codec<C: crate::installer::MilanPackageCodec>(
+    operations: &[DeltaOperation],
+    codec: &C,
+    game_root: &Path,
+    backup_root: Option<&Path>,
+    database: &VanillaDatabase,
+    manifest_root: &Path,
+    staging_root: &Path,
+    extra_unchecked: &[&str],
+    mem_marker: &[u8],
+) -> Result<Vec<PackageDeltaResult>, String> {
+    let stage_meta = fs::symlink_metadata(staging_root).map_err(|e| format!("cannot inspect staging root: {e}"))?;
+    if stage_meta.file_type().is_symlink() || !stage_meta.is_dir() {
+        return Err("delta staging root must be an existing real directory".into());
+    }
+
+    let mut seen = HashSet::new();
+    for operation in operations {
+        let relative = operation.filename.replace('\\', "/");
+        validate_manifest_path(&relative)?;
+        if !seen.insert(relative.to_ascii_lowercase()) {
+            return Err(format!("duplicate MilanDelta output path: {}", operation.filename));
+        }
+        if operation.preprocessing.is_some() {
+            return Err(format!("{} requires TLK XML preprocessing, which is not enabled in this executor", operation.filename));
+        }
+        validate_manifest_path(&operation.patch_path.to_string_lossy())?;
+        checked_file(manifest_root, &operation.patch_path.to_string_lossy(), "MilanDelta patch")?;
+        check_output_available(staging_root, &relative)?;
+    }
+
+    // Resolve all vanilla sources before any writes, matching upstream planning.
+    let mut resolved = Vec::with_capacity(operations.len());
+    for operation in operations {
+        let source = resolve_vanilla_source(
+            game_root, backup_root, &operation.filename, database, extra_unchecked, mem_marker
+        )?;
+        let patch = checked_file(manifest_root, &operation.patch_path.to_string_lossy(), "MilanDelta patch")?;
+        resolved.push((source, patch));
+    }
+
+    let mut results = Vec::with_capacity(operations.len());
+    for (operation, (source, patch_path)) in operations.iter().zip(resolved) {
+        let relative = operation.filename.replace('\\', "/");
+        let destination = ensure_output_parent(staging_root, &relative)?;
+        let (temporary, mut output) = allocate_temp(&destination)?;
+        let package_mode = Path::new(&relative).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pcc"));
+        let applied = (|| -> Result<PackageDeltaResult, String> {
+            let mut source_file = BoundedFile::open(&source.path, source.length)?;
+            let mut patch = File::open(&patch_path).map_err(|e| format!("cannot open MilanDelta patch {}: {e}", patch_path.display()))?;
+            let mut decompressed_size = operation.verification.destination_size;
+            let mut decompressed_sha256 = operation.verification.destination_sha256.to_ascii_lowercase();
+
+            if package_mode {
+                let serialized = crate::installer::apply_verified_package_patch(
+                    codec, &relative, &mut source_file, &mut patch, &operation.verification, true
+                )?;
+                output.write_all(&serialized).map_err(|e| format!("cannot write serialized package: {e}"))?;
+            } else {
+                crate::installer::apply_verified_raw_delta(
+                    &mut source_file, &mut patch, &mut output, &operation.verification
+                )?;
+            }
+            output.flush().map_err(|e| e.to_string())?;
+            output.sync_all().map_err(|e| e.to_string())?;
+            drop(output);
+            let (output_size, output_sha256) = hash_output(&temporary)?;
+            if !package_mode {
+                if output_size != operation.verification.destination_size
+                    || !output_sha256.eq_ignore_ascii_case(&operation.verification.destination_sha256) {
+                    return Err(format!("staged MilanDelta output verification failed for {}", operation.filename));
+                }
+                decompressed_size = output_size;
+                decompressed_sha256 = output_sha256.clone();
+            }
+            fs::rename(&temporary, &destination)
+                .map_err(|e| format!("cannot publish staged MilanDelta output {}: {e}", operation.filename))?;
+            Ok(PackageDeltaResult {
+                filename: operation.filename.clone(),
+                output_size,
+                output_sha256,
+                decompressed_size,
+                decompressed_sha256,
+                source_origin: source.origin,
+                marker_bytes_stripped: source.marker_bytes_stripped,
+            })
+        })();
+        if applied.is_err() { let _ = fs::remove_file(&temporary); }
+        results.push(applied?);
+    }
+    Ok(results)
+}
+
 /// Apply all supported raw MilanDelta operations into an empty transaction
 /// staging tree. The vanilla game and optional backup are read-only sources.
 /// Every operation is checked for support before the first staged file is made.
