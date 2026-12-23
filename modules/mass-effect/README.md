@@ -12,7 +12,7 @@ The first installation workflow targets Steam on Linux, including native Steam a
 - Locates the game directory and its corresponding Proton prefix under `steamapps/compatdata/1328670/pfx`.
 - Performs read-only structural inspection of the Mass Effect 3 Legendary Edition files.
 
-Discovery does not modify game files, Steam metadata or Proton prefixes. A structurally recognised base game installation is not proof that LMP is installed. The `mass_effect.lmp.inspect` method separately checks a selected standalone LMP directory for the Mass Effect 3 executable and multiplayer DLC directories. It reads a version only from explicit LMP version metadata; it never mistakes the base game's executable version for the LMP release version. If the files identify LMP but no supported version marker is present, it reports `recognized_version_unknown`. The module currently reports the presence of the Proton prefix but does not inspect or change its contents.
+Discovery does not modify game files, Steam metadata or Proton prefixes. A structurally recognised base game installation is not proof that LMP is installed. The `mass_effect.lmp.discover` method automatically checks each discovered Steam game directory and conventional LMP subdirectories for the Mass Effect 3 executable and multiplayer DLC directories; users do not need to select an LMP folder for this detection path. The lower-level `mass_effect.lmp.inspect` method remains available for explicitly supplied paths and testing. It reads a version only from explicit LMP version metadata; it never mistakes the base game's executable version for the LMP release version. If the files identify LMP but no supported version marker is present, it reports `recognized_version_unknown`. The module currently reports the presence of the Proton prefix but does not inspect or change its contents.
 
 Windows support is out of scope until explicitly planned.
 
@@ -80,6 +80,7 @@ Implemented methods:
 - `module.ui.describe`
 - `mass_effect.install.discover_steam`
 - `mass_effect.install.inspect_existing`
+- `mass_effect.lmp.discover`
 - `mass_effect.lmp.inspect`
 - `mass_effect.update.check`
 - `mass_effect.update.apply`
