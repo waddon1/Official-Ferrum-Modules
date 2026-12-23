@@ -212,6 +212,8 @@ pub fn apply_update(
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let transaction = std::env::temp_dir().join(format!("ferrum-lmp-update-{nonce}"));
     fs::create_dir(&transaction).map_err(|e| format!("cannot create update transaction: {e}"))?;
+    let mut staged_paths: Vec<PathBuf> = Vec::new();
+    let marker_tmp = root.join(format!(".ferrum-lmp-version-{nonce}.new"));
     let result = (|| -> Result<(), String> {
         let mut prepared = Vec::new();
         for (index, entry) in manifest.files.iter().enumerate() {
@@ -223,7 +225,8 @@ pub fn apply_update(
             let target = checked_path(&root, &entry.path)?;
             let parent = target.parent().ok_or("update target has no parent directory")?;
             if !parent.is_dir() { return Err(format!("target directory does not exist: {}", parent.display())); }
-            let staged = transaction.join(format!("{index}.new"));
+            let staged = parent.join(format!(".ferrum-update-{nonce}-{index}.new"));
+            staged_paths.push(staged.clone());
             let mut input = File::open(&payload).map_err(|e| e.to_string())?;
             let mut output = OpenOptions::new().write(true).create_new(true).open(&staged).map_err(|e| e.to_string())?;
             std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
@@ -241,7 +244,7 @@ pub fn apply_update(
         for (target, staged, backup) in &prepared {
             let had_original = target.exists();
             if had_original {
-                if let Err(error) = fs::rename(target, backup) {
+                if let Err(error) = fs::copy(target, backup) {
                     rollback_files(&committed);
                     return Err(format!("cannot back up {}: {error}; previous files were rolled back", target.display()));
                 }
@@ -260,7 +263,6 @@ pub fn apply_update(
             rollback_files(&committed);
             return Err("Ferrum version marker must not be a symbolic link".into());
         }
-        let marker_tmp = transaction.join("version.new");
         if let Err(error) = fs::write(&marker_tmp, format!("{}\n", manifest.to_version)) {
             rollback_files(&committed);
             return Err(format!("cannot stage release marker: {error}"));
@@ -268,7 +270,7 @@ pub fn apply_update(
         let marker_backup = transaction.join("version.bak");
         let had_marker = marker.exists();
         if had_marker {
-            if let Err(error) = fs::rename(&marker, &marker_backup) {
+            if let Err(error) = fs::copy(&marker, &marker_backup) {
                 rollback_files(&committed);
                 return Err(format!("cannot back up release marker: {error}"));
             }
@@ -280,6 +282,8 @@ pub fn apply_update(
         }
         Ok(())
     })();
+    for staged in staged_paths { let _ = fs::remove_file(staged); }
+    let _ = fs::remove_file(marker_tmp);
     let _ = fs::remove_dir_all(&transaction);
     result?;
     detect_update(&root, &manifest.to_version, &serde_json::to_string(&manifest).map_err(|e| e.to_string())?)
