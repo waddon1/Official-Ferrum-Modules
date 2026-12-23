@@ -37,7 +37,9 @@ The fresh-install port requirements are tracked in [the Project Milan installer 
 
 The module now contains a staged fresh-install execution pipeline for the upstream Project Milan sequence: resolved LE3 CopyManifest sources, MilanDelta, licensee conversion, slash operations, ModInstaller output callbacks, final-state verification and transactional publication. The LEC bridge also exposes the pinned upstream AutoTOC implementation for a staged LMP target through Wine/Proton.
 
-Native runtime dependencies are fetched at install time from the official ME3Tweaks GitHub sources/releases, pinned to exact revisions and SHA-256 verified. Ferrum does not bundle or redistribute the Bink proxy, MilanHost ASI, or VC145 runtime archive in its module package.\n\nThis is not yet a user-accessible fresh installer. The module protocol does not currently expose the execution pipeline, and the pipeline now stages the hash-verified official Bink ASI loader, MilanHost v25.0 ASI, and VC145 runtime. Remaining finalization work includes LMP vanilla database generation, managed-reinstall GamerSettings preservation, and real-archive/LEC validation. Non-empty target directories are refused; managed reinstall is not yet supported.
+Native runtime dependencies are fetched at install time from the official ME3Tweaks GitHub sources/releases, pinned to exact revisions and SHA-256 verified. Ferrum does not bundle or redistribute the Bink proxy, MilanHost ASI, or VC145 runtime archive in its module package.
+
+This is not yet a user-accessible fresh installer. The module protocol does not currently expose the execution pipeline, and the pipeline now stages the hash-verified official Bink ASI loader, MilanHost v25.0 ASI, and VC145 runtime. Remaining finalization work includes LMP vanilla database generation, managed-reinstall GamerSettings preservation, and real-archive/LEC validation. Non-empty target directories are refused; managed reinstall is not yet supported.
 
 ## ME3Tweaks incremental updater
 
