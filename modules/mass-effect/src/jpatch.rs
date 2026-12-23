@@ -179,6 +179,14 @@ mod tests {
     }
 
     #[test]
+    fn backtrace_moves_the_source_cursor_without_emitting_bytes() {
+        assert_eq!(
+            run(b"abcdef", &[ESC, EQL, 2, ESC, BKT, 0, ESC, EQL, 2]).unwrap(),
+            b"abccde"
+        );
+    }
+
+    #[test]
     fn escaped_escape_is_literal() {
         assert_eq!(run(b"xx", &[ESC, ESC, ESC, ESC]).unwrap(), vec![ESC, ESC]);
     }
