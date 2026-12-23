@@ -22,6 +22,7 @@ pub struct CopyPlan {
     pub copies: Vec<PlannedCopy>,
     pub missing_required: Vec<String>,
     pub missing_optional_localizations: Vec<String>,
+    pub modified_optional_localizations: Vec<String>,
     pub skipped_drm_files: Vec<String>,
     pub unavailable_languages: Vec<String>,
     pub left_in_source: Vec<PlannedCopy>,
@@ -184,6 +185,51 @@ impl CopyPlan {
     }
 }
 
+impl CopyPlan {
+    /// Mirrors the upstream optional-localization source check. The resolver
+    /// must search both the installed LE3 files and the verified LE3 backup.
+    /// If any optional file in a language has no vanilla source, every copied
+    /// localization for that language is removed from the plan.
+    pub fn validate_optional_localization_sources<F, G>(
+        &mut self,
+        mut is_optional_localization: F,
+        mut try_vanilla_source: G,
+    ) -> Result<(), String>
+    where
+        F: FnMut(&str) -> bool,
+        G: FnMut(&Path) -> Result<(), String>,
+    {
+        let mut unavailable = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for copy in &self.copies {
+            let destination = copy.destination.to_string_lossy().into_owned();
+            if !is_optional_localization(&destination) { continue; }
+            if try_vanilla_source(&copy.source).is_err() {
+                let language = localization_code(&destination)
+                    .ok_or_else(|| format!("cannot determine localization language for {destination}"))?;
+                unavailable.entry(language).or_default().push(destination);
+            }
+        }
+
+        for (language, mut modified) in unavailable {
+            modified.sort();
+            modified.dedup();
+            self.modified_optional_localizations.extend(modified);
+            self.unavailable_languages.push(language);
+        }
+        self.unavailable_languages.sort();
+        self.unavailable_languages.dedup();
+
+        let unavailable = self.unavailable_languages.iter().cloned().collect::<std::collections::HashSet<_>>();
+        self.copies.retain(|copy| {
+            localization_code(&copy.destination.to_string_lossy())
+                .is_none_or(|language| !unavailable.contains(&language))
+        });
+        self.modified_optional_localizations.sort();
+        self.modified_optional_localizations.dedup();
+        Ok(())
+    }
+}
+
 /// Copies plain files into an InstallTransaction staging directory only.
 /// Delta/package/TLK/licensee/slash processing must be applied by later stages.
 pub fn stage_unmodified_copies(root: &Path, staging: &Path, copies: &[PlannedCopy]) -> Result<(), String> {
@@ -343,6 +389,27 @@ mod tests {
         assert_eq!(plan.missing_optional_localizations,vec!["Voice_FRA.pcc"]);
         assert!(!plan.copies.iter().any(|x|x.destination.to_string_lossy().contains("_FRA.")));
         assert!(plan.copies.iter().any(|x|x.destination.ends_with("Core.pcc")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn unavailable_vanilla_localization_removes_the_whole_language() {
+        let root=temp();
+        fs::create_dir_all(root.join("Cooked")).unwrap();
+        fs::write(root.join("Cooked/Core.pcc"), b"core").unwrap();
+        fs::write(root.join("Cooked/Core_FRA.pcc"), b"modified").unwrap();
+        fs::write(root.join("Cooked/Voice_FRA.pcc"), b"voice").unwrap();
+        let manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec!["Core.pcc".into()]);
+        let options=CopyPlanOptions { localizations: vec!["FRA".into()], ..Default::default() };
+        let mut plan=CopyPlan::build_with_options(&root,&[manifest],&options, |_| true).unwrap();
+        plan.validate_optional_localization_sources(
+            |path| path.contains("_FRA."),
+            |path| if path.ends_with("Voice_FRA.pcc") { Err("no backup".into()) } else { Ok(()) },
+        ).unwrap();
+        assert!(plan.copies.iter().any(|x|x.destination.ends_with("Core.pcc")));
+        assert!(!plan.copies.iter().any(|x|x.destination.to_string_lossy().contains("_FRA.")));
+        assert_eq!(plan.unavailable_languages,vec!["FRA"]);
+        assert_eq!(plan.modified_optional_localizations,vec!["BioGame/CookedPCConsole/Voice_FRA.pcc"]);
         fs::remove_dir_all(root).unwrap();
     }
 
