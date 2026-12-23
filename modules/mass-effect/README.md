@@ -18,15 +18,16 @@ Windows support is out of scope until explicitly planned.
 
 ## Initial scope
 
-This implementation establishes the module process boundary, read-only installation discovery and inspection, and an updater prototype that is being replaced with a Rust-compatible implementation of the ME3Tweaks incremental updater. It does not yet install LMP packages, import archives, or connect to Nexus Mods.
+This implementation establishes the module process boundary, read-only installation discovery and inspection, and an updater prototype that is being replaced with a Rust-compatible implementation of the ME3Tweaks incremental updater. It now inspects and imports manually downloaded LMP 7z/ZIP packages into Ferrum's private module library. It does not yet build the standalone LMP game installation or install the imported package into that target. Nexus API integration is not required for this manual-download workflow.
 
 Planned delivery order:
 
 1. Detect and adopt existing Linux Steam/Proton installations without changing their files.
-2. Import manually downloaded LMP packages, Launcher Mod files and individual mod archives.
-3. Reimplement the ME3Tweaks incremental updater in Rust, preserving its XML update-check protocol, MD5 file matching, local file reuse, LZMA payloads and incremental downloads.
-4. Launch and manage LMP installations.
-5. Add Nexus integration through Ferrum Core's shared provider service when public-app access is approved.
+2. Import manually downloaded LMP packages and their included Launcher Mod from Nexus archives.
+3. Build a separate LMP installation from a clean LE3 source or a valid ME3Tweaks backup, following the Project Milan base-installer plan, MilanDelta patches, package licensee conversion and signed slash manifest.
+4. Verify, register, launch and manage LMP installations.
+5. Reimplement the ME3Tweaks incremental updater in Rust, preserving its XML update-check protocol, MD5 file matching, local file reuse, LZMA payloads and incremental downloads.
+6. Add Nexus integration through Ferrum Core's shared provider service when public-app access is approved.
 
 Manual downloads and local archive imports are intended to work independently of Nexus account/API access.
 
@@ -77,6 +78,8 @@ Protocol: `1.0`
 Implemented methods:
 
 - Core startup handshake (module identity, version and protocol negotiation)
+- mass_effect.lmp.package.inspect (read-only 7z/ZIP signature, entry and ModDesc inspection)
+- mass_effect.lmp.package.import (content-addressed archive import into Ferrum module data)
 - `module.ui.describe`
 - `mass_effect.install.discover_steam`
 - `mass_effect.install.inspect_existing`
