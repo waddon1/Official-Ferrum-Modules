@@ -349,7 +349,7 @@ pub fn stage_resolved_copies(
         }
         let temp = parent.join(format!(".ferrum-copy-{}-{}.tmp", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed)));
         let result = (|| {
-            let mut input = File::open(&source).map_err(|e| e.to_string())?;
+            let input = File::open(&source).map_err(|e| e.to_string())?;
             let mut output = File::options().write(true).create_new(true).open(&temp).map_err(|e| e.to_string())?;
             let mut limited = input.take(copy.source_length);
             let copied = io::copy(&mut limited, &mut output).map_err(|e| e.to_string())?;
