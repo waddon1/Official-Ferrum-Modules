@@ -48,7 +48,7 @@ impl Read for BoundedFile {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let remaining = self.length.saturating_sub(self.position);
         if remaining == 0 || buffer.is_empty() { return Ok(0); }
-        let count = self.file.read(&mut buffer[..buffer.len().min(remaining as usize)])?;
+        let count = self.file.read(&mut buffer[..(buffer.len() as u64).min(remaining) as usize])?;
         self.position += count as u64;
         Ok(count)
     }
@@ -93,6 +93,26 @@ fn checked_file(root: &Path, relative: &str, label: &str) -> Result<PathBuf, Str
         }
     }
     Ok(path)
+}
+
+fn check_output_available(root: &Path, relative: &str) -> Result<(), String> {
+    let relative = validate_manifest_path(relative)?;
+    let components: Vec<_> = relative.components().collect();
+    let mut current = root.to_path_buf();
+    let mut missing_parent = false;
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        if missing_parent { continue; }
+        match fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return Err(format!("staging path traverses symlink: {}", current.display())),
+            Ok(meta) if index + 1 < components.len() && !meta.is_dir() => return Err(format!("staging parent is not a directory: {}", current.display())),
+            Ok(_) if index + 1 == components.len() => return Err(format!("staging output already exists: {}", current.display())),
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => missing_parent = true,
+            Err(e) => return Err(format!("cannot inspect staging output path {}: {e}", current.display())),
+        }
+    }
+    Ok(())
 }
 
 fn ensure_output_parent(root: &Path, relative: &str) -> Result<PathBuf, String> {
@@ -183,7 +203,7 @@ pub fn execute_raw_delta_operations(
         }
         validate_manifest_path(&operation.patch_path.to_string_lossy())?;
         checked_file(manifest_root, &operation.patch_path.to_string_lossy(), "MilanDelta patch")?;
-        let _ = ensure_output_parent(staging_root, &relative)?;
+        check_output_available(staging_root, &relative)?;
     }
 
     let mut results = Vec::with_capacity(operations.len());
