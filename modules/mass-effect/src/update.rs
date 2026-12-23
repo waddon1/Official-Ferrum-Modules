@@ -586,6 +586,32 @@ mod tests {
     }
 
     #[test]
+    fn decodes_upstream_lzma_alone_payload_header() {
+        // LZMA-alone stream: five properties bytes, eight-byte size header,
+        // then the compressed stream, matching the updater's .lzma payload.
+        let payload = [
+            0x5d, 0x00, 0x00, 0x80, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            0x00, 0x30, 0x98, 0x88, 0xa4, 0x4a, 0x8e, 0x9f, 0xff, 0xf6, 0x63, 0x80, 0x00,
+        ];
+        assert_eq!(lzma_decompress_payload(&payload, 3).unwrap(), b"abc");
+        assert!(lzma_decompress_payload(&payload, 2).is_err());
+    }
+
+    #[test]
+    fn plan_fingerprint_changes_when_unmanaged_file_content_changes() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-fingerprint-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("BioGame")).unwrap();
+        fs::write(root.join("BioGame/old.bin"), b"first").unwrap();
+        let manifest = parse_manifest(XML, 42).unwrap();
+        let first = build_plan(&root, "1.0.0", &manifest, false).unwrap().plan_id;
+        fs::write(root.join("BioGame/old.bin"), b"second").unwrap();
+        let second = build_plan(&root, "1.0.0", &manifest, false).unwrap().plan_id;
+        assert_ne!(first, second);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn md5_matches_upstream_known_digest() {
         assert_eq!(md5_bytes(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
     }
