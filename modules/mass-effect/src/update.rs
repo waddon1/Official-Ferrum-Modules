@@ -898,6 +898,45 @@ mod tests {
       <sourcefile hash="900150983cd24fb0d6963f7d28e17f72" lzmahash="d41d8cd98f00b204e9800998ecf8427e" size="3" lzmasize="0" timestamp="0">BioGame/test.bin</sourcefile>
       <blacklistedfile>BioGame/old.bin</blacklistedfile>
     </mod></mods>"#;
+    #[test]
+    fn rollback_restores_replaced_files_and_removes_new_files() {
+        let root = std::env::temp_dir().join(format!("ferrum-rollback-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
+        let stage = root.join("stage");
+        let backup = stage.join("backups/original.bak");
+        fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        let replaced = root.join("replaced.bin");
+        let created = root.join("created.bin");
+        fs::write(&replaced, b"new contents").unwrap();
+        fs::write(&created, b"new file").unwrap();
+        fs::write(&backup, b"original contents").unwrap();
+
+        rollback(&stage, &[
+            (replaced.clone(), Some(backup)),
+            (created.clone(), None),
+        ]).unwrap();
+
+        assert_eq!(fs::read(&replaced).unwrap(), b"original contents");
+        assert!(!created.exists());
+        assert!(!stage.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rollback_retains_recovery_files_when_restore_fails() {
+        let root = std::env::temp_dir().join(format!("ferrum-rollback-failure-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
+        let stage = root.join("stage");
+        fs::create_dir_all(&stage).unwrap();
+        let target = root.join("target.bin");
+        fs::write(&target, b"new contents").unwrap();
+        let missing_backup = stage.join("missing.bak");
+
+        let error = rollback(&stage, &[(target, Some(missing_backup))]).unwrap_err();
+
+        assert!(error.contains("rollback could not fully restore"));
+        assert!(stage.exists(), "recovery staging directory must be retained");
+        fs::remove_dir_all(root).unwrap();
+    }
+
 
     #[test]
     fn extracts_simple_moddesc_file_references() {
