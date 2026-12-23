@@ -624,7 +624,7 @@ where
 /// Returning an error abandons staging and leaves any existing installation
 /// untouched. Publication is permitted only after the manifest-declared final-file list
 /// passes size, SHA-256, and optional MD5 verification.
-pub fn execute_install_transactionally<F>(
+pub(crate) fn execute_install_transactionally<F>(
     target: impl AsRef<Path>,
     plan: &MilanInstallPlan,
     capabilities: ExecutionCapabilities,
