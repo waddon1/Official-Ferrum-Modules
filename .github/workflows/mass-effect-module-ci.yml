@@ -36,8 +36,9 @@ jobs:
           mkdir -p dist/mass-effect/bin
           cp modules/mass-effect/module.json dist/mass-effect/module.json
           install -m 0755 target/release/ferrum-mass-effect-module dist/mass-effect/bin/ferrum-mass-effect-module
-          cd dist
-          zip -r ferrum-mass-effect-module-linux-x86_64.zip mass-effect
+          cd dist/mass-effect
+          zip -r ../ferrum-mass-effect-module-linux-x86_64.zip .
+          cd ..
           sha256sum ferrum-mass-effect-module-linux-x86_64.zip
       - name: Upload module build package
         uses: actions/upload-artifact@v4
