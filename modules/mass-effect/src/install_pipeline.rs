@@ -741,6 +741,9 @@ mod tests {
         fs::write(root.join("BioGame/PCConsoleTOC.bin"), b"toc").unwrap();
         fs::write(root.join("BioGame/DLC/DLC_MOD_ProjectMilan/CookedPCConsole/BIOP_MP_Common.pcc"), b"pcc").unwrap();
         validate_project_milan_target(&root).unwrap();
+        fs::write(root.join("cmm_vanilla"), b"backup marker").unwrap();
+        assert!(validate_project_milan_target(&root).unwrap_err().contains("cmm_vanilla"));
+        fs::remove_file(root.join("cmm_vanilla")).unwrap();
         fs::remove_file(root.join("BioGame/DLC/DLC_MOD_ProjectMilan/CookedPCConsole/BIOP_MP_Common.pcc")).unwrap();
         assert!(validate_project_milan_target(&root).is_err());
         fs::remove_dir_all(root).unwrap();
