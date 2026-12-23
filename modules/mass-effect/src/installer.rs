@@ -307,12 +307,12 @@ fn read_json(path: &Path, label: &str) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("cannot read {label} {}: {e}", path.display()))
 }
 
-fn verify_signature<T: Serialize>(body: &T, signature: &str, label: &str) -> Result<(), String> {
+// Upstream names this field `signature`, but its value is a SHA-256 digest of the serialized body, not an asymmetric signature.\n// This detects accidental corruption; it does not authenticate the publisher against an attacker who can rewrite the manifest.\nfn verify_signature<T: Serialize>(body: &T, signature: &str, label: &str) -> Result<(), String> {
     let bytes = serde_json::to_vec(body)
         .map_err(|e| format!("cannot serialize {label} signed body: {e}"))?;
     let expected = sha256_hex(&bytes);
     if !expected.eq_ignore_ascii_case(signature) {
-        return Err(format!("{label} signature mismatch: expected {expected}, found {signature}"));
+        return Err(format!("{label} SHA-256 digest mismatch: expected {expected}, found {signature}"));
     }
     Ok(())
 }
