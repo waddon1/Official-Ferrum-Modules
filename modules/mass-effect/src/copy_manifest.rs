@@ -641,6 +641,31 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn resolved_staging_rejects_symlinked_destination_parent() {
+        use std::os::unix::fs::symlink;
+        let root=temp();
+        let game=root.join("game");
+        let staging=root.join("staging");
+        let outside=root.join("outside");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(game.join("Core.pcc"),b"data").unwrap();
+        symlink(&outside,staging.join("BioGame")).unwrap();
+        let copy=ResolvedPlannedCopy {
+            destination: PathBuf::from("BioGame/CookedPCConsole/Core.pcc"),
+            source: PathBuf::from("Core.pcc"),
+            source_root: game.canonicalize().unwrap(),
+            source_length: 4,
+            source_origin: VanillaSourceOrigin::Game,
+        };
+        assert!(stage_resolved_copies(&staging,&game,None,&[copy]).is_err());
+        assert!(!outside.join("CookedPCConsole/Core.pcc").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn stages_copy_without_touching_source_and_refuses_overwrite() {
         let root=temp(); let src=root.join("src"); let dst=root.join("dst"); fs::create_dir_all(&src).unwrap(); fs::create_dir_all(&dst).unwrap();
