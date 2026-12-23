@@ -93,6 +93,20 @@ pub fn execute_copy_and_core_file_stages<C: crate::installer::MilanPackageCodec>
     )
 }
 
+fn resolved_slash_vanilla_sources(
+    resolved_copies: &crate::copy_manifest::ResolvedCopyPlan,
+) -> std::collections::HashMap<String, crate::slash::SlashVanillaSource> {
+    resolved_copies.copies.iter().chain(resolved_copies.left_in_source.iter())
+        .map(|copy| (
+            copy.destination.to_string_lossy().replace('\\', "/").to_ascii_lowercase(),
+            crate::slash::SlashVanillaSource {
+                root: copy.source_root.clone(),
+                path: copy.source.clone(),
+                effective_size: copy.source_length,
+            },
+        )).collect()
+}
+
 /// Execute the base-game portion of an upstream-classified slash schedule.
 ///
 /// Vanilla files replaced by slash builds or deletions are omitted from
@@ -120,8 +134,14 @@ pub fn execute_scheduled_base_file_stages<C: crate::installer::MilanPackageCodec
         .iter().map(|path| normalized(path)).collect();
 
     let mut filtered_copies = resolved_copies.clone();
+    let final_paths: std::collections::HashSet<String> = plan.final_files.iter()
+        .map(|file| normalized(&file.filename)).collect();
     filtered_copies.copies.retain(|copy| {
-        !skipped.contains(&normalized(&copy.destination.to_string_lossy()))
+        let destination = normalized(&copy.destination.to_string_lossy());
+        !skipped.contains(&destination)
+            && (plan.final_files.is_empty()
+                || final_paths.contains(&destination)
+                || crate::final_validation::is_excluded_final_state_path(&destination))
     });
     let retained: std::collections::HashSet<String> = filtered_copies.copies
         .iter().map(|copy| normalized(&copy.destination.to_string_lossy())).collect();
@@ -157,8 +177,11 @@ pub fn execute_scheduled_base_file_stages<C: crate::installer::MilanPackageCodec
             destination_sha256: build.destination_sha256.clone(),
         }
     }).collect();
-    crate::slash::execute_raw_builds(
-        &inline_builds, slash_payload_root, game_root, staging_root,
+    let vanilla_sources = resolved_slash_vanilla_sources(resolved_copies);
+    let no_mod_outputs = std::collections::HashSet::new();
+    crate::slash::execute_scheduled_raw_builds_with_sources(
+        &inline_builds, slash_payload_root, &no_mod_outputs,
+        &vanilla_sources, staging_root,
     )?;
 
     if !base_plan.slash_operations.is_empty() {
@@ -248,16 +271,7 @@ pub fn execute_post_install_slash_stages(
         }
     }).collect();
     if !builds.is_empty() {
-        let vanilla_sources: std::collections::HashMap<String, crate::slash::SlashVanillaSource> =
-            resolved_copies.copies.iter().chain(resolved_copies.left_in_source.iter())
-                .map(|copy| (
-                    copy.destination.to_string_lossy().replace('\\', "/").to_ascii_lowercase(),
-                    crate::slash::SlashVanillaSource {
-                        root: copy.source_root.clone(),
-                        path: copy.source.clone(),
-                        effective_size: copy.source_length,
-                    },
-                )).collect();
+        let vanilla_sources = resolved_slash_vanilla_sources(resolved_copies);
         crate::slash::execute_scheduled_raw_builds_with_sources(
             &builds, slash_payload_root, &schedule.mod_output_paths,
             &vanilla_sources, staging_root,
