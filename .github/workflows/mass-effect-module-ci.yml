@@ -21,9 +21,10 @@ jobs:
     name: Test module
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Download source archive
+        run: |
+          curl --fail --location --retry 3 https://codeload.github.com/waddon1/Official-Ferrum-Modules/tar.gz/refs/heads/Mass-Effect-Module --output /tmp/ferrum-modules.tar.gz
+          tar -xzf /tmp/ferrum-modules.tar.gz --strip-components=1
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
