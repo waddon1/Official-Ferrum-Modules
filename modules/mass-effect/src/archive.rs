@@ -697,6 +697,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn installs_project_milan_custom_dlc_and_invokes_file_callback() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let root = env::temp_dir().join(format!("ferrum-milan-modinstall-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("lmp-package.zip");
+        let file = File::create(&archive_path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let options = SimpleFileOptions::default();
+        let descriptor = "[ModManager]\ncmmver=9.0\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModVer=1.1\nGame=LMP\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_Milan\n";
+        for (name, bytes) in [
+            ("LMP/ModDesc.ini", descriptor.as_bytes()),
+            ("LMP/ProjectMilan/test.pcc", b"package payload".as_slice()),
+            ("LMP/MilanDelta/manifest.json", b"{}".as_slice()),
+            ("LMP/MilanDelta/Slash/Slash.json", b"{}".as_slice()),
+            ("LMP/MilanSplash/splash.bmp", b"bitmap".as_slice()),
+        ] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let staging = root.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        let mut callbacks = Vec::new();
+        let result = install_project_milan_mod(&archive_path, &staging, |relative, _| {
+            callbacks.push(relative.to_owned());
+            Ok(())
+        }).unwrap();
+
+        assert_eq!(result.mod_name, "Legendary Edition Multiplayer");
+        assert_eq!(result.installed_file_count, 1);
+        assert!(result.splash_installed);
+        assert_eq!(callbacks, vec!["BioGame/DLC/DLC_MOD_Milan/test.pcc"]);
+        assert_eq!(fs::read(staging.join("BioGame/DLC/DLC_MOD_Milan/test.pcc")).unwrap(), b"package payload");
+        assert_eq!(fs::read(staging.join("BioGame/Splash/PC/splash.bmp")).unwrap(), b"bitmap");
+        assert!(result.mod_outputs.contains(&"biogame/dlc/dlc_mod_milan/test.pcc".into()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn detects_7z_and_zip_by_signature_not_extension() {
         assert_eq!(detect_signature(b"7z\xBC\xAF\x27\x1C\x00\x04").unwrap(), ArchiveFormat::SevenZip);
         assert_eq!(detect_signature(b"PK\x03\x04rest").unwrap(), ArchiveFormat::Zip);
