@@ -810,7 +810,7 @@ mod tests {
             },
         )].into_iter().collect();
         execute_scheduled_raw_builds_with_sources(
-            &[build], &payload, &mod_outputs, &vanilla_sources, &staging,
+            &[build.clone()], &payload, &mod_outputs, &vanilla_sources, &staging,
         ).unwrap();
         assert_eq!(fs::read(staging.join("BioGame/combined.bin")).unwrap(),b"basemod!");
         let wrong_sources=[(
