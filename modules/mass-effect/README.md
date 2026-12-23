@@ -74,6 +74,7 @@ Implemented methods:
 - `initialize`
 - `module.ui.describe`
 - `mass_effect.install.discover_steam`
-- `mass_effect.install.inspect_existing`\n- `mass_effect.lmp.inspect`
+- `mass_effect.install.inspect_existing`
+- `mass_effect.lmp.inspect`
 - `mass_effect.update.check`
 - `mass_effect.update.apply`
