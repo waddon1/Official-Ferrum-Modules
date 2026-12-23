@@ -64,12 +64,16 @@ pub struct ClassicModMetadata {
 fn split_moddesc_list(value: Option<&String>) -> Vec<String> {
     value.into_iter().flat_map(|value| value.split(';'))
         .map(str::trim).filter(|value| !value.is_empty())
-        .map(|value| value.replace('\\', "/")).collect()
+        .map(|value| value.replace('\\', "/"))
+        .map(|value| value.strip_prefix("./").unwrap_or(&value).to_owned()).collect()
 }
 
 fn moddesc_relative(directory: &str, file: &str) -> Result<String, String> {
     let directory = directory.trim().replace('\\', "/");
-    let directory = directory.trim_matches('/');
+    if directory.starts_with('/') || directory.split('/').next().is_some_and(|part| part.contains(':')) {
+        return Err("ModDesc job directory must be relative".into());
+    }
+    let directory = directory.trim_start_matches("./").trim_matches('/');
     let file = file.trim().replace('\\', "/").trim_start_matches("./").to_owned();
     let relative = if directory.is_empty() || directory == "." { file } else { format!("{directory}/{file}") };
     safe_relative(&relative)?;
