@@ -63,7 +63,7 @@ Finalization order in the upstream installer is significant:
 3. Complete mod-output slash operations and post-install slash builds/deletions.
 4. Run linker-patch merge if required and validate its outputs.
 5. Run AutoTOC.
-6. Run the read-only structural LMP target validation; the remaining ME3Tweaks `GameTarget.ValidateTarget` checks still need to be ported/validated.
+6. Run the read-only LMP target validation, matching ME3Tweaks' required multiplayer executable, `DLC_MOD_ProjectMilan/CookedPCConsole/BIOP_MP_Common.pcc`, and `cmm_vanilla` rejection checks; Ferrum also requires the generated basegame TOC and expected directory layout.
 7. Attempt the Bink bypass installation (the upstream installer treats this as best-effort and does not abort the install if it fails).
 8. Verify the manifest-declared final-file state (or record it in the development manifest-generation path).
 9. Write the vanilla database and restore any settings changed during installation.
