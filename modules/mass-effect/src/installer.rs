@@ -1,7 +1,7 @@
 //! Project Milan manifest preflight.
 //!
 //! This module intentionally performs no game-directory writes. It verifies
-//! the signed MilanDelta and slash manifests and rejects unsafe paths before
+//! the upstream SHA-256 integrity digests for MilanDelta and slash manifests and rejects unsafe paths before
 //! a later install-plan builder is allowed to inspect or stage game files.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -307,7 +307,9 @@ fn read_json(path: &Path, label: &str) -> Result<Vec<u8>, String> {
     fs::read(path).map_err(|e| format!("cannot read {label} {}: {e}", path.display()))
 }
 
-// Upstream names this field `signature`, but its value is a SHA-256 digest of the serialized body, not an asymmetric signature.\n// This detects accidental corruption; it does not authenticate the publisher against an attacker who can rewrite the manifest.\nfn verify_signature<T: Serialize>(body: &T, signature: &str, label: &str) -> Result<(), String> {
+// Upstream names this field `signature`, but its value is a SHA-256 digest of the serialized body, not an asymmetric signature.\n// This detects accidental corruption; it does not authenticate the publisher against an attacker who can rewrite the manifest.\n// Upstream names this field `signature`, but its value is a SHA-256 digest of the serialized body, not an asymmetric signature.
+// This detects accidental corruption; it does not authenticate the publisher against an attacker who can rewrite the manifest.
+fn verify_signature<T: Serialize>(body: &T, signature: &str, label: &str) -> Result<(), String> {
     let bytes = serde_json::to_vec(body)
         .map_err(|e| format!("cannot serialize {label} signed body: {e}"))?;
     let expected = sha256_hex(&bytes);
