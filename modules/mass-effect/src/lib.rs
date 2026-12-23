@@ -2,6 +2,7 @@
 pub mod installer;
 pub mod jpatch;
 pub mod source;
+pub mod slash;
 pub mod update;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
