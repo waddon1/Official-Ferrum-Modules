@@ -424,12 +424,14 @@ pub struct MilanInstallExecutionContext<'a, C> {
 /// and publication.
 ///
 /// The finalizer is where linker merging, AutoTOC, target validation and Bink
-/// bypass must be performed. It returns exact relative paths for any
+/// bypass must be performed. It returns exact relative paths for required
 /// non-manifest outputs such as the linker build record. The post-verification
 /// callback writes the vanilla database and restores user settings in upstream
-/// order, returning any additional relative files it creates. Signed files
-/// and the complete tree are reverified after those outputs are written. If
-/// any stage fails, the transaction is not published.
+/// order, returning any additional required relative files it creates. These
+/// declared outputs must exist; optional system-specific extras remain in the
+/// context allowlist. Signed files and the complete tree are reverified after
+/// those outputs are written. If any stage fails, the transaction is not
+/// published.
 pub fn execute_project_milan_install_transactionally<C, F, G>(
     target: impl AsRef<Path>,
     context: MilanInstallExecutionContext<'_, C>,
