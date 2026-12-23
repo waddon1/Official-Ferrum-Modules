@@ -15,7 +15,6 @@ use std::{
 };
 use zip::ZipArchive;
 
-const ME3TWEAKSCORE_COMMIT: &str = "ece907abbe587442c43058203958eeeeb7f83e20";
 const BINK_PROXY_URL: &str = "https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/ece907abbe587442c43058203958eeeeb7f83e20/ME3TweaksCore/GameFilesystem/Bink/64/bink2w64.dll";
 const BINK_ENHANCED_URL: &str = "https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/ece907abbe587442c43058203958eeeeb7f83e20/ME3TweaksCore/GameFilesystem/Bink/64/bink2w64_enhanced.dll";
 const BINK_PROXY_SHA256: &str = "PENDING_BINK_PROXY_SHA256";
@@ -146,7 +145,8 @@ fn write_asset(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), String> 
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err(format!("refusing to overwrite a non-regular native asset destination: {}", destination.display()));
         }
-        Ok(_) | Err(ref error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(format!("cannot inspect native asset destination {}: {error}", destination.display())),
     }
 
