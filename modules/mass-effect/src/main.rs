@@ -1,3 +1,5 @@
+mod archive;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -71,6 +73,16 @@ fn dispatch(request: Request) -> Response {
                     ]
                 },
                 {
+                    "id": "lmp-install",
+                    "title": "Install LMP",
+                    "nodes": [
+                        {"type":"text","id":"lmp-install-intro","text":"Download the full Legendary Edition Multiplayer package manually from Nexus Mods, then select the original archive here. Ferrum will inspect the package and import an immutable copy into its module library. This stage does not modify your Steam game installation."},
+                        {"type":"file_picker","id":"lmp-archive","label":"LMP package archive","placeholder":"Select the downloaded .7z or .zip package"},
+                        {"type":"action","id":"inspect-lmp-package","label":"Inspect LMP archive","action":{"method":"mass_effect.lmp.package.inspect","params":{"path":{"$input":"lmp-archive"}}}},
+                        {"type":"action","id":"import-lmp-package","label":"Import archive into Ferrum","action":{"method":"mass_effect.lmp.package.import","params":{"path":{"$input":"lmp-archive"}}}}
+                    ]
+                },
+                {
                     "id": "updates",
                     "title": "LMP Updates",
                     "nodes": [
@@ -81,6 +93,24 @@ fn dispatch(request: Request) -> Response {
                 }
             ]
         })),
+        "mass_effect.lmp.package.inspect" => {
+            let Some(path) = request.params.get("path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select an LMP package archive first");
+            };
+            match archive::inspect(Path::new(path)) {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "lmp_package_inspection_failed", error),
+            }
+        }
+        "mass_effect.lmp.package.import" => {
+            let Some(path) = request.params.get("path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select an LMP package archive first");
+            };
+            match archive::import(Path::new(path)) {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "lmp_package_import_failed", error),
+            }
+        }
         "mass_effect.install.discover_steam" => {
             let results = ferrum_mass_effect_module::discover_steam_installs();
             success(request.id, json!({
@@ -199,6 +229,8 @@ fn main() {
             "mass_effect.install.discover_steam".into(),
             "mass_effect.lmp.inspect".into(),
             "mass_effect.lmp.discover".into(),
+            "mass_effect.lmp.package.inspect".into(),
+            "mass_effect.lmp.package.import".into(),
             "mass_effect.update.check".into(),
             "mass_effect.update.apply".into(),
         ],
