@@ -771,8 +771,9 @@ mod tests {
 
         let staging = root.join("staging");
         fs::create_dir_all(&staging).unwrap();
+        let archive_hash = sha256_file(&archive_path).unwrap().sha256;
         let mut callbacks = Vec::new();
-        let result = install_project_milan_mod(&archive_path, &staging, |relative, _| {
+        let result = install_imported_project_milan_mod(&archive_path, &archive_hash, &staging, |relative, _| {
             callbacks.push(relative.to_owned());
             Ok(())
         }).unwrap();
