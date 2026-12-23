@@ -1,6 +1,6 @@
 //! Final-file verification for a staged Project Milan installation.
- //!
- //! The signed slash manifest's finalfiles list is the publication gate: every
+//!
+//! The signed slash manifest's finalfiles list is the publication gate: every
  //! declared file must exist in staging and match its exact size, SHA-256 and,
  //! when supplied, MD5 before the install transaction may commit.
 use crate::{install_plan::FinalFileExpectation, validate_relative_path};
@@ -10,7 +10,7 @@ use std::{
     collections::HashSet,
     fs::{self, File},
     io::Read,
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +129,7 @@ pub fn verify_final_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use sha2::{Digest, Sha256};
     use std::time::{SystemTime, UNIX_EPOCH};
 
