@@ -65,6 +65,7 @@ pub struct UpdateCheck {
     pub installed_version: String,
     pub target_version: String,
     pub update_code: u32,
+    pub plan_id: String,
     pub server_folder: String,
     pub changelog: String,
     pub changed_files: usize,
@@ -133,6 +134,7 @@ fn collect_local_files(root: &Path) -> Result<Vec<LocalFile>, String> {
                 return Err(format!("symbolic link found inside managed mod directory: {}", path.display()));
             }
             if metadata.is_dir() {
+                if path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(".ferrum-")) { continue; }
                 walk(root, &path, output)?;
             } else if metadata.is_file() {
                 let relative = path.strip_prefix(root).map_err(|e| e.to_string())?
@@ -241,6 +243,10 @@ fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
 }
 
 fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, force: bool) -> Result<UpdateCheck, String> {
+    let root_metadata = fs::symlink_metadata(root).map_err(|e| format!("cannot inspect selected mod root: {e}"))?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return Err("selected mod root must be a real directory, not a symbolic link".into());
+    }
     let root = root.canonicalize().map_err(|e| format!("cannot resolve LMP mod root: {e}"))?;
     if !root.is_dir() { return Err("LMP mod root must be a directory".into()); }
     let local_files = collect_local_files(&root)?;
@@ -253,7 +259,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     if version_current {
         return Ok(UpdateCheck {
             status: "up_to_date".into(), installed_version: installed_version.into(), target_version: manifest.version.clone(),
-            update_code: manifest.update_code, server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
+            update_code: manifest.update_code, plan_id: md5_bytes(format!("{}|{}|{}", root.display(), installed_version, manifest.xml).as_bytes()), server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
             changed_files: 0, reused_files: 0, files_to_delete: Vec::new(), download_size: 0, files: Vec::new(),
             manifest_xml: manifest.xml.clone(), explanation: "The installed mod version is already current according to the ME3Tweaks updater service.".into(),
         });
@@ -305,10 +311,15 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     deletions.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
 
     let changed_files = statuses.iter().filter(|f| f.state != "unchanged").count();
+    let plan_id = md5_bytes(&serde_json::to_vec(&json!({
+        "root": root.display().to_string(), "installed_version": installed_version,
+        "target_version": manifest.version, "update_code": manifest.update_code,
+        "files": statuses, "files_to_delete": deletions
+    })).map_err(|e| format!("cannot fingerprint update plan: {e}"))?);
     Ok(UpdateCheck {
         status: if changed_files == 0 && deletions.is_empty() { "up_to_date".into() } else { "update_available".into() },
         installed_version: installed_version.into(), target_version: manifest.version.clone(),
-        update_code: manifest.update_code, server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
+        update_code: manifest.update_code, plan_id, server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
         changed_files, reused_files, files_to_delete: deletions, download_size, files: statuses,
         manifest_xml: manifest.xml.clone(),
         explanation: "The ME3Tweaks-compatible incremental update plan is ready. Only missing or changed content is downloaded; matching local content is reused. Review replacements and removals before approving application.".into(),
@@ -410,7 +421,7 @@ fn rollback(root: &Path, stage: &Path, changed: &[(PathBuf, Option<PathBuf>)]) {
 
 /// Applies an exact upstream XML manifest after explicit approval. The plan is
 /// recalculated against disk before any network payload is accepted or changed.
-pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, approved: bool) -> Result<UpdateCheck, String> {
+pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, approved_plan_id: &str, approved: bool) -> Result<UpdateCheck, String> {
     if !approved { return Err("update application requires explicit user approval".into()); }
     let document = Document::parse(manifest_xml).map_err(|e| format!("invalid reviewed updater XML: {e}"))?;
     let code = document.root_element().children()
@@ -431,6 +442,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
     }
     let plan = build_plan(root, installed_version, &manifest, true)?;
     if plan.status != "update_available" { return Err(format!("no applicable update: {}", plan.status)); }
+    if plan.plan_id != approved_plan_id { return Err("the installed files or update plan changed after review; check for updates again before approving".into()); }
     let root = root.canonicalize().map_err(|e| format!("cannot resolve LMP mod root: {e}"))?;
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let stage = root.join(format!(".ferrum-update-stage-{nonce}-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
@@ -490,6 +502,10 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
             let staged = stage.join("new").join(safe_relative(relative)?);
             if !staged.is_file() { return Err(format!("staged update file is missing: {relative}")); }
             if let Some(parent) = target.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+            if target.exists() {
+                let metadata = fs::metadata(&target).map_err(|e| e.to_string())?;
+                fs::set_permissions(&staged, metadata.permissions()).map_err(|e| format!("cannot preserve file permissions for {relative}: {e}"))?;
+            }
             let backup = backup_root.join(format!("file-{index}.bak"));
             let existed = target.exists();
             if existed {
