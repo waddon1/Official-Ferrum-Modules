@@ -108,6 +108,9 @@ pub fn parse_manifest(json_text: &str) -> Result<UpdateManifest, String> {
         if !seen.insert(file.path.clone()) {
             return Err(format!("duplicate update target: {}", file.path));
         }
+        if file.path == ".ferrum-lmp-version" {
+            return Err("the Ferrum-managed version marker is reserved".into());
+        }
         if !valid_sha256(&file.target_sha256)
             || file.source_sha256.as_deref().is_some_and(|h| !valid_sha256(h))
         {
@@ -224,6 +227,9 @@ pub fn apply_update(
             let mut input = File::open(&payload).map_err(|e| e.to_string())?;
             let mut output = OpenOptions::new().write(true).create_new(true).open(&staged).map_err(|e| e.to_string())?;
             std::io::copy(&mut input, &mut output).map_err(|e| e.to_string())?;
+            if let Ok(metadata) = fs::metadata(&target) {
+                fs::set_permissions(&staged, metadata.permissions()).map_err(|e| e.to_string())?;
+            }
             output.sync_all().map_err(|e| e.to_string())?;
             if digest(&staged)?.to_ascii_lowercase() != entry.target_sha256.to_ascii_lowercase() {
                 return Err(format!("staged payload verification failed for {}", entry.path));
@@ -257,4 +263,96 @@ pub fn apply_update(
     let _ = fs::remove_dir_all(&transaction);
     result?;
     detect_update(&root, &manifest.to_version, &serde_json::to_string(&manifest).map_err(|e| e.to_string())?)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("ferrum-update-{label}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn sha(bytes: &[u8]) -> String {
+        format!("{:x}", Sha256::digest(bytes))
+    }
+
+    fn manifest(old: &[u8], new: &[u8]) -> String {
+        serde_json::json!({
+            "schema_version": 1,
+            "product": "mass-effect-legendary-edition-multiplayer",
+            "from_version": "1.0",
+            "to_version": "1.1",
+            "files": [{
+                "path": "BioGame/test.bin",
+                "source_sha256": sha(old),
+                "target_sha256": sha(new),
+                "payload_path": "files/test.bin",
+                "size": new.len()
+            }]
+        }).to_string()
+    }
+
+    #[test]
+    fn detects_incremental_update_without_modifying_install() {
+        let root = temp_dir("detect");
+        fs::create_dir_all(root.join("BioGame")).unwrap();
+        fs::write(root.join("BioGame/test.bin"), b"old").unwrap();
+        let result = detect_update(&root, "1.0", &manifest(b"old", b"new")).unwrap();
+        assert_eq!(result.status, "update_available");
+        assert_eq!(result.changed_files, 1);
+        assert_eq!(fs::read(root.join("BioGame/test.bin")).unwrap(), b"old");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn modified_source_requires_repair_instead_of_incremental_update() {
+        let root = temp_dir("repair");
+        fs::create_dir_all(root.join("BioGame")).unwrap();
+        fs::write(root.join("BioGame/test.bin"), b"user-modified").unwrap();
+        let result = detect_update(&root, "1.0", &manifest(b"old", b"new")).unwrap();
+        assert_eq!(result.status, "needs_repair");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn applies_only_approved_hash_verified_payloads() {
+        let root = temp_dir("apply");
+        let payload = temp_dir("payload");
+        fs::create_dir_all(root.join("BioGame")).unwrap();
+        fs::create_dir_all(payload.join("files")).unwrap();
+        fs::write(root.join("BioGame/test.bin"), b"old").unwrap();
+        fs::write(payload.join("files/test.bin"), b"new").unwrap();
+        let json = manifest(b"old", b"new");
+        assert!(apply_update(&root, &payload, "1.0", &json, false).is_err());
+        assert_eq!(fs::read(root.join("BioGame/test.bin")).unwrap(), b"old");
+        let result = apply_update(&root, &payload, "1.0", &json, true).unwrap();
+        assert_eq!(result.status, "up_to_date");
+        assert_eq!(fs::read(root.join("BioGame/test.bin")).unwrap(), b"new");
+        assert_eq!(fs::read_to_string(root.join(".ferrum-lmp-version")).unwrap().trim(), "1.1");
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(payload).unwrap();
+    }
+
+    #[test]
+    fn rejects_traversal_and_invalid_manifest_hashes() {
+        let json = serde_json::json!({
+            "schema_version": 1,
+            "product": "mass-effect-legendary-edition-multiplayer",
+            "from_version": "1.0",
+            "to_version": "1.1",
+            "files": [{
+                "path": "../outside",
+                "source_sha256": null,
+                "target_sha256": "bad",
+                "payload_path": "payload.bin",
+                "size": 1
+            }]
+        }).to_string();
+        assert!(parse_manifest(&json).is_err());
+    }
 }
