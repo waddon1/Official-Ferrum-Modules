@@ -575,6 +575,54 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    fn vanilla_record(bytes: &[u8]) -> VanillaFileRecord {
+        use md5::{Digest, Md5};
+        VanillaFileRecord { size: bytes.len() as u64, md5: format!("{:x}", Md5::digest(bytes)) }
+    }
+
+    #[test]
+    fn resolves_backup_sources_and_stages_the_verified_backup_bytes() {
+        let root=temp();
+        let game=root.join("game");
+        let backup=root.join("backup");
+        let staging=root.join("staging");
+        fs::create_dir_all(game.join("Cooked")).unwrap();
+        fs::create_dir_all(backup.join("Cooked")).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(game.join("Cooked/Core.pcc"),b"modified").unwrap();
+        fs::write(backup.join("Cooked/Core.pcc"),b"vanilla").unwrap();
+        let manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec!["Core.pcc".into()]);
+        let plan=CopyPlan::build(&game,&[manifest], |_| true).unwrap();
+        let mut database=VanillaDatabase::default();
+        database.insert("Cooked/Core.pcc",vanilla_record(b"vanilla")).unwrap();
+        let resolved=resolve_copy_sources(&plan,&game,Some(&backup),&database,&[],b"").unwrap();
+        assert_eq!(resolved.copies.len(),1);
+        assert_eq!(resolved.copies[0].source_origin,VanillaSourceOrigin::Backup);
+        stage_resolved_copies(&staging,&game,Some(&backup),&resolved.copies).unwrap();
+        assert_eq!(fs::read(staging.join("BioGame/CookedPCConsole/Core.pcc")).unwrap(),b"vanilla");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn resolved_staging_strips_verified_mem_marker() {
+        let root=temp();
+        let game=root.join("game");
+        let staging=root.join("staging");
+        fs::create_dir_all(game.join("Cooked")).unwrap();
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(game.join("Cooked/Core.pcc"),b"vanillaMEM!").unwrap();
+        let manifest=CopyManifest::new("Cooked","BioGame/CookedPCConsole",vec!["Core.pcc".into()]);
+        let plan=CopyPlan::build(&game,&[manifest], |_| true).unwrap();
+        let mut database=VanillaDatabase::default();
+        database.insert("Cooked/Core.pcc",vanilla_record(b"vanilla")).unwrap();
+        let resolved=resolve_copy_sources(&plan,&game,None,&database,&[],b"MEM!").unwrap();
+        assert_eq!(resolved.copies[0].source_origin,VanillaSourceOrigin::GameWithoutMemMarker);
+        assert_eq!(resolved.copies[0].source_length,7);
+        stage_resolved_copies(&staging,&game,None,&resolved.copies).unwrap();
+        assert_eq!(fs::read(staging.join("BioGame/CookedPCConsole/Core.pcc")).unwrap(),b"vanilla");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn stages_copy_without_touching_source_and_refuses_overwrite() {
         let root=temp(); let src=root.join("src"); let dst=root.join("dst"); fs::create_dir_all(&src).unwrap(); fs::create_dir_all(&dst).unwrap();
