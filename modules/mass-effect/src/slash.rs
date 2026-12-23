@@ -137,7 +137,7 @@ fn valid_sha256(value: &str) -> bool { value.len() == 64 && value.bytes().all(|b
 /// come from payload_root; all other sources come from game_root. Game files
 /// are read-only. Each output is verified before atomic publication in staging.
 pub fn execute_raw_builds(builds: &[SlashBuild], payload_root: &Path, game_root: &Path, staging_root: &Path) -> Result<Vec<SlashBuildResult>, String> {
-    execute_raw_builds_with_source_roots(builds, payload_root, game_root, staging_root, None)
+    execute_raw_builds_with_source_roots(builds, payload_root, game_root, staging_root, None, None)
 }
 
 /// Assemble post-install builds using ModInstaller outputs from staging and
@@ -151,7 +151,31 @@ pub fn execute_scheduled_raw_builds(
     staging_root: &Path,
 ) -> Result<Vec<SlashBuildResult>, String> {
     execute_raw_builds_with_source_roots(
-        builds, payload_root, vanilla_root, staging_root, Some(staging_source_paths),
+        builds, payload_root, vanilla_root, staging_root, Some(staging_source_paths), None,
+    )
+}
+
+/// A source file resolved by the MD5T/backup resolver. Its effective size
+/// excludes a verified trailing MEM marker when one was stripped logically.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlashVanillaSource {
+    pub root: std::path::PathBuf,
+    pub path: std::path::PathBuf,
+    pub effective_size: u64,
+}
+
+/// Execute post-install builds using the exact source roots selected by
+/// CopyManifest resolution, including backup fallback and bounded MEM files.
+pub fn execute_scheduled_raw_builds_with_sources(
+    builds: &[SlashBuild],
+    payload_root: &Path,
+    mod_output_paths: &std::collections::HashSet<String>,
+    vanilla_sources: &std::collections::HashMap<String, SlashVanillaSource>,
+    staging_root: &Path,
+) -> Result<Vec<SlashBuildResult>, String> {
+    execute_raw_builds_with_source_roots(
+        builds, payload_root, staging_root, staging_root,
+        Some(mod_output_paths), Some(vanilla_sources),
     )
 }
 
@@ -161,6 +185,7 @@ fn execute_raw_builds_with_source_roots(
     game_root: &Path,
     staging_root: &Path,
     staging_source_paths: Option<&std::collections::HashSet<String>>,
+    vanilla_source_overrides: Option<&std::collections::HashMap<String, SlashVanillaSource>>,
 ) -> Result<Vec<SlashBuildResult>, String> {
     let meta = fs::symlink_metadata(staging_root).map_err(|e| format!("cannot inspect staging root: {e}"))?;
     if meta.file_type().is_symlink() || !meta.is_dir() { return Err("staging root must be an existing real directory".into()); }
@@ -185,18 +210,28 @@ fn execute_raw_builds_with_source_roots(
         let outcome = (|| -> Result<SlashBuildResult, String> {
             for segment in &build.segments {
                 let source = &build.sources[segment.source_index];
-                let root = if source.payload {
-                    payload_root
-                } else if staging_source_paths.is_some_and(|paths| {
-                    paths.contains(&source.filename.replace('\\', "/").to_ascii_lowercase())
-                }) {
-                    staging_root
+                let source_key = source.filename.replace('\\', "/").to_ascii_lowercase();
+                let (path, allow_trailing_bytes) = if source.payload {
+                    (checked_path(payload_root, &source.filename, true)?, false)
+                } else if staging_source_paths.is_some_and(|paths| paths.contains(&source_key)) {
+                    (checked_path(staging_root, &source.filename, true)?, false)
+                } else if let Some(resolved) = vanilla_source_overrides.and_then(|sources| sources.get(&source_key)) {
+                    if resolved.effective_size != source.size {
+                        return Err(format!("slash source {} effective size differs from its resolved vanilla size", source.filename));
+                    }
+                    let relative = resolved.path.to_string_lossy();
+                    (checked_path(&resolved.root, &relative, true)?, true)
+                } else if vanilla_source_overrides.is_some() {
+                    return Err(format!("slash source {} has no resolved vanilla source mapping", source.filename));
                 } else {
-                    game_root
+                    (checked_path(game_root, &source.filename, true)?, false)
                 };
-                let path = checked_path(root, &source.filename, true)?;
                 let metadata = fs::metadata(&path).map_err(|e| e.to_string())?;
-                if metadata.len() != source.size { return Err(format!("slash source {} size mismatch", source.filename)); }
+                if (allow_trailing_bytes && metadata.len() < source.size)
+                    || (!allow_trailing_bytes && metadata.len() != source.size)
+                {
+                    return Err(format!("slash source {} size mismatch", source.filename));
+                }
                 let mut input = File::open(&path).map_err(|e| format!("cannot open slash source: {e}"))?;
                 input.seek(SeekFrom::Start(segment.offset)).map_err(|e| e.to_string())?;
                 let mut remaining = segment.length;
