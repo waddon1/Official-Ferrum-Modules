@@ -7,6 +7,7 @@
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeSet,
     env,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -19,7 +20,7 @@ use zip::ZipArchive;
 static TEMP_ID: AtomicU64 = AtomicU64::new(1);
 const MAX_MODDESC_BYTES: u64 = 2 * 1024 * 1024;
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PackageComponent {
     pub kind: String,
     pub name: String,
@@ -27,7 +28,7 @@ pub struct PackageComponent {
     pub descriptor_path: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PackageInspection {
     pub status: String,
     pub source_path: String,
@@ -185,6 +186,7 @@ fn parse_descriptor(text: &str, descriptor_path: &str) -> PackageComponent {
 
 fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, Vec<PackageComponent>, bool, bool), String> {
     let mut entries = Vec::new();
+    let mut seen_paths = BTreeSet::new();
     let mut components = Vec::new();
     let mut milan_delta = false;
     let mut slash_manifest = false;
@@ -195,6 +197,9 @@ fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, V
                 .map_err(|e| format!("cannot open 7z archive: {e}"))?;
             for entry in &archive.archive().files {
                 let safe = validate_entry_path(entry.name())?;
+                if !seen_paths.insert(safe.to_ascii_lowercase()) {
+                    return Err(format!("archive contains duplicate case-insensitive entry paths: {}", entry.name()));
+                }
                 if entry.is_anti_item() {
                     return Err(format!("archive contains an unsupported anti-item entry: {}", entry.name()));
                 }
@@ -229,6 +234,9 @@ fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, V
             for index in 0..archive.len() {
                 let entry = archive.by_index(index).map_err(|e| format!("cannot read ZIP entry {index}: {e}"))?;
                 let safe = validate_entry_path(entry.name())?;
+                if !seen_paths.insert(safe.to_ascii_lowercase()) {
+                    return Err(format!("archive contains duplicate case-insensitive entry paths: {}", entry.name()));
+                }
                 let is_symlink = entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000);
                 if is_symlink { return Err(format!("archive contains a symbolic link: {}", entry.name())); }
                 let is_directory = entry.is_dir();
@@ -353,6 +361,20 @@ pub fn import(path: &Path) -> Result<PackageImport, String> {
         return Err("source archive changed while it was being imported".into());
     }
     let sha256 = format!("{:x}", hasher.finalize());
+    let (mut copied_inspection, copied_format) = match build_inspection(&temp_path) {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = fs::remove_file(&temp_path);
+            return Err(format!("copied archive failed re-inspection: {error}"));
+        }
+    };
+    if copied_format != format
+        || copied_inspection.components != inspection.components
+        || copied_inspection.archive_size != inspection.archive_size {
+        let _ = fs::remove_file(&temp_path);
+        return Err("archive contents changed between inspection and import".into());
+    }
+    copied_inspection.source_path = source.display().to_string();
     let final_dir = root.join(&sha256);
     fs::create_dir_all(&final_dir).map_err(|e| {
         let _ = fs::remove_file(&temp_path);
@@ -389,7 +411,7 @@ pub fn import(path: &Path) -> Result<PackageImport, String> {
         false
     };
     Ok(PackageImport {
-        inspection,
+        inspection: copied_inspection,
         sha256,
         stored_path: stored_path.display().to_string(),
         deduplicated,
