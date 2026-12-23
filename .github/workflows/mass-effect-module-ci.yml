@@ -43,6 +43,8 @@ jobs:
           echo "FERRUM_TEST_BINK_ENHANCED_PATH=$RUNNER_TEMP/bink2w64_enhanced.dll" >> "$GITHUB_ENV"
           echo "FERRUM_TEST_MILAN_HOST_PATH=$RUNNER_TEMP/LMPMilanHost-v25.0.asi" >> "$GITHUB_ENV"
           echo "FERRUM_TEST_VC145_PATH=$RUNNER_TEMP/vc145.zip" >> "$GITHUB_ENV"
+          echo "FERRUM_VDB2_MD5_FIXTURE_PATH=$RUNNER_TEMP/vdb2-md5.bin" >> "$GITHUB_ENV"
+          echo "FERRUM_VDB2_SHA256_FIXTURE_PATH=$RUNNER_TEMP/vdb2-sha256.bin" >> "$GITHUB_ENV"
           echo "VC145 runtime archive contents:"
           unzip -Z1 "$RUNNER_TEMP/vc145.zip"
       - uses: dtolnay/rust-toolchain@stable
@@ -65,6 +67,10 @@ jobs:
         run: bash tools/lec-bridge/prepare-lec.sh
       - name: Publish self-contained LEC bridge
         run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r win-x64 --self-contained true -o /tmp/ferrum-lec-bridge
+      - name: Verify Rust VDB2 output with pinned LEC
+        run: |
+          dotnet /tmp/ferrum-lec-bridge/Ferrum.LecBridge.dll vdb2-verify --input "$RUNNER_TEMP/vdb2-md5.bin"
+          dotnet /tmp/ferrum-lec-bridge/Ferrum.LecBridge.dll vdb2-verify --input "$RUNNER_TEMP/vdb2-sha256.bin"
       - name: Assemble Ferrum module package
         run: |
           mkdir -p dist/mass-effect/bin dist/mass-effect/share/licenses
