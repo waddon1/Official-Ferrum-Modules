@@ -14,6 +14,7 @@ pub mod licensee;
 pub mod delta_executor;
 pub mod copy_manifest;
 pub mod upstream_manifest;
+pub mod mod_installer;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
