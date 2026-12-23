@@ -411,6 +411,15 @@ mod tests {
         fs::remove_dir_all(payload).unwrap();
     }
 
+
+    #[test]
+    fn refuses_update_without_a_direct_version_path() {
+        let root = temp_dir("unsupported-path");
+        let result = detect_update(&root, "0.8", &manifest(b"old", b"new")).unwrap();
+        assert_eq!(result.status, "unsupported_update_path");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn rejects_traversal_and_invalid_manifest_hashes() {
         let json = serde_json::json!({
