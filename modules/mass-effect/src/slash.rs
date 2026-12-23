@@ -303,6 +303,32 @@ pub fn verify_slash_final_files(files: &[SlashFinalFile], game_root: &Path) -> R
     Ok(results)
 }
 
+fn verify_optional_final_md5(
+    files: &[crate::install_plan::FinalFileExpectation],
+    root: &Path,
+) -> Result<(), String> {
+    for file in files {
+        let Some(expected) = &file.md5 else { continue; };
+        if expected.len() != 32 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(format!("invalid final-file MD5 metadata for {}", file.filename));
+        }
+        let path = checked_path(root, &file.filename, true)?;
+        let mut input = File::open(&path).map_err(|e| format!("cannot open final file for MD5 verification: {e}"))?;
+        let mut hasher = Md5::new();
+        let mut buffer = [0u8; 65536];
+        loop {
+            let count = input.read(&mut buffer).map_err(|e| format!("cannot hash final file {}: {e}", file.filename))?;
+            if count == 0 { break; }
+            hasher.update(&buffer[..count]);
+        }
+        let actual = format!("{:x}", hasher.finalize());
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(format!("final-file MD5 mismatch for {}", file.filename));
+        }
+    }
+    Ok(())
+}
+
 /// Execute typed Milan slash operations with an LEC-compatible package codec.
 /// Package patches follow upstream PatchPackage semantics: verify the on-disk
 /// source, decompress, verify and patch the decompressed stream, then re-save
@@ -439,7 +465,9 @@ pub fn execute_supported_slash_operations_with_package_codec<C: crate::installer
     let expected = final_files.iter().map(|file| SlashFinalFile {
         filename: file.filename.clone(), size: file.size, sha256: file.sha256.clone(),
     }).collect::<Vec<_>>();
-    verify_slash_final_files(&expected, staging_root)
+    let verified = verify_slash_final_files(&expected, staging_root)?;
+    verify_optional_final_md5(final_files, staging_root)?;
+    Ok(verified)
 }
 
 fn hash_bytes(bytes: &[u8]) -> (u64, String) {
@@ -526,23 +554,7 @@ pub fn execute_supported_raw_slash_operations(
         sha256: file.sha256.clone(),
     }).collect::<Vec<_>>();
     let verified = verify_slash_final_files(&expected, staging_root)?;
-    for file in final_files {
-        if let Some(expected_md5) = &file.md5 {
-            let path = checked_path(staging_root, &file.filename, true)?;
-            let mut input = File::open(&path).map_err(|e| format!("cannot open final file for MD5 verification: {e}"))?;
-            let mut hasher = Md5::new();
-            let mut buffer = [0u8; 65536];
-            loop {
-                let count = input.read(&mut buffer).map_err(|e| format!("cannot hash final file {}: {e}", file.filename))?;
-                if count == 0 { break; }
-                hasher.update(&buffer[..count]);
-            }
-            let actual = format!("{:x}", hasher.finalize());
-            if !actual.eq_ignore_ascii_case(expected_md5) {
-                return Err(format!("final-file MD5 mismatch for {}", file.filename));
-            }
-        }
-    }
+    verify_optional_final_md5(final_files, staging_root)?;
     Ok(verified)
 }
 
