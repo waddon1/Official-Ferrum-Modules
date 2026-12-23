@@ -1,0 +1,361 @@
+//! Project Milan manifest preflight.
+//!
+//! This module intentionally performs no game-directory writes. It verifies
+//! the signed MilanDelta and slash manifests and rejects unsafe paths before
+//! a later install-plan builder is allowed to inspect or stage game files.
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    fs,
+    path::{Component, Path, PathBuf},
+};
+
+const MILAN_DELTA_VERSION_LEGACY: f64 = 0.1;
+const MILAN_DELTA_VERSION: f64 = 0.2;
+const MILAN_SLASH_VERSION: f64 = 0.3;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct MilanDeltaSignableBody {
+    milan: bool,
+    version: f64,
+    deltas: Vec<MilanDeltaEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct MilanDeltaManifest {
+    #[serde(flatten)]
+    body: MilanDeltaSignableBody,
+    signature: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct MilanDeltaEntry {
+    comment: Option<String>,
+    filename: String,
+    delta: String,
+    sourcesize: u64,
+    sourcehash: String,
+    destsize: u64,
+    desthash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    format: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct MilanSlashSignableBody {
+    milanslash: bool,
+    version: f64,
+    builds: Vec<SlashBuild>,
+    patches: Vec<SlashPatch>,
+    deletions: Vec<SlashDeletion>,
+    finalfiles: Vec<SlashFinalFile>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct MilanSlashManifest {
+    #[serde(flatten)]
+    body: MilanSlashSignableBody,
+    signature: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct SlashBuild {
+    filename: String,
+    sources: Vec<SlashSource>,
+    segments: Vec<[i64; 3]>,
+    destsize: u64,
+    desthash: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct SlashSource {
+    filename: String,
+    #[serde(default)]
+    payload: bool,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct SlashPatch {
+    comment: Option<String>,
+    filename: String,
+    delta: String,
+    mode: String,
+    #[serde(default)]
+    compressed: bool,
+    sourcefilesize: u64,
+    sourcefilehash: String,
+    sourcesize: u64,
+    sourcehash: String,
+    destsize: u64,
+    desthash: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct SlashDeletion {
+    comment: Option<String>,
+    filename: String,
+    size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct SlashFinalFile {
+    filename: String,
+    size: u64,
+    hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    md5: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct ManifestPreflight {
+    pub delta_version: f64,
+    pub delta_count: usize,
+    pub slash_version: f64,
+    pub slash_build_count: usize,
+    pub slash_patch_count: usize,
+    pub slash_deletion_count: usize,
+    pub final_file_count: usize,
+    pub verified_delta_files: usize,
+    pub verified_slash_payloads: usize,
+    pub verified_slash_deltas: usize,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn valid_hex(value: &str, length: usize) -> bool {
+    value.len() == length && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn read_json(path: &Path, label: &str) -> Result<Vec<u8>, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot inspect {label} {}: {e}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!("{label} must be a regular file: {}", path.display()));
+    }
+    if metadata.len() > 64 * 1024 * 1024 {
+        return Err(format!("{label} exceeds the 64 MiB safety limit"));
+    }
+    fs::read(path).map_err(|e| format!("cannot read {label} {}: {e}", path.display()))
+}
+
+fn verify_signature<T: Serialize>(body: &T, signature: &str, label: &str) -> Result<(), String> {
+    let bytes = serde_json::to_vec(body)
+        .map_err(|e| format!("cannot serialize {label} signed body: {e}"))?;
+    let expected = sha256_hex(&bytes);
+    if !expected.eq_ignore_ascii_case(signature) {
+        return Err(format!("{label} signature mismatch: expected {expected}, found {signature}"));
+    }
+    Ok(())
+}
+
+/// Validates an upstream manifest path and returns its normalized relative path.
+/// Both slash styles are accepted as separators, but absolute paths, drive
+/// prefixes, traversal, empty segments and NULs are rejected.
+pub fn validate_manifest_path(raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.contains('\0') {
+        return Err("manifest path is empty or contains NUL".into());
+    }
+    let normalized = raw.replace('\\', "/");
+    if normalized.starts_with('/')
+        || normalized.starts_with("//")
+        || normalized.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.contains(':'))
+    {
+        return Err(format!("unsafe manifest path: {raw}"));
+    }
+    let path = Path::new(&normalized);
+    if path.components().any(|part| !matches!(part, Component::Normal(_))) {
+        return Err(format!("unsafe manifest path: {raw}"));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn checked_file(root: &Path, relative: &str, label: &str, expected_size: Option<u64>) -> Result<(), String> {
+    let rel = validate_manifest_path(relative)?;
+    let path = root.join(rel);
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|e| format!("{label} is missing or unreadable ({relative}): {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(format!("{label} is not a regular file: {relative}"));
+    }
+    if let Some(expected) = expected_size {
+        if metadata.len() != expected {
+            return Err(format!("{label} size mismatch for {relative}: expected {expected}, found {}", metadata.len()));
+        }
+    }
+    Ok(())
+}
+
+fn validate_unique_output(path: &str, outputs: &mut HashSet<String>) -> Result<(), String> {
+    validate_manifest_path(path)?;
+    let key = path.replace('\\', "/").to_ascii_lowercase();
+    if !outputs.insert(key) {
+        return Err(format!("slash manifest writes the same path more than once: {path}"));
+    }
+    Ok(())
+}
+
+/// Verify the signed Project Milan manifests and every referenced patch/payload
+/// file. This is a read-only preflight; it does not inspect or modify the game.
+pub fn preflight_milan_delta(milan_delta_root: &Path) -> Result<ManifestPreflight, String> {
+    let delta_path = milan_delta_root.join("manifest.json");
+    let slash_path = milan_delta_root.join("slash.json");
+
+    let delta_bytes = read_json(&delta_path, "MilanDelta manifest")?;
+    let delta: MilanDeltaManifest = serde_json::from_slice(&delta_bytes)
+        .map_err(|e| format!("cannot parse MilanDelta manifest: {e}"))?;
+    if !delta.body.milan {
+        return Err("MilanDelta manifest does not declare milan=true".into());
+    }
+    if delta.body.version != MILAN_DELTA_VERSION && delta.body.version != MILAN_DELTA_VERSION_LEGACY {
+        return Err(format!("unsupported MilanDelta manifest version {}; supported versions are 0.1 and 0.2", delta.body.version));
+    }
+    verify_signature(&delta.body, &delta.signature, "MilanDelta manifest")?;
+
+    let mut delta_outputs = HashSet::new();
+    for entry in &delta.body.deltas {
+        validate_unique_output(&entry.filename, &mut delta_outputs)?;
+        let delta_rel = validate_manifest_path(&entry.delta)?;
+        let delta_file = milan_delta_root.join(delta_rel);
+        let metadata = fs::symlink_metadata(&delta_file)
+            .map_err(|e| format!("MilanDelta patch {} is missing: {e}", entry.delta))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(format!("MilanDelta patch is not a regular file: {}", entry.delta));
+        }
+        if entry.sourcesize == 0 || entry.destsize == 0
+            || !valid_hex(&entry.sourcehash, 64) || !valid_hex(&entry.desthash, 64)
+        {
+            return Err(format!("MilanDelta entry {} has invalid size/hash metadata", entry.filename));
+        }
+        if let Some(format) = &entry.format {
+            if format != "tlk-xml" || !entry.filename.to_ascii_lowercase().ends_with(".tlk") {
+                return Err(format!("MilanDelta entry {} has unsupported preprocessing format {format}", entry.filename));
+            }
+        }
+    }
+
+    let slash_bytes = read_json(&slash_path, "Milan slash manifest")?;
+    let slash: MilanSlashManifest = serde_json::from_slice(&slash_bytes)
+        .map_err(|e| format!("cannot parse Milan slash manifest: {e}"))?;
+    if !slash.body.milanslash {
+        return Err("Milan slash manifest does not declare milanslash=true".into());
+    }
+    if slash.body.version != MILAN_SLASH_VERSION {
+        return Err(format!("unsupported Milan slash manifest version {}; expected 0.3", slash.body.version));
+    }
+    verify_signature(&slash.body, &slash.signature, "Milan slash manifest")?;
+
+    let mut outputs = HashSet::new();
+    let mut verified_payloads = 0usize;
+    let mut verified_slash_deltas = 0usize;
+    for build in &slash.body.builds {
+        validate_unique_output(&build.filename, &mut outputs)?;
+        if build.sources.is_empty() {
+            return Err(format!("slash build {} has no sources", build.filename));
+        }
+        for source in &build.sources {
+            validate_manifest_path(&source.filename)?;
+            if source.payload {
+                checked_file(milan_delta_root, &source.filename, "slash payload", Some(source.size))?;
+                verified_payloads += 1;
+            }
+        }
+        let mut total = 0u64;
+        for segment in &build.segments {
+            let [source_index, offset, length] = *segment;
+            if source_index < 0 || source_index as usize >= build.sources.len()
+                || offset < 0 || length <= 0
+            {
+                return Err(format!("slash build {} contains an invalid [source, offset, length] segment", build.filename));
+            }
+            let source_size = build.sources[source_index as usize].size;
+            let end = (offset as u64).checked_add(length as u64)
+                .ok_or_else(|| format!("slash build {} segment overflows", build.filename))?;
+            if end > source_size {
+                return Err(format!("slash build {} segment exceeds source {}", build.filename, build.sources[source_index as usize].filename));
+            }
+            total = total.checked_add(length as u64)
+                .ok_or_else(|| format!("slash build {} output size overflows", build.filename))?;
+        }
+        if total != build.destsize || !valid_hex(&build.desthash, 64) {
+            return Err(format!("slash build {} has inconsistent output size/hash metadata", build.filename));
+        }
+    }
+    for patch in &slash.body.patches {
+        validate_unique_output(&patch.filename, &mut outputs)?;
+        if patch.mode != "package" && patch.mode != "raw" {
+            return Err(format!("slash patch {} has unsupported mode {}", patch.filename, patch.mode));
+        }
+        validate_manifest_path(&patch.filename)?;
+        let delta_rel = validate_manifest_path(&patch.delta)?;
+        let delta_file = milan_delta_root.join(delta_rel);
+        let metadata = fs::symlink_metadata(&delta_file)
+            .map_err(|e| format!("slash patch {} is missing: {e}", patch.delta))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(format!("slash patch is not a regular file: {}", patch.delta));
+        }
+        if patch.sourcefilesize == 0 || patch.sourcesize == 0 || patch.destsize == 0
+            || !valid_hex(&patch.sourcefilehash, 64) || !valid_hex(&patch.sourcehash, 64) || !valid_hex(&patch.desthash, 64)
+        {
+            return Err(format!("slash patch {} has invalid size/hash metadata", patch.filename));
+        }
+        verified_slash_deltas += 1;
+    }
+    for deletion in &slash.body.deletions {
+        validate_manifest_path(&deletion.filename)?;
+        let key = deletion.filename.replace('\\', "/").to_ascii_lowercase();
+        if outputs.contains(&key) {
+            return Err(format!("slash manifest both writes and deletes {}", deletion.filename));
+        }
+    }
+    let mut final_paths = HashSet::new();
+    for file in &slash.body.finalfiles {
+        validate_manifest_path(&file.filename)?;
+        let key = file.filename.replace('\\', "/").to_ascii_lowercase();
+        if !final_paths.insert(key) {
+            return Err(format!("slash finalfiles contains a case-insensitive duplicate: {}", file.filename));
+        }
+        if !valid_hex(&file.hash, 64) || file.size == 0 {
+            return Err(format!("slash finalfiles entry {} has invalid size/hash metadata", file.filename));
+        }
+        if let Some(md5) = &file.md5 {
+            if !valid_hex(md5, 32) {
+                return Err(format!("slash finalfiles entry {} has invalid MD5 metadata", file.filename));
+            }
+        }
+    }
+
+    Ok(ManifestPreflight {
+        delta_version: delta.body.version,
+        delta_count: delta.body.deltas.len(),
+        slash_version: slash.body.version,
+        slash_build_count: slash.body.builds.len(),
+        slash_patch_count: slash.body.patches.len(),
+        slash_deletion_count: slash.body.deletions.len(),
+        final_file_count: slash.body.finalfiles.len(),
+        verified_delta_files: delta.body.deltas.len(),
+        verified_slash_payloads: verified_payloads,
+        verified_slash_deltas,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_absolute_traversal_drive_and_empty_segments() {
+        for path in ["/etc/passwd", "../outside", "a/../../outside", "C:/Windows/x", "a//b", "a/./b"] {
+            assert!(validate_manifest_path(path).is_err(), "accepted {path}");
+        }
+    }
+
+    #[test]
+    fn accepts_normal_windows_and_unix_relative_paths() {
+        assert_eq!(validate_manifest_path("BioGame\\CookedPCConsole\\Core.pcc").unwrap(), PathBuf::from("BioGame/CookedPCConsole/Core.pcc"));
+        assert_eq!(validate_manifest_path("BioGame/CookedPCConsole/Core.pcc").unwrap(), PathBuf::from("BioGame/CookedPCConsole/Core.pcc"));
+    }
+}
