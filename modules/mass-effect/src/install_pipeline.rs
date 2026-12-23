@@ -718,7 +718,7 @@ mod tests {
             project_milan_mod_installer: true,
             linker_patch_merge: true,
             autotoc: true,
-            bink_bypass: true,
+            lmp_native_support: true,
         }
     }
 
