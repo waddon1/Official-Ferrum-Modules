@@ -3,20 +3,21 @@
   "id": "io.github.waddon1.mass-effect",
   "name": "Mass Effect Legendary Edition",
   "version": "0.1.0",
-  "description": "Mass Effect Legendary Edition Multiplayer management for Ferrum.",
+  "description": "Linux-only Mass Effect Legendary Edition Multiplayer management for Ferrum.",
   "protocol": {
     "major": 1,
     "min_minor": 0,
     "max_minor": 0
   },
-  "platforms": ["linux-x86_64", "windows-x86_64"],
+  "platforms": ["linux-x86_64"],
   "capabilities": [
     "module.ui.describe",
-    "mass_effect.install.inspect_existing"
+    "mass_effect.install.inspect_existing",
+    "mass_effect.install.discover_steam"
   ],
   "permissions": {
     "filesystem": {
-      "read": ["user-selected-game-installation"],
+      "read": ["steam-library-folders", "steam-app-manifest", "mass-effect-game-installation", "proton-compatibility-prefix"],
       "write": []
     },
     "network": []
