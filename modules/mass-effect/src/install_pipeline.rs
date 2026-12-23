@@ -307,6 +307,21 @@ pub fn prepare_project_milan_install_schedule(
     Ok((mod_plan, schedule))
 }
 
+/// Preferred preflight entry point: derive ModOutputs from the actual
+/// archive, then validate slash operations against the already-resolved
+/// CopyManifest sources and MilanDelta modifications.
+pub fn prepare_project_milan_install_schedule_for_plan(
+    archive_path: &Path,
+    plan: &MilanInstallPlan,
+    resolved_copies: &crate::copy_manifest::ResolvedCopyPlan,
+) -> Result<(crate::mod_installer::ModInstallPlan, crate::install_plan::SlashExecutionSchedule), String> {
+    let mod_plan = crate::archive::inspect_project_milan_mod_archive(archive_path)?;
+    let schedule = crate::install_plan::schedule_slash_operations_for_install(
+        plan, resolved_copies, &mod_plan.mod_outputs,
+    )?;
+    Ok((mod_plan, schedule))
+}
+
 /// Convenience variant that derives the vanilla-file inventory directly
 /// from the loaded MD5T database.
 pub fn prepare_project_milan_install_schedule_from_database(
