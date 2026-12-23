@@ -714,7 +714,9 @@ pub(crate) fn install_project_milan_mod(
             .ok_or_else(|| format!("Project Milan splash source disappeared: {splash}"))?;
         let key = splash.replace('\\', "/").to_ascii_lowercase();
         if wanted.insert(key.clone(), WantedOutput {
-            destination: "BioGame/Splash/PC/splash.bmp".into(),
+            // Stage the splash separately and publish it only after all
+            // ModInstaller files and their callbacks have completed.
+            destination: ".ferrum-splash-staged.bmp".into(),
             size: entry.size,
             is_splash: true,
         }).is_some() {
@@ -723,6 +725,7 @@ pub(crate) fn install_project_milan_mod(
     }
 
     let mut installed = 0usize;
+    let splash_installed = plan.splash_source_path.is_some();
     match format {
         ArchiveFormat::SevenZip => {
             let mut archive = ArchiveReader::open(&canonical, Password::empty())
@@ -783,13 +786,28 @@ pub(crate) fn install_project_milan_mod(
         }
     }
 
+    if splash_installed {
+        let staged_splash = staging_root.join(".ferrum-splash-staged.bmp");
+        let staged_metadata = fs::symlink_metadata(&staged_splash)
+            .map_err(|e| format!("cannot inspect staged Project Milan splash: {e}"))?;
+        if staged_metadata.file_type().is_symlink() || !staged_metadata.is_file() {
+            return Err("staged Project Milan splash must be a regular file".into());
+        }
+        let destination = checked_install_destination(staging_root, "BioGame/Splash/PC/splash.bmp")?;
+        if fs::symlink_metadata(&destination).is_ok() {
+            return Err("Project Milan splash destination already exists".into());
+        }
+        fs::rename(&staged_splash, &destination)
+            .map_err(|e| format!("cannot publish Project Milan splash asset: {e}"))?;
+    }
+
     let mut mod_outputs: Vec<String> = plan.mod_outputs.into_iter().collect();
     mod_outputs.sort();
     Ok(ProjectMilanInstallResult {
         mod_name: plan.mod_name,
         mod_version: plan.mod_version,
         installed_file_count: installed,
-        splash_installed: plan.splash_source_path.is_some(),
+        splash_installed,
         mod_outputs,
     })
 }
