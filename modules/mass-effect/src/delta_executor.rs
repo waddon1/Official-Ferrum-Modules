@@ -297,6 +297,21 @@ mod tests {
     }
 
     #[test]
+    fn resolves_all_vanilla_inputs_before_writing_any_output() {
+        let root=root("all-inputs"); let game=root.join("game"); let payload=root.join("payload"); let stage=root.join("stage");
+        fs::create_dir_all(game.join("BioGame")).unwrap(); fs::create_dir_all(payload.join("patches")).unwrap(); fs::create_dir_all(&stage).unwrap();
+        fs::write(game.join("BioGame/present.bin"),b"abc").unwrap();
+        fs::write(payload.join("patches/test.jpd"),[0xA7,0xA6,b'x',b'y',b'z']).unwrap();
+        let ops=vec![
+            operation("BioGame/present.bin",b"abc",b"xyz"),
+            operation("BioGame/missing.bin",b"abc",b"xyz"),
+        ];
+        assert!(execute_raw_delta_operations(&ops,&game,None,&db_with("BioGame/present.bin",b"abc"),&payload,&stage,&[],b"").is_err());
+        assert_eq!(fs::read_dir(&stage).unwrap().count(),0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn refuses_unsupported_tlk_before_writing_anything() {
         let root=root("tlk"); let game=root.join("game"); let payload=root.join("payload"); let stage=root.join("stage");
         fs::create_dir_all(&game).unwrap(); fs::create_dir_all(&payload).unwrap(); fs::create_dir_all(&stage).unwrap();
