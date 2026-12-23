@@ -56,8 +56,10 @@ fn convert_package(path: &Path) -> Result<(bool, u64), String> {
     let original_len = file.metadata().map_err(|e| e.to_string())?.len();
     if original_len < 8 { return Err(format!("package is too short: {}", path.display())); }
     // Upstream RunPipeline writes the LMP licensee byte unconditionally for
-    // every .pcc under the target. SetGame's 205/206 validation is a separate
-    // helper and is not used by this bulk conversion pipeline.
+    // every .pcc under the target before inspecting its optional LECL trailer.
+    // SetGame's 205/206 validation is a separate helper.
+    file.seek(SeekFrom::Start(0x06)).map_err(|e| e.to_string())?;
+    file.write_all(&[LMP_LICENSEE_VERSION]).map_err(|e| format!("cannot write LMP licensee byte: {e}"))?;
     let mut trailer = [0u8; 4];
     file.seek(SeekFrom::End(-4)).map_err(|e| e.to_string())?;
     file.read_exact(&mut trailer).map_err(|e| e.to_string())?;
@@ -78,8 +80,6 @@ fn convert_package(path: &Path) -> Result<(bool, u64), String> {
         removed = true;
         removed_bytes = trailer_len;
     }
-    file.seek(SeekFrom::Start(0x06)).map_err(|e| e.to_string())?;
-    file.write_all(&[LMP_LICENSEE_VERSION]).map_err(|e| format!("cannot write LMP licensee byte: {e}"))?;
     file.flush().map_err(|e| e.to_string())?;
     Ok((removed, removed_bytes))
 }
