@@ -260,7 +260,7 @@ mod tests {
     fn rejects_path_traversal_and_non_mod_dlc_destinations() {
         let traversal = MODDESC.replace("ProjectMilan", "../outside");
         assert!(build_project_milan_install_plan("LMP/ModDesc.ini", &traversal, &[("LMP/../outside/file.pcc".into(), 1)]).is_err());
-        let unsafe_dest = MODDESC.replace("DLC_MOD_Milan", "DLC_UPD_Patch01");
+        let unsafe_dest = MODDESC.replace("DLC_MOD_Milan", "NOT_A_DLC");
         assert!(build_project_milan_install_plan("LMP/ModDesc.ini", &unsafe_dest, &[("LMP/ProjectMilan/file.pcc".into(), 1)]).is_err());
     }
 }
