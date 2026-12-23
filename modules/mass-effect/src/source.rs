@@ -2,7 +2,7 @@ use md5::{Digest, Md5};
 use std::{
     collections::HashMap,
     fs::{self, File},
-    io::{Read, Seek, SeekFrom},
+    io::{Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -28,6 +28,107 @@ impl VanillaDatabase {
         let key = normalize_key(relative_path).ok()?;
         self.files.get(&key).map(Vec::as_slice)
     }
+}
+
+
+struct BoundedWriter {
+    bytes: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for BoundedWriter {
+    fn write(&mut self, input: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(input.len()) > self.limit {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "vanilla database expands beyond its declared size"));
+        }
+        self.bytes.extend_from_slice(input);
+        Ok(input.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+}
+
+/// Load the official ME3Tweaks MD5T vanilla database format (including its
+/// LZMA-compressed table). The caller supplies the le3.bin asset.
+pub fn load_md5t_database(path: &Path) -> Result<VanillaDatabase, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|e| format!("cannot inspect vanilla database: {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("vanilla database must be a regular file".into());
+    }
+    if metadata.len() > 64 * 1024 * 1024 {
+        return Err("vanilla database exceeds the 64 MiB safety limit".into());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("cannot read vanilla database: {e}"))?;
+    if bytes.len() < 9 || &bytes[..4] != b"MD5T" {
+        return Err("vanilla database has an invalid MD5T header".into());
+    }
+    let declared_size = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    if declared_size == 0 || declared_size > 128 * 1024 * 1024 {
+        return Err(format!("vanilla database declares an invalid decompressed size: {declared_size}"));
+    }
+    let mut input = Cursor::new(&bytes[8..]);
+    let mut output = BoundedWriter { bytes: Vec::with_capacity(declared_size), limit: declared_size };
+    lzma_rs::lzma_decompress(&mut input, &mut output)
+        .map_err(|e| format!("cannot decompress vanilla MD5T database: {e}"))?;
+    if output.bytes.len() != declared_size {
+        return Err(format!("vanilla database decompressed size mismatch: expected {declared_size}, found {}", output.bytes.len()));
+    }
+    parse_md5t_table(&output.bytes)
+}
+
+/// Parse the uncompressed name and data tables inside an MD5T database.
+pub fn parse_md5t_table(bytes: &[u8]) -> Result<VanillaDatabase, String> {
+    let mut cursor = Cursor::new(bytes);
+    fn read_i32(cursor: &mut Cursor<&[u8]>, label: &str) -> Result<i32, String> {
+        let mut raw = [0u8; 4];
+        cursor.read_exact(&mut raw).map_err(|e| format!("truncated vanilla database while reading {label}: {e}"))?;
+        Ok(i32::from_le_bytes(raw))
+    }
+    fn read_count(cursor: &mut Cursor<&[u8]>, label: &str) -> Result<usize, String> {
+        let count = read_i32(cursor, label)?;
+        if count < 0 || count > 2_000_000 {
+            return Err(format!("vanilla database has an invalid {label}: {count}"));
+        }
+        Ok(count as usize)
+    }
+
+    let name_count = read_count(&mut cursor, "name count")?;
+    let mut names = Vec::with_capacity(name_count);
+    for _ in 0..name_count {
+        let mut raw = Vec::new();
+        loop {
+            let mut byte = [0u8; 1];
+            cursor.read_exact(&mut byte).map_err(|e| format!("truncated vanilla database name table: {e}"))?;
+            if byte[0] == 0 { break; }
+            if !byte[0].is_ascii() || raw.len() >= 32 * 1024 {
+                return Err("vanilla database contains an invalid or oversized filename".into());
+            }
+            raw.push(byte[0]);
+        }
+        let name = String::from_utf8(raw).map_err(|e| format!("invalid vanilla database filename: {e}"))?;
+        names.push(name.replace('/', "\\\\").trim_start_matches('\\\\').to_owned());
+    }
+
+    let data_count = read_count(&mut cursor, "data count")?;
+    let mut database = VanillaDatabase::default();
+    for _ in 0..data_count {
+        let index = read_i32(&mut cursor, "name index")?;
+        let size = read_i32(&mut cursor, "file size")?;
+        if index < 0 || index as usize >= names.len() || size < 0 {
+            return Err("vanilla database contains an invalid data-table entry".into());
+        }
+        let mut digest = [0u8; 16];
+        cursor.read_exact(&mut digest).map_err(|e| format!("truncated vanilla database hash table: {e}"))?;
+        let mut md5 = String::with_capacity(32);
+        for byte in digest {
+            md5.push(char::from(b"0123456789abcdef"[(byte >> 4) as usize]));
+            md5.push(char::from(b"0123456789abcdef"[(byte & 0x0f) as usize]));
+        }
+        database.insert(&names[index as usize], VanillaFileRecord { size: size as u64, md5 })?;
+    }
+    if cursor.position() != bytes.len() as u64 {
+        return Err("vanilla database contains unexpected trailing table data".into());
+    }
+    Ok(database)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,6 +290,25 @@ mod tests {
         let mut hasher = Md5::new();
         hasher.update(bytes);
         VanillaFileRecord { size: bytes.len() as u64, md5: format!("{:x}", hasher.finalize()) }
+    }
+
+
+    #[test]
+    fn parses_upstream_md5t_name_and_hash_tables() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&1i32.to_le_bytes());
+        bytes.extend_from_slice(b"BioGame\\\\Core.pcc\\0");
+        bytes.extend_from_slice(&1i32.to_le_bytes());
+        bytes.extend_from_slice(&0i32.to_le_bytes());
+        bytes.extend_from_slice(&7i32.to_le_bytes());
+        // MD5 is stored as high nibble then low nibble, matching MD5Gen.
+        let digest = [0x9a, 0x98, 0x4c, 0x0f, 0x3a, 0x1b, 0x9d, 0x5e, 0x6f, 0x7d, 0x8c, 0x9b, 0x0a, 0x1b, 0x2c, 0x3d];
+        bytes.extend_from_slice(&digest);
+        let db = parse_md5t_table(&bytes).unwrap();
+        let records = db.records("BioGame/Core.pcc").unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].size, 7);
+        assert_eq!(records[0].md5, "9a984c0f3a1b9d5e6f7d8c9b0a1b2c3d");
     }
 
     #[test]
