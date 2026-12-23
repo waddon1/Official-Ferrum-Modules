@@ -437,7 +437,7 @@ pub fn execute_project_milan_install_transactionally<C, F, G>(
 ) -> Result<(InstallCommit, crate::archive::ProjectMilanInstallResult), String>
 where
     C: crate::installer::MilanPackageCodec,
-    F: FnOnce(&Path, &MilanInstallPlan) -> Result<(), String>,
+    F: FnOnce(&Path, &MilanInstallPlan) -> Result<Vec<String>, String>,
     G: FnOnce(&Path, &MilanInstallPlan) -> Result<Vec<String>, String>,
 {
     context.plan.validate_capabilities(context.capabilities)?;
@@ -472,17 +472,18 @@ where
         context.resolved_copies,
         staging_root,
     )?;
-    finalize(staging_root, context.plan)?;
+    let finalizer_extra_files = finalize(staging_root, context.plan)?;
+    let mut allowed_extra_files = context.allowed_extra_files.to_vec();
+    allowed_extra_files.extend(finalizer_extra_files);
     crate::final_validation::verify_final_state(
         staging_root,
         &context.plan.final_files,
-        context.allowed_extra_files,
+        &allowed_extra_files,
     )?;
     // Upstream writes the vanilla database and restores user settings only
     // after final-state verification. Keep those post-verification writes in
     // a separate callback so they cannot affect the signed content comparison.
     let post_verification_files = after_verification(staging_root, context.plan)?;
-    let mut allowed_extra_files = context.allowed_extra_files.to_vec();
     allowed_extra_files.extend(post_verification_files);
     let commit = transaction.commit_verified_final_state(
         &context.plan.final_files,
