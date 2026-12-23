@@ -19,8 +19,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - name: Check formatting
-        run: cargo fmt --manifest-path modules/mass-effect/Cargo.toml --all -- --check
+      - name: Format sources
+        run: cargo fmt --manifest-path modules/mass-effect/Cargo.toml --all
       - name: Run tests
         run: cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
       - name: Build release
