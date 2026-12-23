@@ -297,6 +297,149 @@ pub fn verify_slash_final_files(files: &[SlashFinalFile], game_root: &Path) -> R
     Ok(results)
 }
 
+/// Execute typed Milan slash operations with an LEC-compatible package codec.
+/// Package patches follow upstream PatchPackage semantics: verify the on-disk
+/// source, decompress, verify and patch the decompressed stream, then re-save
+/// through the codec using the manifest's compressed flag.
+pub fn execute_supported_slash_operations_with_package_codec<C: crate::installer::MilanPackageCodec>(
+    operations: &[crate::install_plan::SlashOperation],
+    final_files: &[crate::install_plan::FinalFileExpectation],
+    codec: &C,
+    payload_root: &Path,
+    staging_root: &Path,
+) -> Result<Vec<SlashBuildResult>, String> {
+    let mut builds = Vec::new();
+    let mut raw_patches = Vec::new();
+    let mut package_patches = Vec::new();
+    let mut deletions = Vec::new();
+    let mut outputs = std::collections::HashSet::new();
+
+    // Validate every operation and source before creating any staged output.
+    for operation in operations {
+        match operation {
+            crate::install_plan::SlashOperation::Build(build) => {
+                validate_relative_path(&build.filename)?;
+                if !outputs.insert(build.filename.to_ascii_lowercase()) {
+                    return Err(format!("duplicate slash output: {}", build.filename));
+                }
+                for source in &build.sources {
+                    validate_relative_path(&source.filename)?;
+                    let root = if source.is_payload { payload_root } else { staging_root };
+                    let path = checked_path(root, &source.filename, true)?;
+                    if fs::metadata(&path).map_err(|e| e.to_string())?.len() != source.size {
+                        return Err(format!("slash build source size mismatch for {}", source.filename));
+                    }
+                }
+                builds.push(SlashBuild {
+                    filename: build.filename.clone(),
+                    sources: build.sources.iter().map(|source| SlashBuildSource {
+                        filename: source.filename.clone(), payload: source.is_payload, size: source.size,
+                    }).collect(),
+                    segments: build.segments.iter().map(|segment| SlashBuildSegment {
+                        source_index: segment.source_index, offset: segment.offset, length: segment.length,
+                    }).collect(),
+                    destination_size: build.destination_size,
+                    destination_sha256: build.destination_sha256.clone(),
+                });
+            }
+            crate::install_plan::SlashOperation::Patch(patch) => {
+                validate_relative_path(&patch.filename)?;
+                validate_relative_path(&patch.patch_path.to_string_lossy())?;
+                if !outputs.insert(patch.filename.to_ascii_lowercase()) {
+                    return Err(format!("duplicate slash output: {}", patch.filename));
+                }
+                checked_path(staging_root, &patch.filename, true)?;
+                checked_path(payload_root, &patch.patch_path.to_string_lossy(), true)?;
+                match patch.mode {
+                    crate::install_plan::SlashPatchMode::Raw => {
+                        if patch.compressed {
+                            return Err(format!("raw slash patch {} cannot request package compression", patch.filename));
+                        }
+                        raw_patches.push(SlashRawPatch {
+                            filename: patch.filename.clone(),
+                            delta: patch.patch_path.to_string_lossy().into_owned(),
+                            source_file_size: patch.source_file_size,
+                            source_file_sha256: patch.source_file_sha256.clone(),
+                            source_size: patch.verification.source_size,
+                            source_sha256: patch.verification.source_sha256.clone(),
+                            destination_size: patch.verification.destination_size,
+                            destination_sha256: patch.verification.destination_sha256.clone(),
+                        });
+                    }
+                    crate::install_plan::SlashPatchMode::Package => package_patches.push(patch.clone()),
+                }
+            }
+            crate::install_plan::SlashOperation::Delete(deletion) => {
+                validate_relative_path(&deletion.filename)?;
+                if outputs.contains(&deletion.filename.to_ascii_lowercase()) {
+                    return Err(format!("slash path is both written and deleted: {}", deletion.filename));
+                }
+                deletions.push(SlashDeletion {
+                    filename: deletion.filename.clone(), expected_size: deletion.expected_size,
+                });
+            }
+        }
+    }
+    for file in final_files { validate_relative_path(&file.filename)?; }
+
+    // Upstream operation ordering: assemble, patch, delete, verify final state.
+    execute_raw_builds(&builds, payload_root, staging_root, staging_root)?;
+    execute_raw_patches(&raw_patches, payload_root, staging_root, staging_root)?;
+
+    for patch in package_patches {
+        let source_path = checked_path(staging_root, &patch.filename, true)?;
+        let (source_size, source_hash) = hash_regular_file(&source_path)?;
+        if source_size != patch.source_file_size
+            || !source_hash.eq_ignore_ascii_case(&patch.source_file_sha256) {
+            return Err(format!("slash package source-file verification failed for {}", patch.filename));
+        }
+        let source_bytes = fs::read(&source_path)
+            .map_err(|e| format!("cannot read slash package {}: {e}", patch.filename))?;
+        let patch_path = checked_path(payload_root, &patch.patch_path.to_string_lossy(), true)?;
+        let mut patch_file = File::open(&patch_path)
+            .map_err(|e| format!("cannot open slash package patch: {e}"))?;
+        let serialized = crate::installer::apply_verified_package_patch(
+            codec,
+            &patch.filename,
+            &mut std::io::Cursor::new(source_bytes),
+            &mut patch_file,
+            &patch.verification,
+            patch.compressed,
+        )?;
+        let reopened = codec.decompress_package(&patch.filename, &serialized)?;
+        let (reopened_size, reopened_hash) = hash_bytes(&reopened);
+        if reopened_size != patch.verification.destination_size
+            || !reopened_hash.eq_ignore_ascii_case(&patch.verification.destination_sha256) {
+            return Err(format!("serialized slash package failed round-trip verification: {}", patch.filename));
+        }
+        let destination = checked_path(staging_root, &patch.filename, false)?;
+        let (temporary, mut output) = create_temporary_output(&destination, "package-patch")?;
+        let written = (|| -> Result<(), String> {
+            output.write_all(&serialized).map_err(|e| e.to_string())?;
+            output.flush().map_err(|e| e.to_string())?;
+            output.sync_all().map_err(|e| e.to_string())?;
+            drop(output);
+            let (size, _hash) = hash_regular_file(&temporary)?;
+            if size == 0 { return Err(format!("serialized slash package is empty: {}", patch.filename)); }
+            fs::rename(&temporary, &destination)
+                .map_err(|e| format!("cannot publish slash package {}: {e}", patch.filename))?;
+            Ok(())
+        })();
+        if written.is_err() { let _ = fs::remove_file(&temporary); }
+        written?;
+    }
+
+    apply_slash_deletions(&deletions, staging_root)?;
+    let expected = final_files.iter().map(|file| SlashFinalFile {
+        filename: file.filename.clone(), size: file.size, sha256: file.sha256.clone(),
+    }).collect::<Vec<_>>();
+    verify_slash_final_files(&expected, staging_root)
+}
+
+fn hash_bytes(bytes: &[u8]) -> (u64, String) {
+    (bytes.len() as u64, format!("{:x}", Sha256::digest(bytes)))
+}
+
 /// Execute the raw-file subset of a typed Milan slash plan inside an existing
 /// transaction staging tree. All unsupported package/compressed patch modes
 /// are rejected before the first staged file is changed.
