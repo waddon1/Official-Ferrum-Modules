@@ -44,7 +44,7 @@ The response can also include `blacklistedfile` entries. Treat these as explicit
 
 ## Local inventory and incremental plan
 
-The reference implementation inventories the mod's referenced files (and falls back to recursively enumerating files if mod parsing fails). It records:
+The reference implementation first inventories `Mod.GetAllRelativeReferences(true)` (installation-job source files, alternate assets, custom-DLC assets, additional deployment files/folders and the ModDesc itself). If ModDesc parsing/reference extraction fails, it falls back to recursively enumerating the mod directory. It records:
 
 - Relative path.
 - MD5 of the file contents.
@@ -102,7 +102,7 @@ The reference code is a compatibility specification, not proof that every legacy
 
 ## Current Ferrum implementation status
 
-The existing `modules/mass-effect/src/update.rs` implementation is a prototype and is **not compatible** with the ME3Tweaks updater. It uses a Ferrum-specific JSON manifest, SHA-256, uncompressed local payloads and a Ferrum version marker. It must be replaced, not extended as a parallel update protocol.
+The existing `modules/mass-effect/src/update.rs` implementation has been replaced with the upstream XML/MD5/LZMA workflow. The current reference extractor handles straightforward job file lists, custom-DLC source directories, additional deployment files/folders and banner images. Unsupported alternate, texture, headmorph and other complex ModDesc constructs deliberately fall back to a full directory inventory; those cases still need parity fixtures and may require additional reference extraction.
 
 The next implementation milestone is a Rust compatibility layer with fixture-based tests for:
 
