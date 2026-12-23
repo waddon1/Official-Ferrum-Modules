@@ -639,6 +639,26 @@ mod tests {
     }
 
     #[test]
+    fn raw_slash_patch_can_atomically_replace_a_file_inside_staging() {
+        let payload=root("raw-in-place-payload");
+        let staging=root("raw-in-place-staging");
+        fs::create_dir_all(payload.join("patches")).unwrap();
+        fs::create_dir_all(staging.join("BioGame")).unwrap();
+        fs::write(staging.join("BioGame/input.bin"),b"abc").unwrap();
+        fs::write(payload.join("patches/input.jpd"),[0xA7,0xA6,b'x',b'y',b'z']).unwrap();
+        let patch=SlashRawPatch{
+            filename:"BioGame/input.bin".into(),delta:"patches/input.jpd".into(),
+            source_file_size:3,source_file_sha256:digest(b"abc"),
+            source_size:3,source_sha256:digest(b"abc"),
+            destination_size:3,destination_sha256:digest(b"xyz"),
+        };
+        execute_raw_patches(&[patch],&payload,&staging,&staging).unwrap();
+        assert_eq!(fs::read(staging.join("BioGame/input.bin")).unwrap(),b"xyz");
+        fs::remove_dir_all(payload).unwrap();
+        fs::remove_dir_all(staging).unwrap();
+    }
+
+    #[test]
     fn typed_raw_slash_plan_builds_and_verifies_in_transaction_staging() {
         let payload = root("typed-plan-payload");
         let staging = root("typed-plan-staging");
