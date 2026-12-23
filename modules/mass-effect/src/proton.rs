@@ -121,7 +121,8 @@ fn read_compat_mapping(path: &Path) -> BTreeMap<String, String> {
         if let Some((key, value)) = quoted_pair(trimmed) {
             if value == "" && key.chars().all(|c| c.is_ascii_digit()) {
                 current_app = Some(key);
-                app_depth = mapping_depth + 1;
+                mapping_depth += 1; // VDF writes the app object's opening brace on this line.
+                app_depth = mapping_depth;
             } else if key.eq_ignore_ascii_case("name") {
                 if let Some(app) = &current_app { mapping.insert(app.clone(), value); }
             }
