@@ -261,6 +261,25 @@ pub fn execute_post_install_slash_stages(
     Ok(())
 }
 
+/// Inspect the actual LMP archive first, then partition signed slash
+/// operations using its archive-derived ModOutputs and the resolved vanilla
+/// file inventory. Pass the returned schedule to the transactional executor;
+/// the ModInstaller stage will verify that the archive still produces the same
+/// output set before the transaction can be published.
+pub fn prepare_project_milan_install_schedule(
+    archive_path: &Path,
+    slash_operations: &[crate::install_plan::SlashOperation],
+    vanilla_file_paths: &std::collections::HashSet<String>,
+) -> Result<(crate::mod_installer::ModInstallPlan, crate::install_plan::SlashExecutionSchedule), String> {
+    let mod_plan = crate::archive::inspect_project_milan_mod_archive(archive_path)?;
+    let schedule = crate::install_plan::schedule_slash_operations(
+        slash_operations,
+        vanilla_file_paths,
+        &mod_plan.mod_outputs,
+    )?;
+    Ok((mod_plan, schedule))
+}
+
 /// Inputs required to execute the supported Project Milan file and mod stages.
 pub struct MilanInstallExecutionContext<'a, C> {
     pub plan: &'a MilanInstallPlan,
