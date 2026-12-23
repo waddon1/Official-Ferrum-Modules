@@ -11,24 +11,7 @@ pub struct SteamProtonSelection {
     pub proton_executable: PathBuf,
     pub compat_data_path: PathBuf,
     pub tool_name: String,
-    pub selection_source: String,
-    #[test]
-    fn locates_valve_proton_and_custom_compatibility_tools() {
-        let root = env::temp_dir().join(format!("ferrum-proton-tools-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
-        let library = root.join("library");
-        let valve = library.join("steamapps/common/Proton - Experimental");
-        let custom = root.join("compatibilitytools.d/MyCustomProton");
-        fs::create_dir_all(&valve).unwrap();
-        fs::create_dir_all(&custom).unwrap();
-        fs::write(valve.join("proton"), b"#!/bin/sh").unwrap();
-        fs::write(custom.join("proton"), b"#!/bin/sh").unwrap();
-        fs::write(custom.join("compatibilitytool.vdf"), r#"\"compat_tools\" { \"my_custom_tool\" { \"display_name\" \"Custom\" } }"#).unwrap();
-        assert_eq!(find_tool_directory(&root, std::slice::from_ref(&library), "proton_experimental"), Some(valve));
-        assert_eq!(find_tool_directory(&root, std::slice::from_ref(&library), "my_custom_tool"), Some(custom));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-}
+    pub selection_source: String,}
 
 /// Resolve the selected Proton version for Steam App ID 1328670.
 /// Explicit per-game mapping wins over the global mapping. When Steam omits
@@ -217,4 +200,21 @@ mod tests {
         assert_eq!(map.get(LMP_GAME_APP_ID).map(String::as_str), Some("proton_10"));
         fs::remove_dir_all(root).unwrap();
     }
+    #[test]
+    fn locates_valve_proton_and_custom_compatibility_tools() {
+        let root = env::temp_dir().join(format!("ferrum-proton-tools-{}-{}", std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let library = root.join("library");
+        let valve = library.join("steamapps/common/Proton - Experimental");
+        let custom = root.join("compatibilitytools.d/MyCustomProton");
+        fs::create_dir_all(&valve).unwrap();
+        fs::create_dir_all(&custom).unwrap();
+        fs::write(valve.join("proton"), b"#!/bin/sh").unwrap();
+        fs::write(custom.join("proton"), b"#!/bin/sh").unwrap();
+        fs::write(custom.join("compatibilitytool.vdf"), r#"\"compat_tools\" { \"my_custom_tool\" { \"display_name\" \"Custom\" } }"#).unwrap();
+        assert_eq!(find_tool_directory(&root, std::slice::from_ref(&library), "proton_experimental"), Some(valve));
+        assert_eq!(find_tool_directory(&root, std::slice::from_ref(&library), "my_custom_tool"), Some(custom));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+
 }
