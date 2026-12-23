@@ -460,7 +460,7 @@ mod tests {
     fn refuses_raw_delta_when_source_hash_does_not_match() {
         use std::io::Cursor;
         let mut source = Cursor::new(b"abc".to_vec());
-        let mut patch = Cursor::new(vec![crate::jpatch::ESC, crate::jpatch::MOD, b'x']);
+        let mut patch = Cursor::new(vec![0xA7, 0xA6, b'x']);
         let mut output = Cursor::new(Vec::new());
         let expected = DeltaVerification {
             source_size: 3,
