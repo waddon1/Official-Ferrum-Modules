@@ -397,6 +397,60 @@ mod package_executor_tests {
     }
 
     #[test]
+    fn executes_tlk_xml_delta_through_native_codec_and_stages_compressed_tlk() {
+        use crate::tlk::{LecTlkCodec, MilanTlkDecoder, MilanTlkEncoder, TlkXmlEntry};
+
+        let nonce=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root=std::env::temp_dir().join(format!("ferrum-tlk-delta-{}-{nonce}",std::process::id()));
+        let game=root.join("game"); let payload=root.join("payload"); let stage=root.join("stage");
+        fs::create_dir_all(game.join("BioGame")).unwrap();
+        fs::create_dir_all(payload.join("patches")).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+
+        let tlk_codec=LecTlkCodec;
+        let source_entries=vec![TlkXmlEntry{id:42,text:"Before".into()}];
+        let destination_entries=vec![TlkXmlEntry{id:42,text:"After".into()}];
+        let source_tlk=tlk_codec.encode_tlk(&source_entries).unwrap();
+        let source_xml=crate::tlk::serialize_tlk_xml_v1(&source_entries);
+        let destination_xml=crate::tlk::serialize_tlk_xml_v1(&destination_entries);
+        assert!(source_xml.len() < 252, "fixture must fit the single-byte JPatch length form");
+
+        // Delete the complete canonical source XML, then insert the destination XML.
+        let mut patch=vec![0xA7,0xA4,(source_xml.len()-1) as u8,0xA7,0xA5];
+        patch.extend_from_slice(&destination_xml);
+        fs::write(game.join("BioGame/test.tlk"),&source_tlk).unwrap();
+        fs::write(payload.join("patches/test.jpd"),patch).unwrap();
+
+        let mut md5=Md5::new(); md5.update(&source_tlk);
+        let mut db=VanillaDatabase::default();
+        db.insert("BioGame/test.tlk",VanillaFileRecord{
+            size:source_tlk.len() as u64,md5:format!("{:x}",md5.finalize())
+        }).unwrap();
+        let operation=DeltaOperation{
+            filename:"BioGame/test.tlk".into(),
+            patch_path:"patches/test.jpd".into(),
+            preprocessing:Some(crate::install_plan::DeltaPreprocessing::TlkXmlV1),
+            verification:DeltaVerification{
+                source_size:source_xml.len() as u64,
+                source_sha256:format!("{:x}",Sha256::digest(&source_xml)),
+                destination_size:destination_xml.len() as u64,
+                destination_sha256:format!("{:x}",Sha256::digest(&destination_xml)),
+            },
+        };
+
+        let result=execute_delta_operations_with_package_codec(
+            &[operation],&IdentityCodec,&game,None,&db,&payload,&stage,&[],b""
+        ).unwrap();
+        let staged=fs::read(stage.join("BioGame/test.tlk")).unwrap();
+        assert_eq!(tlk_codec.decode_tlk(&staged).unwrap(),destination_entries);
+        assert_eq!(fs::read(game.join("BioGame/test.tlk")).unwrap(),source_tlk);
+        assert_eq!(result[0].decompressed_size,destination_xml.len() as u64);
+        assert_eq!(result[0].decompressed_sha256,format!("{:x}",Sha256::digest(&destination_xml)));
+        assert_eq!(result[0].output_size,staged.len() as u64);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn executes_package_delta_through_codec_and_stages_serialized_result() {
         let nonce=SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let root=std::env::temp_dir().join(format!("ferrum-package-delta-{}-{nonce}",std::process::id()));
