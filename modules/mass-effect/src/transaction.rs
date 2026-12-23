@@ -195,3 +195,7 @@ mod tests {
         fs::remove_dir_all(parent).unwrap();
     }
 }
+
+/// Signed manifest final-file verification used immediately before transaction commit.
+#[path = "final_validation.rs"]
+pub mod final_validation;
