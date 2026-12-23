@@ -352,7 +352,7 @@ pub fn execute_post_install_slash_stages(
     Ok(())
 }
 
-/// Inspect the actual LMP archive first, then partition signed slash
+/// Inspect the actual LMP archive first, then partition manifest-declared slash
 /// operations using its archive-derived ModOutputs and the resolved vanilla
 /// file inventory. Pass the returned schedule to the transactional executor;
 /// the ModInstaller stage will verify that the archive still produces the same
@@ -706,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn stages_and_publishes_only_after_signed_outputs_verify() {
+    fn stages_and_publishes_only_after_manifest_outputs_verify() {
         let parent = temp_root();
         fs::create_dir_all(&parent).unwrap();
         let target = parent.join("LMP");
