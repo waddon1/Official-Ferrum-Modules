@@ -392,11 +392,15 @@ pub fn schedule_slash_operations(
     let mut schedule = SlashExecutionSchedule::default();
     schedule.mod_output_paths = mod_outputs.clone();
     let mut write_targets = HashSet::new();
+    let mut deleted_targets = HashSet::new();
 
     for operation in operations {
         match operation {
             SlashOperation::Build(build) => {
                 let target = key(&build.filename);
+                if deleted_targets.contains(&target) {
+                    return Err(format!("slash build {} conflicts with a deletion", build.filename));
+                }
                 if !write_targets.insert(target.clone()) {
                     return Err(format!("multiple slash operations write {}", build.filename));
                 }
@@ -423,6 +427,9 @@ pub fn schedule_slash_operations(
             }
             SlashOperation::Patch(patch) => {
                 let target = key(&patch.filename);
+                if deleted_targets.contains(&target) {
+                    return Err(format!("slash patch {} conflicts with a deletion", patch.filename));
+                }
                 if !write_targets.insert(target) {
                     return Err(format!("multiple slash operations write {}", patch.filename));
                 }
@@ -439,6 +446,9 @@ pub fn schedule_slash_operations(
             }
             SlashOperation::Delete(deletion) => {
                 let target = key(&deletion.filename);
+                if write_targets.contains(&target) || !deleted_targets.insert(target.clone()) {
+                    return Err(format!("slash deletion {} conflicts with another operation", deletion.filename));
+                }
                 if mod_outputs.contains(&target) {
                     schedule.post_install_deletions.push(deletion.clone());
                 } else if base.contains(&target) {
