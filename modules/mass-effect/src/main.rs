@@ -68,7 +68,7 @@ fn dispatch(request: Request) -> Response {
                 "module_id": MODULE_ID,
                 "module_version": MODULE_VERSION,
                 "protocol": PROTOCOL,
-                "capabilities": ["module.ui.describe", "mass_effect.install.inspect_existing", "mass_effect.install.discover_steam"]
+                "capabilities": ["module.ui.describe", "mass_effect.install.inspect_existing", "mass_effect.install.discover_steam", "mass_effect.lmp.inspect"]
             }))
         }
         "module.ui.describe" => success(request.id, json!({
@@ -81,7 +81,7 @@ fn dispatch(request: Request) -> Response {
             ],
             "actions": [
                 {"id": "discover_steam", "method": "mass_effect.install.discover_steam", "label": "Find Steam installations"},
-                {"id": "inspect_existing", "method": "mass_effect.install.inspect_existing", "label": "Inspect existing installation"}
+                {"id": "inspect_existing", "method": "mass_effect.install.inspect_existing", "label": "Inspect existing installation"},\n                {"id": "inspect_lmp", "method": "mass_effect.lmp.inspect", "label": "Identify LMP installation and version"}
             ]
         })),
         "mass_effect.install.discover_steam" => {
@@ -93,7 +93,7 @@ fn dispatch(request: Request) -> Response {
                 "explanation": "Steam libraries were scanned read-only. A discovered game directory is not yet proof of LMP compatibility."
             }))
         }
-        "mass_effect.install.inspect_existing" => {
+        "mass_effect.lmp.inspect" => {\n            let Some(root) = request.params.get("path").and_then(Value::as_str) else {\n                return failure(request.id, "invalid_params", "A selected LMP installation path is required");\n            };\n            match ferrum_mass_effect_module::inspect_lmp_install(std::path::Path::new(root)) {\n                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),\n                Err(error) => failure(request.id, "inspection_failed", error),\n            }\n        }\n        "mass_effect.install.inspect_existing" => {
             let Some(root) = request.params.get("path").and_then(Value::as_str) else {
                 return failure(request.id, "invalid_params", "A selected installation path is required");
             };
