@@ -31,3 +31,18 @@ jobs:
         run: cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
       - name: Build release binary
         run: cargo build --release --manifest-path modules/mass-effect/Cargo.toml
+      - name: Assemble Ferrum module package
+        run: |
+          mkdir -p dist/mass-effect/bin
+          cp modules/mass-effect/module.json dist/mass-effect/module.json
+          install -m 0755 target/release/ferrum-mass-effect-module dist/mass-effect/bin/ferrum-mass-effect-module
+          cd dist
+          zip -r ferrum-mass-effect-module-linux-x86_64.zip mass-effect
+          sha256sum ferrum-mass-effect-module-linux-x86_64.zip
+      - name: Upload module build package
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferrum-mass-effect-module-linux-x86_64
+          path: dist/ferrum-mass-effect-module-linux-x86_64.zip
+          if-no-files-found: error
+          retention-days: 30
