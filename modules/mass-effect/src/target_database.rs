@@ -322,6 +322,24 @@ mod tests {
     }
 
     #[test]
+    fn emits_vdb2_fixtures_for_pinned_lec_interop_when_requested() {
+        let (Ok(md5_path), Ok(sha256_path)) = (
+            std::env::var("FERRUM_VDB2_MD5_FIXTURE_PATH"),
+            std::env::var("FERRUM_VDB2_SHA256_FIXTURE_PATH"),
+        ) else { return; };
+
+        let md5_files = vec![
+            fixture_file("BioGame/CookedPCConsole/interop-md5.pcc", b"LEC VDB2 MD5 fixture", true),
+        ];
+        let sha256_files = vec![
+            fixture_file("BioGame/CookedPCConsole/interop-sha256-a.pcc", b"LEC VDB2 SHA256 A", true),
+            fixture_file("BioGame/CookedPCConsole/interop-sha256-b.pcc", b"LEC VDB2 SHA256 B", false),
+        ];
+        fs::write(md5_path, encode_target_database(&md5_files).unwrap()).unwrap();
+        fs::write(sha256_path, encode_target_database(&sha256_files).unwrap()).unwrap();
+    }
+
+    #[test]
     fn round_trips_md5_vdb2_when_every_file_has_md5() {
         let files = vec![
             fixture_file("BioGame/CookedPCConsole/a.pcc", b"first", true),
