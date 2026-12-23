@@ -234,7 +234,7 @@ pub fn build_project_milan_install_plan(
 mod tests {
     use super::*;
 
-    const MODDESC: &str = "[ModManager]\ncmmver=9.0\n\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModVer=1.1\n\n\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_Milan\n";
+    const MODDESC: &str = "[ModManager]\ncmmver=9.0\n\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModDesc=Project Milan multiplayer installation\nModVer=1.1\n\n\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_Milan\n";
 
     #[test]
     fn maps_custom_dlc_archive_files_to_lmp_game_paths() {
