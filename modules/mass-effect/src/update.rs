@@ -178,7 +178,7 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
     }
 
     if let Some(info) = sections.get("MODINFO") {
-        if let Some(banner) = info.get("bannerimage").filter(|value| !value.is_empty()) {
+        if let Some(banner) = info.get("bannerimagename").filter(|value| !value.is_empty()) {
             match moddesc_relative("M3Images", banner) {
                 Ok(path) => referenced_files.push(path),
                 Err(_) => supported = false,
