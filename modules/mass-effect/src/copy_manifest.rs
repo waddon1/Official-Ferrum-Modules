@@ -133,10 +133,9 @@ impl CopyPlan {
                                 let destination = dst.join(tail);
                                 let destination_text = destination.to_string_lossy().replace('\\', "/");
                                 if mod_outputs.contains(&key_path(&destination_text)) { continue; }
-                                if !is_vanilla(&candidate) {
-                                    unavailable.insert(language.to_ascii_uppercase());
-                                    continue;
-                                }
+                                // As upstream does, include the candidate here and defer vanilla/backup
+                                // resolution to the source-check stage. MD5T absence alone does not prove
+                                // that no clean backup copy is available.
                                 insert(&mut plan, &mut indices, destination, rel);
                             }
                         }
@@ -170,15 +169,17 @@ impl CopyPlan {
 
         // Project Milan mod outputs supersede LE3 copies. TFCs can be left in the
         // source tree only in slash-generation mode, never staged into the target.
-        plan.copies.retain(|copy| {
+        let mut retained = Vec::with_capacity(plan.copies.len());
+        for copy in plan.copies.drain(..) {
             let key = key_path(&copy.destination.to_string_lossy());
-            if mod_outputs.contains(&key) { return false; }
+            if mod_outputs.contains(&key) { continue; }
             if options.leave_basegame_tfcs_in_source && is_basegame_tfc(&copy.destination) {
-                plan.left_in_source.push(copy.clone());
-                return false;
+                plan.left_in_source.push(copy);
+            } else {
+                retained.push(copy);
             }
-            true
-        });
+        }
+        plan.copies = retained;
         Ok(plan)
     }
 }
