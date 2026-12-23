@@ -66,6 +66,33 @@ pub fn execute_core_milan_file_stages<C: crate::installer::MilanPackageCodec>(
     Ok(())
 }
 
+/// Stage the already-resolved vanilla CopyManifest inventory, then run the
+/// supported MilanDelta, LMP licensee and slash transformations in upstream
+/// order. The caller must have completed CopyManifest expansion and MD5T/backup
+/// source resolution before invoking this function. `left_in_source` entries
+/// are intentionally not copied into the standalone target.
+pub fn execute_copy_and_core_file_stages<C: crate::installer::MilanPackageCodec>(
+    plan: &MilanInstallPlan,
+    codec: &C,
+    resolved_copies: &crate::copy_manifest::ResolvedCopyPlan,
+    game_root: &Path,
+    backup_root: Option<&Path>,
+    database: &crate::source::VanillaDatabase,
+    manifest_root: &Path,
+    slash_payload_root: &Path,
+    staging_root: &Path,
+    extra_unchecked: &[&str],
+    mem_marker: &[u8],
+) -> Result<(), String> {
+    crate::copy_manifest::stage_resolved_copies(
+        staging_root, game_root, backup_root, &resolved_copies.copies,
+    )?;
+    execute_core_milan_file_stages(
+        plan, codec, game_root, backup_root, database, manifest_root,
+        slash_payload_root, staging_root, extra_unchecked, mem_marker,
+    )
+}
+
 /// Execute a fully prepared Milan plan inside one directory transaction.
 ///
 /// Capability validation happens before a staging directory is created.
