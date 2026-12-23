@@ -103,6 +103,8 @@ The executor preflights every operation before writing output and rejects .pcc p
 
 Ferrum currently has manifest preflight, JPatch interpretation, vanilla source resolution, raw slash build/patch/deletion/final-file primitives, and native TLK binary conversion primitives. Those primitives are not yet a complete Milan install plan. In particular, do not claim full slash support until package-mode patching, inline-vs-post-install scheduling, LMP licensee conversion, Project Milan mod installation, AutoTOC/Bink finalization, and final-state verification are integrated and tested against real manifests and fixtures.
 
+The raw slash executor now consumes typed install-plan operations in upstream order: builds, raw patches, deletions, then final-file verification. It rejects package and compressed patches before writing any staged output; the package codec and compressed-patch path remain gated. This operates only inside the transaction staging tree, using that tree as the source for later operations.
+
 The incremental LMP updater is a separate workflow and must not be changed as part of this fresh-install installer work.
 
 
