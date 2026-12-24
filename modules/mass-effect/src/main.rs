@@ -1,15 +1,14 @@
 #![recursion_limit = "256"]
 
+use sha2::{Digest, Sha256};
 use ferrum_mass_effect_module::archive;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
     io::{self, BufRead, Write},
     path::Path,
-    sync::{Mutex, OnceLock},
-};
+    };
 
 const MODULE_ID: &str = "io.github.waddon1.mass-effect";
 const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -68,17 +67,70 @@ fn resolve_lmp_root(params: &Value) -> Result<std::path::PathBuf, String> {
     }
 }
 
-#[derive(Clone)]
+/// The plan the user reviewed. Core starts a new process for every action, so
+/// it has to be on disk for Apply to find it.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct ReviewedUpdate {
     installed_version: String,
     manifest_xml: String,
     plan_id: String,
 }
 
-static REVIEWED_UPDATES: OnceLock<Mutex<BTreeMap<String, ReviewedUpdate>>> = OnceLock::new();
+fn reviewed_update_dir() -> Result<std::path::PathBuf, String> {
+    let base = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
+        .filter(|path| path.is_absolute())
+        .ok_or("Ferrum has no data directory for the reviewed update")?;
+    Ok(base.join("ferrum/mass-effect/reviewed-updates"))
+}
 
-fn reviewed_updates() -> &'static Mutex<BTreeMap<String, ReviewedUpdate>> {
-    REVIEWED_UPDATES.get_or_init(|| Mutex::new(BTreeMap::new()))
+/// One file per installation, named by a hash of its path.
+fn reviewed_update_file(dir: &Path, key: &str) -> std::path::PathBuf {
+    let digest = Sha256::digest(key.as_bytes());
+    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    dir.join(format!("{name}.json"))
+}
+
+fn save_reviewed_update(dir: &Path, key: &str, plan: &ReviewedUpdate) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|error| format!("cannot save the reviewed update: {error}"))?;
+    let bytes = serde_json::to_vec(plan).map_err(|error| error.to_string())?;
+    let path = reviewed_update_file(dir, key);
+    let staged = path.with_extension("tmp");
+    std::fs::write(&staged, bytes).and_then(|()| std::fs::rename(&staged, &path))
+        .map_err(|error| format!("cannot save the reviewed update: {error}"))
+}
+
+/// Remove and return the plan, so each approval is used at most once.
+fn take_reviewed_update(dir: &Path, key: &str) -> Result<Option<ReviewedUpdate>, String> {
+    let path = reviewed_update_file(dir, key);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read the reviewed update: {error}")),
+    };
+    std::fs::remove_file(&path).map_err(|error| format!("cannot clear the reviewed update: {error}"))?;
+    serde_json::from_slice(&bytes).map(Some).map_err(|error| format!("the reviewed update is damaged: {error}"))
+}
+
+/// Core rejects replies over 1 MiB, so leave out the manifest and per-file lists.
+fn update_summary(result: &ferrum_mass_effect_module::update::UpdateCheck, applied: bool) -> Value {
+    let mut value = serde_json::to_value(result).unwrap_or(Value::Null);
+    let deletions = result.files_to_delete.len();
+    if let Some(object) = value.as_object_mut() {
+        for key in ["manifest_xml", "files", "tracked_paths", "files_to_delete"] { object.remove(key); }
+    }
+    value["delete_count"] = json!(deletions);
+    value["message"] = json!(if applied {
+        format!("Updated to {}.", result.target_version)
+    } else if result.status == "update_available" {
+        let changelog: String = result.changelog.chars().take(1500).collect();
+        format!("Update {} is available (installed {}): {} files to download ({} MB), {} reused, {} removed. Press Apply reviewed update to install it.\n{}",
+            result.target_version, result.installed_version, result.changed_files,
+            result.download_size.div_ceil(1_000_000), result.reused_files, deletions, changelog)
+    } else {
+        format!("{} (installed version {}). {}", result.status.replace('_', " "), result.installed_version, result.explanation)
+    });
+    value
 }
 
 fn lmp_cache_key(root: &Path) -> Result<String, String> {
@@ -448,9 +500,12 @@ fn dispatch(request: Request) -> Response {
             // A new check invalidates any previous approval first. This prevents
             // an old reviewed plan remaining applicable after an up-to-date or
             // failed check, or after the server has changed its published plan.
-            match reviewed_updates().lock() {
-                Ok(mut plans) => { plans.remove(&key); }
-                Err(_) => return failure(request.id, "update_plan_state_failed", "The reviewed update plan state is unavailable"),
+            let plan_dir = match reviewed_update_dir() {
+                Ok(dir) => dir,
+                Err(error) => return failure(request.id, "update_plan_state_failed", error),
+            };
+            if let Err(error) = take_reviewed_update(&plan_dir, &key) {
+                return failure(request.id, "update_plan_state_failed", error);
             }
             match ferrum_mass_effect_module::update::check_update(&root, &version, update_code, force) {
                 Ok(result) => {
@@ -460,12 +515,11 @@ fn dispatch(request: Request) -> Response {
                             manifest_xml: result.manifest_xml.clone(),
                             plan_id: result.plan_id.clone(),
                         };
-                        match reviewed_updates().lock() {
-                            Ok(mut plans) => { plans.insert(key, reviewed); }
-                            Err(_) => return failure(request.id, "update_plan_state_failed", "The reviewed update plan could not be retained safely"),
+                        if let Err(error) = save_reviewed_update(&plan_dir, &key, &reviewed) {
+                            return failure(request.id, "update_plan_state_failed", error);
                         }
                     }
-                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    let mut response = update_summary(&result, false);
                     response["fme_installation_queries"] = json!([{
                         "component_id": "lmp",
                         "installation_root": root.display().to_string(),
@@ -533,9 +587,9 @@ fn dispatch(request: Request) -> Response {
                 Ok(key) => key,
                 Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
-            let reviewed = match reviewed_updates().lock() {
-                Ok(mut plans) => plans.remove(&key),
-                Err(_) => return failure(request.id, "update_plan_state_failed", "The reviewed update plan state is unavailable"),
+            let reviewed = match reviewed_update_dir().and_then(|dir| take_reviewed_update(&dir, &key)) {
+                Ok(plan) => plan,
+                Err(error) => return failure(request.id, "update_plan_state_failed", error),
             };
             let Some(reviewed) = reviewed else {
                 return failure(request.id, "no_reviewed_update", "Check for updates and review the proposed file changes before applying an update");
@@ -570,7 +624,7 @@ fn dispatch(request: Request) -> Response {
                             ferrum_mass_effect_module::update::write_ferrum_lmp_install_metadata(&root, &update_metadata).err()
                         }
                     };
-                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    let mut response = update_summary(&result, true);
                     response["update_metadata_warning"] = json!(update_metadata_warning);
                     response["fme_installation_events"] = json!([{
                         "component_id": "lmp",
@@ -586,6 +640,23 @@ fn dispatch(request: Request) -> Response {
         }
         _ => failure(request.id, "method_not_found", format!("Unknown method: {}", request.method)),
     }
+}
+
+/// Core treats a reply over 1 MiB as a failure, which after a long install would
+/// report failure for work that succeeded. Drop the file lists in that case.
+fn fit_to_line_limit(mut reply: Value) -> Value {
+    if serde_json::to_vec(&reply).is_ok_and(|bytes| bytes.len() < 1024 * 1024) { return reply; }
+    let mut trimmed = false;
+    if let Some(events) = reply.pointer_mut("/outcome/data/fme_installation_events").and_then(Value::as_array_mut) {
+        for event in events {
+            event["tracked_paths"] = json!([]);
+            trimmed = true;
+        }
+    }
+    if trimmed {
+        reply["outcome"]["data"]["tracking_warning"] = json!("The file list was too large to send to Ferrum, so file tracking is incomplete.");
+    }
+    reply
 }
 
 fn main() {
@@ -625,6 +696,7 @@ fn main() {
             "mass_effect.lmp.discover".into(),
             "mass_effect.update.inspect".into(),
             "mass_effect.lmp.package.inspect".into(),
+            "mass_effect.lmp.package.plan_mod".into(),
             "mass_effect.lmp.package.import".into(),
             "mass_effect.lmp.package.list".into(),
             "mass_effect.lmp.install.preflight".into(),
@@ -649,7 +721,8 @@ fn main() {
             Ok(request) => dispatch(request),
             Err(error) => failure(0, "invalid_request", error.to_string()),
         };
-        if serde_json::to_writer(&mut stdout, &response).is_err()
+        let reply = fit_to_line_limit(serde_json::to_value(&response).unwrap_or(Value::Null));
+        if serde_json::to_writer(&mut stdout, &reply).is_err()
             || writeln!(&mut stdout).is_err()
             || stdout.flush().is_err()
         {
@@ -679,6 +752,52 @@ mod tests {
                 && range.max_minor >= PROTOCOL.minor
         }));
         assert_eq!(parsed.host_version, "1.0.39");
+    }
+
+    #[test]
+    fn every_button_calls_a_method_declared_in_module_json() {
+        let response = dispatch(Request {
+            protocol: PROTOCOL, id: 1, method: "module.ui.describe".into(), params: Value::Null,
+        });
+        let ui = serde_json::to_value(response).unwrap();
+        let manifest: Value = serde_json::from_str(include_str!("../module.json")).unwrap();
+        let declared: Vec<&str> = manifest["rpc_permissions"].as_array().unwrap().iter()
+            .filter_map(|rule| rule["method"].as_str()).collect();
+        fn methods<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+            match value {
+                Value::Array(items) => items.iter().for_each(|item| methods(item, out)),
+                Value::Object(object) => {
+                    if let Some(method) = object.get("method").and_then(Value::as_str) { out.push(method); }
+                    object.values().for_each(|item| methods(item, out));
+                }
+                _ => {}
+            }
+        }
+        let mut used = Vec::new();
+        methods(&ui, &mut used);
+        assert!(!used.is_empty());
+        for method in used { assert!(declared.contains(&method), "{method} is missing from module.json"); }
+    }
+
+    #[test]
+    fn oversized_replies_lose_only_the_file_lists() {
+        let paths = vec!["BioGame/DLC/DLC_MOD/CookedPCConsole/File.pcc"; 30_000];
+        let reply = json!({"outcome": {"data": {"status": "installed",
+            "fme_installation_events": [{"component_id": "lmp", "tracked_paths": paths}]}}});
+        let fitted = fit_to_line_limit(reply);
+        assert!(serde_json::to_vec(&fitted).unwrap().len() < 1024 * 1024);
+        assert_eq!(fitted["outcome"]["data"]["status"], "installed");
+    }
+
+    #[test]
+    fn a_reviewed_update_survives_to_the_next_process_and_is_used_once() {
+        let dir = std::env::temp_dir().join(format!("ferrum-review-test-{}", std::process::id()));
+        let plan = ReviewedUpdate { installed_version: "1".into(), manifest_xml: "<x/>".into(), plan_id: "p".into() };
+        save_reviewed_update(&dir, "/games/lmp", &plan).unwrap();
+        assert!(take_reviewed_update(&dir, "/games/other").unwrap().is_none());
+        assert_eq!(take_reviewed_update(&dir, "/games/lmp").unwrap().unwrap().plan_id, "p");
+        assert!(take_reviewed_update(&dir, "/games/lmp").unwrap().is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
