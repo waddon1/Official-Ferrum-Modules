@@ -1152,6 +1152,7 @@ mod tests {
         let mut zip = ZipWriter::new(file);
         let options = SimpleFileOptions::default();
         for (name, bytes) in [
+            ("LMP/ModDesc.ini", b"[ModInfo]\nModName=Project Milan\nModVersion=1.0\n".as_slice()),
             ("LMP/MilanDelta/manifest.json", b"{}".as_slice()),
             ("LMP/MilanDelta/Slash/Slash.json", b"{\"slash\":true}".as_slice()),
             ("LMP/MilanDelta/patches/test.delta", b"patch payload".as_slice()),
