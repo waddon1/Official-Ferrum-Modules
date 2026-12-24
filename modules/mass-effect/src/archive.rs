@@ -598,15 +598,19 @@ fn build_inspection(path: &Path) -> Result<(PackageInspection, ArchiveFormat), S
     let launcher_mod_found = components.iter().any(|component| component.kind == "launcher_mod");
     let uncompressed_size = entries.iter().filter(|entry| !entry.is_directory && !entry.is_symlink)
         .fold(0u64, |sum, entry| sum.saturating_add(entry.size));
-    let status = if milan_delta && slash_manifest {
+    let status = if milan_delta && slash_manifest && launcher_mod_found {
         "recognized_complete_package"
     } else {
         "recognized_package_needs_review"
     };
     let explanation = if status == "recognized_complete_package" {
-        "The LMP descriptor, MilanDelta manifest and slash manifest were found. The separate Project Milan Launcher is an optional, separately managed mod and is not required in this archive. The archive has not been installed and no game files were changed.".into()
+        "The combined Project Milan package contains the LMP game ModDesc, the companion LELAUNCHER ModDesc, MilanDelta and slash manifests. Ferrum can install the LMP game into the new LMP target, the launcher mod into Launcher/Content, and the MilanHost/Milan Launcher native components into their respective ASI targets. No game files have been changed yet.".into()
     } else {
-        "An LMP package descriptor was found, but one or more Project Milan installer manifests were not identified. Inspect the archive before installation. No game files were changed.".into()
+        let mut missing = Vec::new();
+        if !launcher_mod_found { missing.push("the companion Project Milan Launcher ModDesc"); }
+        if !milan_delta { missing.push("MilanDelta/manifest.json"); }
+        if !slash_manifest { missing.push("the MilanDelta slash manifest"); }
+        format!("The LMP package is missing {}. The current one-step installer requires the combined package containing both mods and all Project Milan manifests. No game files were changed.", missing.join(", "))
     };
     Ok((PackageInspection {
         status: status.into(),
