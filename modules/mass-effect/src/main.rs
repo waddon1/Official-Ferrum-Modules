@@ -622,6 +622,10 @@ mod tests {
             && node["action"]["params"]["archive_path"]["$input"] == "lmp-archive"
             && node["action"]["params"]["game_root"]["$input"] == "lmp-game-root"
             && node["action"]["params"]["target_root"]["$input"] == "lmp-target-root"));
+        assert!(install_nodes.iter().any(|node| node["type"] == "status"
+            && node["id"] == "lmp-preflight-result" && node["key"] == "preflight-lmp-install"));
+        assert!(install_nodes.iter().any(|node| node["type"] == "status"
+            && node["id"] == "lmp-install-result" && node["key"] == "execute-lmp-install"));
         assert!(install_nodes.iter().any(|node| node["id"] == "inspect-lmp-package"
             && node["action"]["method"] == "mass_effect.lmp.package.inspect"));
         assert!(install_nodes.iter().any(|node| node["id"] == "import-lmp-package"
