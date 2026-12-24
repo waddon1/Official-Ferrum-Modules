@@ -13,7 +13,13 @@
       "source": "https://github.com/waddon1/Official-Ferrum-Modules/tree/Mass-Effect-Module/modules/mass-effect",
       "build_workflow": "https://github.com/waddon1/Official-Ferrum-Modules/actions/workflows/mass-effect-module-ci.yml",
       "release_workflow": "https://github.com/waddon1/Official-Ferrum-Modules/actions/workflows/publish-mass-effect-module.yml",
-      "versions": []
+      "versions": [
+        {
+          "version": "0.4.0",
+          "release_metadata": "https://github.com/waddon1/Official-Ferrum-Modules/releases/download/mass-effect-module-v0.4.0/module-release.json",
+          "yanked": false
+        }
+      ]
     },
     {
       "id": "io.github.waddon1.minecraft",
