@@ -144,8 +144,10 @@ pub fn check_updates(installed_version: &str) -> Result<Value, String> {
         return Err(format!("Unsupported LMP update catalogue schema {}.", catalog.schema_version));
     }
 
-    let seed_ids: Vec<_> = catalog.seed_sequence.iter().map(|seed| seed.file_id.as_str()).collect();
-    if seed_ids != ["14807", "14988"] {
+    if catalog.seed_sequence.len() != 2
+        || catalog.seed_sequence[0].file_id != "14807"
+        || catalog.seed_sequence[1].file_id != "14988"
+    {
         return Err("The LMP update catalogue does not contain the confirmed starting sequence 14807 -> 14988.".into());
     }
 
@@ -162,30 +164,37 @@ pub fn check_updates(installed_version: &str) -> Result<Value, String> {
     if first_chain_id == second_chain_id {
         let installed = find_installed(first_chain, installed_version)?;
         append_after(&mut steps, first_chain, installed.numeric_position()?)?;
-    } else if let Some(installed) = first_chain.versions.iter()
-        .find(|version| version.version.trim() == installed_version.trim()) {
-        append_after(&mut steps, first_chain, installed.numeric_position()?)?;
-        let seed_position = second_seed.position.as_deref()
-            .ok_or("Nexus did not provide the position for file 14988")?
-            .parse::<f64>().map_err(|_| "Nexus returned an invalid position for file 14988")?;
-        for version in ordered_versions(second_chain)? {
-            if version.numeric_position()? >= seed_position {
-                if !version.is_available() {
-                    return Err(format!("The next LMP update ({}, file {}) is unavailable on Nexus.", version.version, version.file_id));
-                }
-                if !version.is_incremental_update() {
-                    return Err(format!("Nexus categorises file {} ({}) as '{}', not an incremental update.", version.file_id, version.version, version.category));
-                }
-                steps.push(version);
-            }
-        }
-    } else if let Some(installed) = second_chain.versions.iter()
-        .find(|version| version.version.trim() == installed_version.trim()) {
-        append_after(&mut steps, second_chain, installed.numeric_position()?)?;
     } else {
-        return Err(format!(
-            "Installed LMP version {installed_version} is not present in either confirmed Nexus update chain. Ferrum will not guess an update path."
-        ));
+        let first_matches: Vec<_> = first_chain.versions.iter()
+            .filter(|version| version.version.trim() == installed_version.trim()).collect();
+        let second_matches: Vec<_> = second_chain.versions.iter()
+            .filter(|version| version.version.trim() == installed_version.trim()).collect();
+        if first_matches.len() + second_matches.len() > 1 {
+            return Err(format!("Installed LMP version {installed_version} appears more than once across the confirmed Nexus chains. The update path is ambiguous."));
+        }
+        if let Some(installed) = first_matches.first() {
+            append_after(&mut steps, first_chain, installed.numeric_position()?)?;
+            let seed_position = second_seed.position.as_deref()
+                .ok_or("Nexus did not provide the position for file 14988")?
+                .parse::<f64>().map_err(|_| "Nexus returned an invalid position for file 14988")?;
+            for version in ordered_versions(second_chain)? {
+                if version.numeric_position()? >= seed_position {
+                    if !version.is_available() {
+                        return Err(format!("The next LMP update ({}, file {}) is unavailable on Nexus.", version.version, version.file_id));
+                    }
+                    if !version.is_incremental_update() {
+                        return Err(format!("Nexus categorises file {} ({}) as '{}', not an incremental update.", version.file_id, version.version, version.category));
+                    }
+                    steps.push(version);
+                }
+            }
+        } else if let Some(installed) = second_matches.first() {
+            append_after(&mut steps, second_chain, installed.numeric_position()?)?;
+        } else {
+            return Err(format!(
+                "Installed LMP version {installed_version} is not present in either confirmed Nexus update chain. Ferrum will not guess an update path."
+            ));
+        }
     }
 
     let mut seen = std::collections::BTreeSet::new();
