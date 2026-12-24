@@ -344,7 +344,7 @@ fn dispatch(request: Request) -> Response {
                             match ferrum_mass_effect_module::install_registry::record_successful_install(&root, "milanhost", version, "ferrum_milanhost_updater") {
                                 Ok(status) => Some(status),
                                 Err(error) => {
-                                    let mut response = serde_json::to_value(result).unwrap_or(Value::Null);
+                                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
                                     response["tracking_error"] = json!(format!("MilanHost was updated successfully, but Ferrum could not persist its tracking record: {error}"));
                                     return success(request.id, response);
                                 }
