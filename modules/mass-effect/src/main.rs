@@ -195,9 +195,10 @@ fn dispatch(request: Request) -> Response {
                             {"type":"folder_picker","id":"update-path","label":"LMP installation folder (optional)","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
                             {"type":"action","id":"inspect-installed-version","label":"Detect installed LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
                             {"type":"action","id":"check-updates","label":"Find ordered incremental updates","action":{"method":"mass_effect.update.chain.check","params":{"path":{"$input":"update-path"}}}},
+                            {"type":"text_input","id":"nxm-link","label":"Optional Nexus Download with Manager link (free accounts)","placeholder":"Paste the complete nxm:// link for the selected file; Premium users can leave this blank","secret":true},
                             {"type":"status","id":"inspect-version-result","key":"inspect-installed-version"},
                             {"type":"status","id":"ordered-updates-result","key":"check-updates"},
-                            {"type":"data_list","id":"lmp-update-steps","key":"check-updates","collection":"steps","primary_field":"version","secondary_fields":["name","file_id"],"row_action":{"method":"core.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","file_version_id":{"$item":"file_id"},"expected_size":{"$item":"size_in_bytes"}}},"row_action_label":"Download archive"}
+                            {"type":"data_list","id":"lmp-update-steps","key":"check-updates","collection":"steps","primary_field":"version","secondary_fields":["name","file_id"],"row_action":{"method":"core.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","file_version_id":{"$item":"file_id"},"expected_size":{"$item":"size_in_bytes"},"nxm_link":{"$input":"nxm-link"}}},"row_action_label":"Download archive"}
                         ]}
                     ]
                 },
@@ -600,6 +601,8 @@ mod tests {
             && node["id"] == "ordered-updates-result" && node["key"] == "check-updates"));
         assert!(!update_nodes.iter().any(|node| node["type"] == "text_input"
             && node["id"] == "nexus-api-key"));
+        assert!(update_nodes.iter().any(|node| node["type"] == "text_input"
+            && node["id"] == "nxm-link" && node["secret"] == true));
         assert!(update_nodes.iter().any(|node| node["type"] == "data_list"
             && node["id"] == "lmp-update-steps"
             && node["key"] == "check-updates"
@@ -607,7 +610,8 @@ mod tests {
             && node["row_action"]["method"] == "core.nexus.file.download"
             && node["row_action"]["params"]["game_domain"] == "masseffectlegendaryedition"
             && node["row_action"]["params"]["file_version_id"]["$item"] == "file_id"
-            && node["row_action"]["params"]["expected_size"]["$item"] == "size_in_bytes"));
+            && node["row_action"]["params"]["expected_size"]["$item"] == "size_in_bytes"
+            && node["row_action"]["params"]["nxm_link"]["$input"] == "nxm-link"));
         let install_nodes = contribution["screens"][1]["nodes"][0]["children"].as_array().unwrap();
         assert_eq!(contribution["screens"][1]["nodes"][0]["type"], "group");
         assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));
