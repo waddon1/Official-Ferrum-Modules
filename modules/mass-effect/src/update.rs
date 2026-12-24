@@ -326,18 +326,26 @@ pub struct UpdateCheck {
 }
 
 fn reject_symlink_path_components(path: &Path) -> Result<(), String> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().map_err(|e| format!("cannot determine current directory: {e}"))?.join(path)
-    };
+    // Reject a selected root that is itself a symlink, but allow symlinked
+    // ancestors such as /home -> /var/home (the standard Bazzite layout).
+    // Inspect the canonical path for symlinks below the selected root.
+    let selected = fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot inspect selected mod root {}: {e}", path.display()))?;
+    if selected.file_type().is_symlink() {
+        return Err(format!("selected mod root must not itself be a symbolic link: {}", path.display()));
+    }
+    if !selected.is_dir() {
+        return Err(format!("selected mod root is not a directory: {}", path.display()));
+    }
+    let absolute = path.canonicalize()
+        .map_err(|e| format!("cannot resolve selected mod root {}: {e}", path.display()))?;
     let mut current = PathBuf::new();
     for component in absolute.components() {
         current.push(component);
         let metadata = fs::symlink_metadata(&current)
             .map_err(|e| format!("cannot inspect {}: {e}", current.display()))?;
         if metadata.file_type().is_symlink() {
-            return Err(format!("symbolic links are not accepted in the selected mod path: {}", current.display()));
+            return Err(format!("symbolic links are not accepted inside the selected mod path: {}", current.display()));
         }
     }
     Ok(())
