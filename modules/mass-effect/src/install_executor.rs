@@ -55,8 +55,11 @@ pub struct LmpInstallExecutionResult {
     pub archive_sha256: String,
     pub mod_name: String,
     pub mod_version: Option<String>,
-    pub installed_file_count: usize,
+    pub project_milan_file_count: usize,
     pub mod_output_count: usize,
+    pub lmp_tracked_paths: Vec<String>,
+    pub milanhost_version: Option<String>,
+    pub milanhost_tracked_paths: Vec<String>,
     pub proton_tool: String,
     pub proton_selection_source: String,
     pub ferrum_compat_data_path: String,
@@ -250,7 +253,10 @@ pub fn execute_project_milan_install(
         autotoc: true,
         lmp_native_support: true,
     };
-    let allowed_extra_files: Vec<String> = Vec::new();
+    // ModInstaller outputs are derived from the selected, inspected archive.
+    // They may be outside slash.json's finalfiles list but are still expected
+    // files in the final target, so explicitly whitelist only that derived set.
+    let allowed_extra_files: Vec<String> = schedule.mod_output_paths.iter().cloned().collect();
     let context = crate::install_pipeline::MilanInstallExecutionContext {
         plan: &plan,
         schedule: &schedule,
@@ -279,18 +285,122 @@ pub fn execute_project_milan_install(
             |_staging_root, _plan| Ok(Vec::new()),
         )?;
 
+    let mut lmp_tracked_paths = plan.final_files.iter()
+        .map(|file| file.filename.replace('\\\\', "/"))
+        .chain(mod_result.mod_outputs.iter().map(|path| path.replace('\\\\', "/")))
+        .collect::<Vec<_>>();
+    lmp_tracked_paths.sort_by_key(|path| path.to_ascii_lowercase());
+    lmp_tracked_paths.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    lmp_tracked_paths.retain(|relative| {
+        let path = commit.target.join(relative);
+        fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+    });
+
+    let (milanhost_version, milanhost_tracked_paths) = find_installed_milanhost(&commit.target)?;
+
     Ok(LmpInstallExecutionResult {
         status: "installed".into(),
         installation_root: commit.target.display().to_string(),
         archive_sha256: checked.archive_sha256,
         mod_name: mod_result.mod_name,
         mod_version: mod_result.mod_version,
-        installed_file_count: mod_result.installed_file_count,
+        project_milan_file_count: mod_result.installed_file_count,
         mod_output_count: mod_result.mod_outputs.len(),
+        lmp_tracked_paths,
+        milanhost_version,
+        milanhost_tracked_paths,
         proton_tool: selection.tool_name,
         proton_selection_source: selection.selection_source,
         ferrum_compat_data_path: codec.steam_compat_data_path
             .as_ref().map(|path| path.display().to_string()).unwrap_or_default(),
         retained_backup: commit.retained_backup.map(|path| path.display().to_string()),
     })
+}
+
+
+fn find_installed_milanhost(root: &Path) -> Result<(Option<String>, Vec<String>), String> {
+    let asi_root = root.join("Binaries/Win64/ASI");
+    let metadata = match fs::symlink_metadata(&asi_root) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+            return Err("installed MilanHost directory is not a real directory".into()),
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((None, Vec::new())),
+        Err(error) => return Err(format!("cannot inspect installed MilanHost directory: {error}")),
+    };
+    let _ = metadata;
+    let mut found = Vec::new();
+    for entry in fs::read_dir(&asi_root)
+        .map_err(|error| format!("cannot enumerate installed MilanHost files: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("cannot inspect installed MilanHost entry: {error}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = name.strip_prefix("LMPMilanHost-v").and_then(|value| value.strip_suffix(".asi")) else {
+            continue;
+        };
+        if version.is_empty() || !version.split('.').all(|part| {
+            !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+        }) {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(entry.path())
+            .map_err(|error| format!("cannot inspect installed MilanHost asset: {error}"))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(format!("installed MilanHost asset is not a regular file: {name}"));
+        }
+        found.push((version.to_owned(), format!("Binaries/Win64/ASI/{name}")));
+    }
+    found.sort_by(|left, right| left.0.cmp(&right.0));
+    let Some((version, path)) = found.pop() else {
+        return Ok((None, Vec::new()));
+    };
+    Ok((Some(version), vec![path]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{time::{SystemTime, UNIX_EPOCH}};
+
+    fn temp_root() -> PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("ferrum-lmp-executor-{}-{nonce}", std::process::id()))
+    }
+
+    #[test]
+    fn temporary_workspace_is_removed_when_scope_ends() {
+        let path = {
+            let workspace = TemporaryWorkspace::create().unwrap();
+            let path = workspace.path().to_path_buf();
+            assert!(path.is_dir());
+            path
+        };
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn finds_and_versions_the_separately_tracked_milanhost_component() {
+        let root = temp_root();
+        let asi = root.join("Binaries/Win64/ASI");
+        fs::create_dir_all(&asi).unwrap();
+        fs::write(asi.join("LMPMilanHost-v25.0.asi"), b"milanhost").unwrap();
+        fs::write(asi.join("OtherPlugin.asi"), b"other").unwrap();
+        let (version, paths) = find_installed_milanhost(&root).unwrap();
+        assert_eq!(version.as_deref(), Some("25.0"));
+        assert_eq!(paths, vec!["Binaries/Win64/ASI/LMPMilanHost-v25.0.asi"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_symlinked_milanhost_directory() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root();
+        let outside = temp_root().with_extension("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, root.join("Binaries")).unwrap();
+        assert!(find_installed_milanhost(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(outside).unwrap();
+    }
 }
