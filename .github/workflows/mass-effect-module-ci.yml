@@ -7,12 +7,14 @@ on:
       - "modules/mass-effect/**"
       - "tools/lec-bridge/**"
       - ".github/workflows/mass-effect-module-ci.yml"
+      - ".github/workflows/publish-mass-effect-module.yml"
   pull_request:
     branches: [Mass-Effect-Module]
     paths:
       - "modules/mass-effect/**"
       - "tools/lec-bridge/**"
       - ".github/workflows/mass-effect-module-ci.yml"
+      - ".github/workflows/publish-mass-effect-module.yml"
   workflow_dispatch:
 
 permissions:
@@ -80,6 +82,8 @@ jobs:
         run: bash tools/lec-bridge/prepare-lec.sh
       - name: Publish self-contained LEC bridge
         run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r win-x64 --self-contained true -o /tmp/ferrum-lec-bridge
+      - name: Verify published bridge payload
+        run: test -s /tmp/ferrum-lec-bridge/Ferrum.LecBridge.exe && test -s vendor/LegendaryExplorer/LICENSE && test -s tools/lec-bridge/THIRD-PARTY-NOTICES.md
       - name: Assemble Ferrum module package
         run: |
           mkdir -p dist/mass-effect/bin dist/mass-effect/share/licenses
@@ -93,6 +97,8 @@ jobs:
           zip -r ../ferrum-mass-effect-module-linux-x86_64.zip .
           cd ..
           sha256sum ferrum-mass-effect-module-linux-x86_64.zip
+          unzip -l ferrum-mass-effect-module-linux-x86_64.zip | grep -q "bin/Ferrum.LecBridge.exe"
+          unzip -l ferrum-mass-effect-module-linux-x86_64.zip | grep -q "share/licenses/LegendaryExplorer-GPL-3.0.txt"
       - name: Upload module build package
         uses: actions/upload-artifact@v4
         with:
