@@ -814,6 +814,17 @@ pub struct ProjectMilanInstallResult {
     pub mod_outputs: Vec<String>,
 }
 
+/// Result of installing the companion Project Milan launcher mod into the
+/// existing Legendary Edition Launcher/Content directory.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectMilanLauncherInstallResult {
+    pub mod_name: String,
+    pub mod_version: Option<String>,
+    pub installed_file_count: usize,
+    pub installed_files: Vec<String>,
+    pub retained_backup: Option<String>,
+}
+
 fn checked_install_destination(root: &Path, relative: &str) -> Result<PathBuf, String> {
     reject_symlink_components(root)?;
     let relative = crate::installer::validate_manifest_path(relative)?;
