@@ -8,7 +8,7 @@ use std::{
 };
 
 const LE3_DATABASE_URL: &str = "https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/f02727a4343596f8050abdce37a9c6ca5557cc04/ME3TweaksCore/Assets/VanillaDatabase/le3.bin";
-const LE3_DATABASE_SHA256: &str = "PENDING_LE3_DATABASE_SHA256";
+const LE3_DATABASE_SHA256: &str = "c1b6cd0555bf4efe4dcefdb7493cc4feb0bbb1c160ba7f55c4e7ea08551aec3f";
 const MAX_LE3_DATABASE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
