@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use ferrum_mass_effect_module::archive;
 
 use serde::{Deserialize, Serialize};
