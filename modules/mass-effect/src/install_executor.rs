@@ -443,7 +443,7 @@ fn collect_regular_files(directory: &Path, root: &Path) -> Vec<String> {
                 pending.push(path);
             } else if metadata.is_file() {
                 if let Ok(relative) = path.strip_prefix(root) {
-                    found.push(relative.to_string_lossy().replace('\\\\', "/"));
+                    found.push(relative.to_string_lossy().replace('\\', "/"));
                 }
             }
         }
