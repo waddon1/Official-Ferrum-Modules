@@ -250,7 +250,7 @@ fn dispatch(request: Request) -> Response {
                 return failure(request.id, "invalid_params", "The ME3Tweaks update code must be greater than zero");
             }
             let force = request.params.get("force").and_then(Value::as_bool).unwrap_or(false);
-            match ferrum_mass_effect_module::update::check_update(Path::new(root), &version, update_code, force) {
+            match ferrum_mass_effect_module::update::check_update(&root, &version, update_code, force) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "update_check_failed", error),
             }
