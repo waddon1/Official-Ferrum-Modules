@@ -53,6 +53,10 @@ impl UpdateVersion {
     fn is_available(&self) -> bool {
         !matches!(self.category.to_ascii_lowercase().as_str(), "archived" | "removed")
     }
+
+    fn is_incremental_update(&self) -> bool {
+        self.category.eq_ignore_ascii_case("update")
+    }
 }
 
 fn ordered_versions(chain: &UpdateChain) -> Result<Vec<&UpdateVersion>, String> {
@@ -64,6 +68,11 @@ fn ordered_versions(chain: &UpdateChain) -> Result<Vec<&UpdateVersion>, String> 
         left.numeric_position().unwrap_or_default()
             .total_cmp(&right.numeric_position().unwrap_or_default())
     });
+    if versions.windows(2).any(|pair| {
+        pair[0].numeric_position().ok() == pair[1].numeric_position().ok()
+    }) {
+        return Err(format!("Nexus returned duplicate positions in update chain '{}'.", chain.name));
+    }
     Ok(versions)
 }
 
@@ -98,6 +107,12 @@ fn append_after<'a>(
                 return Err(format!(
                     "The next LMP update ({}, file {}) is archived or removed on Nexus. Ferrum stopped rather than skipping a required chain step.",
                     version.version, version.file_id
+                ));
+            }
+            if !version.is_incremental_update() {
+                return Err(format!(
+                    "Nexus categorises file {} ({}) as '{}', not an incremental update. Ferrum will not treat a full or optional package as a patch.",
+                    version.file_id, version.version, version.category
                 ));
             }
             output.push(version);
@@ -157,6 +172,9 @@ pub fn check_updates(installed_version: &str) -> Result<Value, String> {
             if version.numeric_position()? >= seed_position {
                 if !version.is_available() {
                     return Err(format!("The next LMP update ({}, file {}) is unavailable on Nexus.", version.version, version.file_id));
+                }
+                if !version.is_incremental_update() {
+                    return Err(format!("Nexus categorises file {} ({}) as '{}', not an incremental update.", version.file_id, version.version, version.category));
                 }
                 steps.push(version);
             }
