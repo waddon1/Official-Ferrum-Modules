@@ -446,3 +446,33 @@ pub async fn theseus_launch_session(host_root: &Path) -> Result<Value, String> {
     require_theseus_signed_in(host_root).await?;
     theseus_status(host_root).await
 }
+
+
+#[cfg(test)]
+mod theseus_account_tests {
+    use super::*;
+
+    #[test]
+    fn microsoft_auth_urls_must_be_https_and_owned_by_microsoft() {
+        assert!(trusted_microsoft_url("https://login.live.com/oauth20_authorize.srf"));
+        assert!(trusted_microsoft_url("https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize"));
+        assert!(!trusted_microsoft_url("http://login.live.com/authorize"));
+        assert!(!trusted_microsoft_url("https://example.com/authorize"));
+    }
+
+    #[test]
+    fn authorization_code_accepts_a_code_or_microsoft_redirect_url() {
+        assert_eq!(authorization_code("code-value-123").unwrap(), "code-value-123");
+        assert_eq!(
+            authorization_code("https://login.live.com/oauth20_desktop.srf?code=abc.123&lc=1033").unwrap(),
+            "abc.123"
+        );
+    }
+
+    #[test]
+    fn authorization_code_rejects_errors_and_non_microsoft_redirects() {
+        assert!(authorization_code("https://login.live.com/callback?error=access_denied").is_err());
+        assert!(authorization_code("https://example.com/callback?code=abc").is_err());
+        assert!(authorization_code("").is_err());
+    }
+}
