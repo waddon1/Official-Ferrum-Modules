@@ -469,8 +469,22 @@ pub async fn require_theseus_signed_in(host_root: &Path) -> Result<(), String> {
 }
 
 pub async fn theseus_launch_session(host_root: &Path) -> Result<Value, String> {
-    require_theseus_signed_in(host_root).await?;
-    theseus_status(host_root).await
+    let session = crate::theseus_bridge::request(host_root, "auth.launch_session", json!({})).await?;
+    let username = session.get("username").and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("Theseus returned a launch session without a Minecraft username")?;
+    let uuid = session.get("uuid").and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("Theseus returned a launch session without a Minecraft UUID")?;
+    let access_token = session.get("access_token").and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("Theseus returned a launch session without a Minecraft access token")?;
+    Ok(json!({
+        "signed_in": true,
+        "username": username,
+        "uuid": uuid,
+        "access_token": access_token
+    }))
 }
 
 
