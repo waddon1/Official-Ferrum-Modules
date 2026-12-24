@@ -88,6 +88,73 @@ if lifecycle_text.count(needle) != 1:
     raise SystemExit("Could not uniquely locate Theseus instance edit function")
 lifecycle_api.write_text(lifecycle_text.replace(needle, wrapper + needle, 1))
 PY
+
+# Recover from a stale absolute Theseus custom_dir left behind when Ferrum
+# renamed/migrated its Flatpak data root. Theseus stores custom_dir and
+# prev_custom_dir as absolute paths in app.db; after Ferrum moves the enclosing
+# directory, both can point at a location which no longer exists. If the
+# previous path is gone, do not abort all state initialization. When the stale
+# path was also the configured destination, return to the current
+# THESEUS_CONFIG_DIR (the directory containing the live app.db).
+DIRS_SOURCE="$UPSTREAM_DIR/packages/app-lib/src/state/dirs.rs"
+python3 - "$DIRS_SOURCE" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+old = """        let destination = settings
+            .custom_dir
+            .as_ref()
+            .map(PathBuf::from)
+            .unwrap_or_else(|| initial.clone());
+        let previous = settings.prev_custom_dir.as_ref().map(PathBuf::from);
+        let previous_root = match &previous {
+            Some(previous) => Some(fs::canonicalize(previous).await?),
+            None => None,
+        };
+"""
+new = """        let configured_destination =
+            settings.custom_dir.as_ref().map(PathBuf::from);
+        let mut destination = configured_destination
+            .clone()
+            .unwrap_or_else(|| initial.clone());
+        let previous_path =
+            settings.prev_custom_dir.as_ref().map(PathBuf::from);
+        let mut previous = previous_path.clone();
+        let previous_root = match previous_path.as_ref() {
+            Some(previous_path) => match fs::canonicalize(previous_path).await {
+                Ok(root) => Some(root),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    tracing::warn!(
+                        "Previously configured Theseus directory {} no longer exists; skipping its migration",
+                        previous_path.display()
+                    );
+                    if configured_destination.as_ref() == Some(previous_path) {
+                        tracing::warn!(
+                            "Falling back to the current Theseus app directory {}",
+                            initial.display()
+                        );
+                        destination = initial.clone();
+                    }
+                    previous = None;
+                    None
+                }
+                Err(error) => return Err(error.into()),
+            },
+            None => None,
+        };
+"""
+if source.count(old) != 1:
+    raise SystemExit(
+        "Could not uniquely locate the pinned Theseus custom-directory migration block"
+    )
+path.write_text(source.replace(old, new, 1))
+PY
+
+grep -Fq 'Previously configured Theseus directory' "$DIRS_SOURCE"
+grep -Fq 'Falling back to the current Theseus app directory' "$DIRS_SOURCE"
+
 python3 "$SCRIPT_DIR/remove-telemetry.py" "$UPSTREAM_DIR"
 
 STATE_SOURCE="$UPSTREAM_DIR/packages/app-lib/src/state/mod.rs"
