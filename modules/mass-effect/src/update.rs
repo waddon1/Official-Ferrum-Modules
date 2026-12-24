@@ -108,8 +108,17 @@ fn read_me3tweaks_install_metadata(root: &Path) -> Result<ClassicModMetadata, St
         let mut values = BTreeMap::new();
         for line in lines {
             let line = line.trim();
-            if line.is_empty() || line.starts_with('[') { continue; }
-            if let Some((key, value)) = line.split_once('=') {
+            if line.is_empty() { continue; }
+            // ME3Tweaks _metacmm.txt uses [KEY]value records, not
+            // conventional INI [section] headers. Accept key=value as well
+            // for compatibility with alternate metadata writers.
+            if let Some(record) = line.strip_prefix('[') {
+                if let Some((key, value)) = record.split_once(']') {
+                    if !key.trim().is_empty() {
+                        values.insert(key.trim().to_ascii_uppercase(), value.trim().to_owned());
+                    }
+                }
+            } else if let Some((key, value)) = line.split_once('=') {
                 values.insert(key.trim().to_ascii_uppercase(), value.trim().to_owned());
             }
         }
