@@ -6,7 +6,7 @@ use md5::{Digest, Md5};
 use rayon::prelude::*;
 use reqwest::blocking::Client;
 use roxmltree::{Document, Node};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,6 +20,9 @@ use std::{
 const UPDATE_CHECK_URL: &str = "https://me3tweaks.com/mods/updatecheck";
 const UPDATE_STORAGE_ROOT: &str = "https://me3tweaks.com/mods/updates/";
 const MAX_PARALLEL_DOWNLOADS: usize = 4;
+const FERRUM_LMP_METADATA_DIRECTORY: &str = ".ferrum-lmp";
+const FERRUM_LMP_METADATA_FILE: &str = "installation.json";
+const MAX_FERRUM_LMP_METADATA_BYTES: u64 = 64 * 1024;
 static TRANSACTION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
@@ -122,11 +125,13 @@ fn read_me3tweaks_install_metadata(root: &Path) -> Result<ClassicModMetadata, St
                 values.insert(key.trim().to_ascii_uppercase(), value.trim().to_owned());
             }
         }
-        let update_code = values.get("NEXUSUPDATECODE")
-            .or_else(|| values.get("UPDATECODE"))
+        // The standard MetaCMM NexusUpdateCode is a Nexus mod ID, not the
+        // ME3Tweaks classic updater-service code. Only accept UPDATECODE from
+        // alternate metadata writers; the standard install code is persisted
+        // by Ferrum from the source ModDesc when we perform the fresh install.
+        let update_code = values.get("UPDATECODE")
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|value| *value > 0);
-        let Some(update_code) = update_code else { continue; };
         if !mod_name.eq_ignore_ascii_case("Legendary Edition Multiplayer") { continue; }
         candidates.push(ClassicModMetadata {
             mod_name: Some(mod_name),
@@ -293,7 +298,7 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
     })
 }
 
-#[derive(Debug, Clone, Serialize)]
+NaN#[derive(Debug, Clone, Serialize)]
 pub struct UpdateFileStatus {
     pub path: String,
     pub state: String,
@@ -1184,7 +1189,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_lmp_version_and_update_code_from_me3tweaks_deployment_metadata() {
+    fn reads_lmp_version_but_does_not_mistake_nexus_id_for_classic_update_code() {
         let root = std::env::temp_dir().join(format!("ferrum-lmp-metacmm-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let metadata_dir = root.join("BioGame/DLC/DLC_MOD_ProjectMilan");
@@ -1195,9 +1200,29 @@ mod tests {
         let metadata = read_classic_mod_metadata(&root).unwrap();
         assert_eq!(metadata.mod_name.as_deref(), Some("Legendary Edition Multiplayer"));
         assert_eq!(metadata.mod_version.as_deref(), Some("1.0.36"));
-        assert_eq!(metadata.update_code, Some(2009));
+        assert_eq!(metadata.update_code, None);
         assert!(metadata.referenced_files.is_none());
         assert!(metadata.moddesc_path.ends_with("moddesc.ini"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ferrum_install_metadata_round_trips_and_stays_out_of_mod_inventory() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-sidecar-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(&root).unwrap();
+        let metadata = FerrumLmpInstallMetadata {
+            schema_version: 1,
+            update_code: Some(42001),
+            mod_name: Some("Legendary Edition Multiplayer".into()),
+            mod_version: Some("1.1".into()),
+            archive_sha256: Some("a".repeat(64)),
+        };
+
+        write_ferrum_lmp_install_metadata(&root, &metadata).unwrap();
+
+        assert_eq!(read_ferrum_lmp_install_metadata(&root).unwrap(), Some(metadata));
+        assert!(collect_local_files(&root).unwrap().is_empty(),
+            "Ferrum's hidden metadata must not be inventoried or deleted by the classic mod updater");
         fs::remove_dir_all(root).unwrap();
     }
 
