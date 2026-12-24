@@ -211,11 +211,12 @@
       "method": "minecraft.account.begin_login",
       "permissions": [
         "network_access",
-        "write_module_data"
+        "write_module_data",
+        "read_module_data"
       ]
     },
     {
-      "method": "minecraft.account.complete_login",
+      "method": "minecraft.account.finish_login",
       "permissions": [
         "network_access",
         "write_module_data",
@@ -227,7 +228,7 @@
       "method": "minecraft.account.logout",
       "permissions": [
         "write_module_data",
-        "use_stored_credentials"
+        "read_module_data"
       ]
     },
     {
