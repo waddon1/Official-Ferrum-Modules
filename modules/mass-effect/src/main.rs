@@ -1,6 +1,5 @@
 #![recursion_limit = "256"]
 
-use sha2::{Digest, Sha256};
 use ferrum_mass_effect_module::archive;
 mod lmp_update_chain;
 
@@ -66,101 +65,6 @@ fn resolve_lmp_root(params: &Value) -> Result<std::path::PathBuf, String> {
         [] => Err("Ferrum could not automatically find an LMP installation in the detected Steam libraries. Select the LMP root manually.".into()),
         many => Err(format!("Ferrum found {} LMP installations. Select the intended LMP root manually.", many.len())),
     }
-}
-
-/// The plan the user reviewed. Core starts a new process for every action, so
-/// it has to be on disk for Apply to find it.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
-struct ReviewedUpdate {
-    installed_version: String,
-    manifest_xml: String,
-    plan_id: String,
-}
-
-fn reviewed_update_dir() -> Result<std::path::PathBuf, String> {
-    let base = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".local/share")))
-        .filter(|path| path.is_absolute())
-        .ok_or("Ferrum has no data directory for the reviewed update")?;
-    Ok(base.join("ferrum/mass-effect/reviewed-updates"))
-}
-
-/// One file per installation, named by a hash of its path.
-fn reviewed_update_file(dir: &Path, key: &str) -> std::path::PathBuf {
-    let digest = Sha256::digest(key.as_bytes());
-    let name: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    dir.join(format!("{name}.json"))
-}
-
-fn save_reviewed_update(dir: &Path, key: &str, plan: &ReviewedUpdate) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|error| format!("cannot save the reviewed update: {error}"))?;
-    let bytes = serde_json::to_vec(plan).map_err(|error| error.to_string())?;
-    let path = reviewed_update_file(dir, key);
-    let staged = path.with_extension("tmp");
-    std::fs::write(&staged, bytes).and_then(|()| std::fs::rename(&staged, &path))
-        .map_err(|error| format!("cannot save the reviewed update: {error}"))
-}
-
-/// Remove and return the plan, so each approval is used at most once.
-fn take_reviewed_update(dir: &Path, key: &str) -> Result<Option<ReviewedUpdate>, String> {
-    let path = reviewed_update_file(dir, key);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("cannot read the reviewed update: {error}")),
-    };
-    std::fs::remove_file(&path).map_err(|error| format!("cannot clear the reviewed update: {error}"))?;
-    serde_json::from_slice(&bytes).map(Some).map_err(|error| format!("the reviewed update is damaged: {error}"))
-}
-
-/// Core rejects replies over 1 MiB, so leave out the manifest and per-file lists.
-fn update_summary(result: &ferrum_mass_effect_module::update::UpdateCheck, applied: bool) -> Value {
-    let mut value = serde_json::to_value(result).unwrap_or(Value::Null);
-    let deletions = result.files_to_delete.len();
-    if let Some(object) = value.as_object_mut() {
-        for key in ["manifest_xml", "files", "tracked_paths", "files_to_delete"] { object.remove(key); }
-    }
-    value["delete_count"] = json!(deletions);
-    value["message"] = json!(if applied {
-        format!("Updated to {}.", result.target_version)
-    } else if result.status == "update_available" {
-        let changelog: String = result.changelog.chars().take(1500).collect();
-        format!("Update {} is available (installed {}): {} files to download ({} MB), {} reused, {} removed. Press Apply reviewed update to install it.\n{}",
-            result.target_version, result.installed_version, result.changed_files,
-            result.download_size.div_ceil(1_000_000), result.reused_files, deletions, changelog)
-    } else {
-        format!("{} (installed version {}). {}", result.status.replace('_', " "), result.installed_version, result.explanation)
-    });
-    value
-}
-
-
-/// Persist the classic updater code once it has been verified from a trusted
-/// source (installed ModDesc, selected source ModDesc, or explicit numeric
-/// override). Older ME3Tweaks deployments do not retain this value in
-/// _metacmm.txt, so without this sidecar users would have to select it again.
-fn persist_lmp_update_code(
-    root: &Path,
-    metadata: &ferrum_mass_effect_module::update::ClassicModMetadata,
-    existing: Option<&ferrum_mass_effect_module::update::FerrumLmpInstallMetadata>,
-    update_code: u32,
-) -> Option<String> {
-    let value = ferrum_mass_effect_module::update::FerrumLmpInstallMetadata {
-        schema_version: 1,
-        update_code: Some(update_code),
-        mod_name: existing.and_then(|value| value.mod_name.clone())
-            .or_else(|| metadata.mod_name.clone()),
-        mod_version: existing.and_then(|value| value.mod_version.clone())
-            .or_else(|| metadata.mod_version.clone()),
-        archive_sha256: existing.and_then(|value| value.archive_sha256.clone()),
-    };
-    ferrum_mass_effect_module::update::write_ferrum_lmp_install_metadata(root, &value).err()
-}
-
-fn lmp_cache_key(root: &Path) -> Result<String, String> {
-    root.canonicalize()
-        .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|error| format!("cannot resolve LMP installation for update approval: {error}"))
 }
 
 fn dispatch(request: Request) -> Response {
