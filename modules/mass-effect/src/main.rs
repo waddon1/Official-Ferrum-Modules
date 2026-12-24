@@ -133,6 +133,29 @@ fn update_summary(result: &ferrum_mass_effect_module::update::UpdateCheck, appli
     value
 }
 
+
+/// Persist the classic updater code once it has been verified from a trusted
+/// source (installed ModDesc, selected source ModDesc, or explicit numeric
+/// override). Older ME3Tweaks deployments do not retain this value in
+/// _metacmm.txt, so without this sidecar users would have to select it again.
+fn persist_lmp_update_code(
+    root: &Path,
+    metadata: &ferrum_mass_effect_module::update::ClassicModMetadata,
+    existing: Option<&ferrum_mass_effect_module::update::FerrumLmpInstallMetadata>,
+    update_code: u32,
+) -> Option<String> {
+    let value = ferrum_mass_effect_module::update::FerrumLmpInstallMetadata {
+        schema_version: 1,
+        update_code: Some(update_code),
+        mod_name: existing.and_then(|value| value.mod_name.clone())
+            .or_else(|| metadata.mod_name.clone()),
+        mod_version: existing.and_then(|value| value.mod_version.clone())
+            .or_else(|| metadata.mod_version.clone()),
+        archive_sha256: existing.and_then(|value| value.archive_sha256.clone()),
+    };
+    ferrum_mass_effect_module::update::write_ferrum_lmp_install_metadata(root, &value).err()
+}
+
 fn lmp_cache_key(root: &Path) -> Result<String, String> {
     root.canonicalize()
         .map(|path| path.to_string_lossy().into_owned())
@@ -409,6 +432,9 @@ fn dispatch(request: Request) -> Response {
                 None
             };
             let update_code = stored_update_code.or(source_moddesc_code);
+            let update_metadata_warning = update_code.and_then(|code| {
+                persist_lmp_update_code(&root, &metadata, ferrum_metadata.as_ref(), code)
+            });
             let metadata_source = if ferrum_metadata.as_ref().is_some_and(|value| value.update_code.is_some()) {
                 "Ferrum install metadata"
             } else if metadata.update_code.is_some() {
@@ -428,6 +454,7 @@ fn dispatch(request: Request) -> Response {
                 "installed_version": installed_version,
                 "update_code": update_code,
                 "metadata_source": metadata_source,
+                "update_metadata_warning": update_metadata_warning,
                 "fme_installation_queries": [{
                     "component_id": "lmp",
                     "installation_root": root.display().to_string(),
@@ -492,6 +519,12 @@ fn dispatch(request: Request) -> Response {
             if update_code == 0 {
                 return failure(request.id, "invalid_params", "The ME3Tweaks update code must be greater than zero");
             }
+            // Save the code before contacting the update service. This also
+            // repairs metadata for an older install even if the remote check
+            // later fails or reports that the installation is already current.
+            let update_metadata_warning = persist_lmp_update_code(
+                &root, &metadata, ferrum_metadata.as_ref(), update_code,
+            );
             let force = request.params.get("force").and_then(Value::as_bool).unwrap_or(false);
             let key = match lmp_cache_key(&root) {
                 Ok(key) => key,
@@ -520,6 +553,7 @@ fn dispatch(request: Request) -> Response {
                         }
                     }
                     let mut response = update_summary(&result, false);
+                    response["update_metadata_warning"] = json!(update_metadata_warning);
                     response["fme_installation_queries"] = json!([{
                         "component_id": "lmp",
                         "installation_root": root.display().to_string(),
