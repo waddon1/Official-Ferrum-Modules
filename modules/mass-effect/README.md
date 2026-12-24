@@ -22,7 +22,7 @@ Windows support is out of scope until explicitly planned.
 
 ## Initial scope
 
-This implementation establishes the module process boundary, read-only installation discovery and inspection, and an updater prototype that is being replaced with a Rust-compatible implementation of the ME3Tweaks incremental updater. It now inspects and imports manually downloaded full LMP 7z/ZIP packages (not incremental update archives) into Ferrum's private module library. It does not yet build the standalone LMP game installation or install the imported package into that target. Nexus API integration is not required for this manual-download workflow.
+This implementation establishes the module process boundary, read-only installation discovery and inspection, and a Nexus update-chain planner that lists the required manual incremental downloads in order. It now inspects and imports manually downloaded full LMP 7z/ZIP packages (not incremental update archives) into Ferrum's private module library. It does not yet build the standalone LMP game installation or install the imported package into that target. Nexus API integration is not required for this manual-download workflow.
 
 Planned delivery order:
 
@@ -30,7 +30,7 @@ Planned delivery order:
 2. Import and inspect manually downloaded LMP archives, identifying the LMP ModDesc and its installer manifests.
 3. Port the Project Milan base-installer plan: validate the LE3 source/backup, resolve required source files, apply MilanDelta patches, convert package licensee versions, apply the upstream slash manifest, and build a separate LMP target.
 4. Verify, register, launch and manage LMP installations.
-5. Complete the ME3Tweaks incremental updater compatibility work, including real LMP fixtures and live service validation.
+5. Complete Nexus update-chain integration and validate real LMP archive formats before automating any archive application.
 6. Add Nexus integration through Ferrum Core's shared provider service when public-app access is approved.
 
 Manual downloads and local archive imports are intended to work independently of Nexus account/API access.
@@ -57,7 +57,7 @@ The Nexus v3 update-chain endpoints are currently marked experimental. The synch
 
 MilanHost is a required component of a fresh LMP installation and must also have an updater that can operate independently of LMP updates. The fresh-install pipeline stages the official, SHA-256-verified MilanHost ASI and its required ASI-loading dependencies. That initial installation does not constitute an updater.
 
-A dedicated MilanHost updater is required alongside the ME3Tweaks-compatible LMP updater:
+A dedicated MilanHost updater is required alongside the Nexus-based LMP update-chain planner:
 
 - Discover and check official MilanHost releases independently of LMP update checks.
 - Track the installed MilanHost version separately from the installed LMP version.
