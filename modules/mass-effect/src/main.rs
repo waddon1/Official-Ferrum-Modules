@@ -204,7 +204,7 @@ fn dispatch(request: Request) -> Response {
                     "id": "updates",
                     "title": "LMP Updates",
                     "nodes": [
-                        {"type":"group","id":"lmp-update-workflow","label":"LMP mod updates","children":[
+                        {"type":"group","id":"lmp-update-workflow","label":"LMP mod updates and manual fallback","children":[
                             {"type":"text","id":"update-intro","text":"Check for LMP mod updates using the ME3Tweaks classic incremental updater. Ferrum verifies the update manifest and current files, reuses matching files, downloads and verifies changed payloads, stages replacements, and keeps rollback copies. Review the file plan first, then explicitly apply it. Newer dedicated LMP Delta bundles are not yet supported."},
                             {"type":"folder_picker","id":"update-path","label":"LMP installation folder (optional)","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
                             {"type":"file_picker","id":"classic-update-source-moddesc","label":"Original LMP ModDesc.ini (only needed for older installs without a stored update code)"},
@@ -215,11 +215,11 @@ fn dispatch(request: Request) -> Response {
                             {"type":"status","id":"classic-update-apply-result","key":"classic-update-apply"},
                             {"type":"text","id":"nexus-chain-fallback-intro","text":"Nexus incremental file-chain reference only. These links can be downloaded for manual recovery, but their archives are not applied by Ferrum."},
                             {"type":"action","id":"inspect-installed-version","label":"Detect installed LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
-                            {"type":"action","id":"check-updates","label":"Find ordered incremental updates","action":{"method":"mass_effect.update.chain.check","params":{"path":{"$input":"update-path"}}}},
+                            {"type":"action","id":"check-updates","label":"View Nexus file-chain reference","action":{"method":"mass_effect.update.chain.check","params":{"path":{"$input":"update-path"}}}},
                             {"type":"text_input","id":"nxm-link","label":"Optional Nexus Download with Manager link (free accounts)","placeholder":"Paste the complete nxm:// link for the selected file; Premium users can leave this blank","secret":true},
                             {"type":"status","id":"inspect-version-result","key":"inspect-installed-version"},
                             {"type":"status","id":"ordered-updates-result","key":"check-updates"},
-                            {"type":"data_list","id":"lmp-update-steps","key":"check-updates","collection":"steps","primary_field":"version","secondary_fields":["name","file_id"],"row_action":{"method":"core.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","file_version_id":{"$item":"file_id"},"expected_size":{"$item":"size_in_bytes"},"nxm_link":{"$input":"nxm-link"}}},"row_action_label":"Download archive"}
+                            {"type":"data_list","id":"lmp-update-steps","key":"check-updates","collection":"steps","primary_field":"version","secondary_fields":["name","file_id"],"row_action":{"method":"core.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","file_version_id":{"$item":"file_id"},"expected_size":{"$item":"size_in_bytes"},"nxm_link":{"$input":"nxm-link"}}},"row_action_label":"Download only (manual recovery)"}
                         ]}
                     ]
                 },
