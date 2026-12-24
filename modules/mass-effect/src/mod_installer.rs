@@ -287,7 +287,7 @@ pub fn build_project_milan_launcher_install_plan(
         .filter(|value| !value.trim().is_empty())
         .ok_or("Project Milan Launcher ModDesc is missing [LELAUNCHER] ModDir")?;
     let descriptor_parent = Path::new(&descriptor_path).parent()
-        .map(|path| path.to_string_lossy().replace('\\\\', "/"))
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
         .unwrap_or_default();
     let mod_root = if mod_dir.trim() == "." {
         descriptor_parent
