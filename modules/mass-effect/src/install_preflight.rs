@@ -17,7 +17,10 @@ static PREFLIGHT_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LmpInstallPreflight {
+    /// Result of validation only; this is not a completed installation.
     pub status: String,
+    /// False until the module exposes and validates the transactional install action.
+    pub execution_available: bool,
     pub game_root: String,
     pub target_root: String,
     pub archive_path: String,
@@ -212,7 +215,8 @@ pub fn preflight_project_milan_install(
         )?;
 
         Ok(LmpInstallPreflight {
-            status: "ready".into(),
+            status: "preflight_passed".into(),
+            execution_available: false,
             game_root: game_root.display().to_string(),
             target_root: target_root.display().to_string(),
             archive_path: archive_path.display().to_string(),
@@ -230,7 +234,7 @@ pub fn preflight_project_milan_install(
             unavailable_languages: resolved.unavailable_languages,
             missing_optional_localizations: copy_plan.missing_optional_localizations,
             skipped_drm_files: copy_plan.skipped_drm_files,
-            explanation: "All required inputs, upstream manifests, vanilla source files, ModInstaller outputs and slash dependencies passed preflight. No game files were changed. The actual transactional install operation is not yet exposed by the module UI.".into(),
+            explanation: "All required inputs, upstream manifests, vanilla source files, ModInstaller outputs and slash dependencies passed read-only preflight. No game files were changed. Transactional install execution is not yet exposed; this result must not be treated as an installed or installable LMP target.".into(),
         })
     })();
 
