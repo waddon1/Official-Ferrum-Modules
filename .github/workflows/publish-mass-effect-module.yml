@@ -19,10 +19,20 @@ jobs:
     name: Build and publish Linux x86_64 Mass Effect module
     runs-on: ubuntu-24.04
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-        with:
-          ref: Mass-Effect-Module
+      - name: Download Mass Effect source snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/mass-effect-source.tar.gz"
+          curl --fail --location --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/tarball/Mass-Effect-Module" \
+            --output "$ARCHIVE"
+          mkdir -p "$RUNNER_TEMP/mass-effect-source"
+          tar -xzf "$ARCHIVE" --strip-components=1 -C "$RUNNER_TEMP/mass-effect-source"
+          cp -a "$RUNNER_TEMP/mass-effect-source/." "$GITHUB_WORKSPACE/"
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
