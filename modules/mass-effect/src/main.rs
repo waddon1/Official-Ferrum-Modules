@@ -343,7 +343,11 @@ fn dispatch(request: Request) -> Response {
                         if let Some(version) = result.installed_version.as_deref() {
                             match ferrum_mass_effect_module::install_registry::record_successful_install(&root, "milanhost", version, "ferrum_milanhost_updater") {
                                 Ok(status) => Some(status),
-                                Err(error) => return failure(request.id, "installation_registry_write_failed", format!("MilanHost operation completed, but Ferrum could not persist its installation record: {error}")),
+                                Err(error) => {
+                                    let mut response = serde_json::to_value(result).unwrap_or(Value::Null);
+                                    response["tracking_error"] = json!(format!("MilanHost was updated successfully, but Ferrum could not persist its tracking record: {error}"));
+                                    return success(request.id, response);
+                                }
                             }
                         } else { None }
                     } else {
@@ -386,14 +390,13 @@ fn dispatch(request: Request) -> Response {
                 true,
             ) {
                 Ok(result) => {
-                    let tracking = match ferrum_mass_effect_module::install_registry::record_successful_install(
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    match ferrum_mass_effect_module::install_registry::record_successful_install(
                         &root, "lmp", &result.target_version, "ferrum_me3tweaks_classic_incremental_updater",
                     ) {
-                        Ok(status) => status,
-                        Err(error) => return failure(request.id, "installation_registry_write_failed", format!("LMP update completed, but Ferrum could not persist its installation record: {error}")),
-                    };
-                    let mut response = serde_json::to_value(result).unwrap_or(Value::Null);
-                    response["tracking"] = serde_json::to_value(tracking).unwrap_or(Value::Null);
+                        Ok(tracking) => response["tracking"] = serde_json::to_value(tracking).unwrap_or(Value::Null),
+                        Err(error) => response["tracking_error"] = json!(format!("LMP was updated successfully, but Ferrum could not persist its tracking record: {error}")),
+                    }
                     success(request.id, response)
                 }
                 Err(error) => failure(request.id, "update_apply_failed", error),
