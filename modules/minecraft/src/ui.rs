@@ -9,7 +9,6 @@ pub const NO_INSTANCE: &str = "Choose an instance";
 pub const NO_MOD: &str = "Choose a mod";
 
 pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
-    let status = |id: &str, key: &str| json!({"type": "status", "id": id, "key": key});
     let input = |id: &str, label: &str, placeholder: &str| json!({"type": "text_input", "id": id, "label": label, "placeholder": placeholder});
 
     let browse = json!({"id": "browse", "title": "Browse modpacks", "nodes": [
