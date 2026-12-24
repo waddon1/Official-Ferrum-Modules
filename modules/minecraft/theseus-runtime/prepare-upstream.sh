@@ -184,8 +184,13 @@ if "pub async fn launch_session()" not in source:
     if source.count(needle) != 1:
         raise SystemExit("Could not uniquely locate the Theseus Minecraft users API")
     start = source.index(needle)
-    end = source.index("\\n}\\n", start) + len("\\n}\\n")
-    source = source[:end] + "\\n" + wrapper + source[end:]
+    newline = chr(10)
+    end_marker = newline + "}" + newline
+    end = source.find(end_marker, start)
+    if end < 0:
+        raise SystemExit("Could not find the end of the Theseus Minecraft users API")
+    end += len(end_marker)
+    source = source[:end] + newline + wrapper + source[end:]
 path.write_text(source)
 PY
 
