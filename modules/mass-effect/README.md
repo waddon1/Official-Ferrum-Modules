@@ -4,7 +4,7 @@ The Mass Effect module is a Linux-only, independently versioned Rust process mod
 
 ## Shared Aurora UI
 
-The module contributes its Installations, Install LMP, LMP Updates and MilanHost Updates screens through Core's schema-v1 declarative UI renderer. Each workflow uses a shared Aurora group surface. The Installations screen further separates Mass Effect game discovery/inspection from LMP discovery/inspection into distinct nested groups, so users can distinguish the two installation roots while retaining the same read-only discovery and inspection actions. Existing RPC method names and input IDs are unchanged.
+The module contributes its Installations, Install LMP, LMP Updates and MilanHost Updates screens through Core's schema-v1 declarative UI renderer. Each workflow uses a shared Aurora group surface. The Installations screen further separates Mass Effect game discovery/inspection from LMP discovery/inspection into distinct nested groups, so users can distinguish the two installation roots while retaining the same read-only discovery and inspection actions. Existing RPC method names and input IDs are unchanged. The LMP Updates screen also separates automatic Steam-discovered update actions from the manual installation fallback, keeping the manual path picker and its inspect/check/apply actions together. Existing action IDs, RPC parameters and explicit update approval are preserved.
 
 ## Linux installation discovery
 
