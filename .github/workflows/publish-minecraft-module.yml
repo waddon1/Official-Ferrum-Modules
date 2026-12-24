@@ -145,7 +145,7 @@ jobs:
           TAG: ${{ steps.package.outputs.tag }}
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch module-repository "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$RUNNER_TEMP/catalogue"
+          git clone --depth 1 --branch Mass-Effect-Module "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$RUNNER_TEMP/catalogue"
           python3 - "$RUNNER_TEMP/catalogue/repository.json" "$MODULE_VERSION" "$GITHUB_REPOSITORY" "$TAG" <<'PY'
           import json, pathlib, sys
           path, version, repository, tag = sys.argv[1:]
@@ -178,7 +178,7 @@ jobs:
           git add repository.json
           if ! git diff --cached --quiet; then
             git commit -m "Publish Minecraft module $MODULE_VERSION"
-            git push origin HEAD:module-repository
+            git push origin HEAD:Mass-Effect-Module
           else
             echo "Catalogue already contains the correct release metadata; no commit needed."
           fi
