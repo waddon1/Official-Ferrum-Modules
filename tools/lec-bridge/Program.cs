@@ -129,7 +129,7 @@ internal static class Program
         if (decompressedSize <= 0 || decompressedSize > 128 * 1024 * 1024)
             throw new InvalidDataException("Invalid VDB2 decompressed table size.");
         var compressed = reader.ReadBytes(checked((int)(stream.Length - stream.Position)));
-        var tableBytes = LZMA.Decompress(compressed, decompressedSize);
+        var tableBytes = LZMA.Decompress(compressed, (uint)decompressedSize);
         if (tableBytes.Length != decompressedSize)
             throw new InvalidDataException("VDB2 decompressed table size mismatch.");
 
