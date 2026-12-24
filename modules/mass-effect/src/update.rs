@@ -80,6 +80,63 @@ fn moddesc_relative(directory: &str, file: &str) -> Result<String, String> {
     Ok(relative)
 }
 
+/// Reads ME3Tweaks deployment metadata for installations (such as LMP) where
+/// the source ModDesc.ini is stored outside the deployed game directory.
+fn read_me3tweaks_install_metadata(root: &Path) -> Result<ClassicModMetadata, String> {
+    let dlc_root = root.join("BioGame").join("DLC");
+    let entries = fs::read_dir(&dlc_root)
+        .map_err(|e| format!("no ModDesc.ini was found and ME3Tweaks metadata cannot be enumerated: {e}"))?;
+    let mut candidates = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let file_type = entry.file_type().map_err(|e| e.to_string())?;
+        if !file_type.is_dir() || file_type.is_symlink() { continue; }
+        let metadata_path = entry.path().join("_metacmm.txt");
+        let metadata = match fs::symlink_metadata(&metadata_path) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => metadata,
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("cannot inspect {}: {error}", metadata_path.display())),
+        };
+        let _ = metadata;
+        let contents = fs::read_to_string(&metadata_path)
+            .map_err(|e| format!("cannot read {}: {e}", metadata_path.display()))?;
+        let mut lines = contents.lines();
+        let mod_name = lines.next().unwrap_or_default().trim().to_owned();
+        let mod_version = lines.next().unwrap_or_default().trim().to_owned();
+        if mod_name.is_empty() || mod_version.is_empty() { continue; }
+        let mut values = BTreeMap::new();
+        for line in lines {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('[') { continue; }
+            if let Some((key, value)) = line.split_once('=') {
+                values.insert(key.trim().to_ascii_uppercase(), value.trim().to_owned());
+            }
+        }
+        let update_code = values.get("NEXUSUPDATECODE")
+            .or_else(|| values.get("UPDATECODE"))
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|value| *value > 0);
+        let Some(update_code) = update_code else { continue; };
+        if !mod_name.eq_ignore_ascii_case("Legendary Edition Multiplayer") { continue; }
+        candidates.push(ClassicModMetadata {
+            mod_name: Some(mod_name),
+            mod_version: Some(mod_version),
+            update_code: Some(update_code),
+            moddesc_path: values.get("SOURCEMODDESC").cloned().unwrap_or_default(),
+            // ME3Tweaks metadata does not describe the complete source-file
+            // reference graph. Use the updater's full installed-tree inventory.
+            referenced_files: None,
+            referenced_directories: None,
+        });
+    }
+    match candidates.len() {
+        1 => Ok(candidates.remove(0)),
+        0 => Err("no ModDesc.ini or valid Legendary Edition Multiplayer _metacmm.txt metadata was found in the selected LMP root".into()),
+        count => Err(format!("found {count} matching LMP deployment metadata files; refusing ambiguous version detection")),
+    }
+}
+
 /// Reads classic ModDesc.ini metadata and extracts the simple file-reference
 /// forms used by ME3Tweaks. Unsupported alternate/texture/headmorph layouts
 /// deliberately return no reference list, triggering ME3Tweaks' full-directory
@@ -99,7 +156,9 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
             break;
         }
     }
-    let path = descriptor.ok_or("no ModDesc.ini was found in the selected mod root")?;
+    let Some(path) = descriptor else {
+        return read_me3tweaks_install_metadata(root);
+    };
     let contents = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut current_section = String::new();
@@ -980,6 +1039,24 @@ mod tests {
         assert_eq!(metadata.mod_name.as_deref(), Some("Legendary Edition Multiplayer"));
         assert_eq!(metadata.mod_version.as_deref(), Some("1.2.3"));
         assert_eq!(metadata.update_code, Some(42001));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_lmp_version_and_update_code_from_me3tweaks_deployment_metadata() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-metacmm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let metadata_dir = root.join("BioGame/DLC/DLC_MOD_ProjectMilan");
+        fs::create_dir_all(&metadata_dir).unwrap();
+        fs::write(metadata_dir.join("_metacmm.txt"),
+            "Legendary Edition Multiplayer\\n1.0.36\\n143\\n\\n[MDFEATURELEVEL]10\\n[SOURCEMODDESC]LMP\\\\Legendary Edition Multiplayer\\\\moddesc.ini\\n[NEXUSUPDATECODE]2009\\n")
+            .unwrap();
+        let metadata = read_classic_mod_metadata(&root).unwrap();
+        assert_eq!(metadata.mod_name.as_deref(), Some("Legendary Edition Multiplayer"));
+        assert_eq!(metadata.mod_version.as_deref(), Some("1.0.36"));
+        assert_eq!(metadata.update_code, Some(2009));
+        assert!(metadata.referenced_files.is_none());
+        assert!(metadata.moddesc_path.ends_with("moddesc.ini"));
         fs::remove_dir_all(root).unwrap();
     }
 
