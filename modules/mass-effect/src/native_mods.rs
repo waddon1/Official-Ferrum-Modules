@@ -509,6 +509,35 @@ fn fetch_latest_milan_launcher(client: &Client) -> Result<MilanLauncherReleaseAs
         .ok_or("no stable, digest-verified Milan Launcher ASI release was found".into())
 }
 
+fn remove_old_milan_launcher_asis(asi_dir: &Path, keep_name: &str) -> Result<Vec<String>, String> {
+    let metadata = fs::symlink_metadata(asi_dir)
+        .map_err(|e| format!("cannot inspect Milan Launcher ASI directory: {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("Milan Launcher ASI directory must be a real directory, not a symlink".into());
+    }
+    let mut removed = Vec::new();
+    for entry in fs::read_dir(asi_dir)
+        .map_err(|e| format!("cannot enumerate Milan Launcher ASI directory: {e}"))? {
+        let entry = entry.map_err(|e| format!("cannot read Milan Launcher ASI directory entry: {e}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == keep_name
+            || !name.starts_with(MILAN_LAUNCHER_PREFIX)
+            || !name.ends_with(".asi") {
+            continue;
+        }
+        let metadata = entry.file_type()
+            .map_err(|e| format!("cannot inspect managed Milan Launcher ASI {name}: {e}"))?;
+        if metadata.is_symlink() || !metadata.is_file() {
+            return Err(format!("refusing to remove a non-regular managed Milan Launcher ASI: {name}"));
+        }
+        fs::remove_file(entry.path())
+            .map_err(|e| format!("cannot remove previous Milan Launcher ASI {name}: {e}"))?;
+        removed.push(name);
+    }
+    removed.sort();
+    Ok(removed)
+}
+
 /// Install the official Project Milan launcher integration into the sibling
 /// Legendary Edition Launcher target. The ASI manager installs these items
 /// into Launcher/, not into the LMP game's Binaries/Win64 directory:
@@ -523,8 +552,11 @@ pub fn install_milan_launcher_support(launcher_root: &Path) -> Result<Vec<String
     }
     for relative in [
         "MassEffectLauncher.exe",
-        "Content/LauncherUI.swf",
         "Content/EulaUI.swf",
+        "Content/click.wav",
+        "Content/LauncherUI.swf",
+        "Content/Xbox_ControllerIcons.swf",
+        "Content/Sounds/mus_gui_menu_looping_quad.wav",
     ] {
         let path = root.join(relative);
         let meta = fs::symlink_metadata(&path)
@@ -550,11 +582,13 @@ pub fn install_milan_launcher_support(launcher_root: &Path) -> Result<Vec<String
     write_asset(&root, "bink2w64_original.dll", &bink_original)?;
     let asi_path = format!("ASI/{}", launcher_asi.asset_name);
     write_asset(&root, &asi_path, &launcher_asi_bytes)?;
+    let removed_old = remove_old_milan_launcher_asis(&root.join("ASI"), &launcher_asi.asset_name)?;
     installed.extend([
         "bink2w64.dll".to_owned(),
         "bink2w64_original.dll".to_owned(),
         asi_path,
     ]);
+    installed.extend(removed_old.into_iter().map(|name| format!("ASI/{name}")));
     installed.sort();
     installed.dedup();
     Ok(installed)
@@ -563,6 +597,24 @@ pub fn install_milan_launcher_support(launcher_root: &Path) -> Result<Vec<String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replaces_only_previous_managed_milan_launcher_asis() {
+        let root = std::env::temp_dir().join(format!("ferrum-milan-launcher-asi-{}", std::process::id()));
+        let asi_dir = root.join("ASI");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&asi_dir).unwrap();
+        fs::write(asi_dir.join("LELMilanLauncher-v1.0.asi"), b"old").unwrap();
+        fs::write(asi_dir.join("OtherPlugin.asi"), b"keep").unwrap();
+        fs::write(asi_dir.join("LELMilanLauncher-v2.0.asi"), b"latest").unwrap();
+
+        let removed = remove_old_milan_launcher_asis(&asi_dir, "LELMilanLauncher-v2.0.asi").unwrap();
+        assert_eq!(removed, vec!["LELMilanLauncher-v1.0.asi"]);
+        assert!(!asi_dir.join("LELMilanLauncher-v1.0.asi").exists());
+        assert!(asi_dir.join("LELMilanLauncher-v2.0.asi").is_file());
+        assert!(asi_dir.join("OtherPlugin.asi").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn extracts_vc145_runtime_into_launcher_root() {
