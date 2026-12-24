@@ -339,9 +339,8 @@ fn dispatch(request: Request) -> Response {
                 Ok(metadata) => metadata,
                 Err(error) => return failure(request.id, "ferrum_lmp_metadata_read_failed", error),
             };
-            let update_code = metadata.update_code.or_else(|| {
-                ferrum_metadata.as_ref().and_then(|value| value.update_code)
-            });
+            let update_code = ferrum_metadata.as_ref().and_then(|value| value.update_code)
+                .or(metadata.update_code);
             let metadata_source = if ferrum_metadata.as_ref().is_some_and(|value| value.update_code.is_some()) {
                 "Ferrum install metadata"
             } else if metadata.moddesc_path.eq_ignore_ascii_case("ModDesc.ini") {
@@ -349,9 +348,8 @@ fn dispatch(request: Request) -> Response {
             } else {
                 "ME3Tweaks _metacmm.txt"
             };
-            let installed_version = metadata.mod_version.clone().or_else(|| {
-                ferrum_metadata.as_ref().and_then(|value| value.mod_version.clone())
-            });
+            let installed_version = ferrum_metadata.as_ref().and_then(|value| value.mod_version.clone())
+                .or_else(|| metadata.mod_version.clone());
             success(request.id, json!({
                 "root": root.display().to_string(),
                 "mod_name": metadata.mod_name,
@@ -384,8 +382,8 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => return failure(request.id, "ferrum_lmp_metadata_read_failed", error),
             };
             let version = request.params.get("installed_version").and_then(Value::as_str).map(str::to_owned)
-                .or_else(|| metadata.mod_version.clone())
-                .or_else(|| ferrum_metadata.as_ref().and_then(|value| value.mod_version.clone()));
+                .or_else(|| ferrum_metadata.as_ref().and_then(|value| value.mod_version.clone()))
+                .or_else(|| metadata.mod_version.clone());
             let Some(version) = version else {
                 return failure(request.id, "invalid_params", "Installed LMP metadata was found, but it contains no release version");
             };
@@ -516,11 +514,34 @@ fn dispatch(request: Request) -> Response {
                 true,
             ) {
                 Ok(result) => {
+                    // Keep Ferrum's version/code record in sync with the
+                    // deployed LMP metadata after a successful classic update.
+                    // External installs acquire a sidecar on their first
+                    // successful Ferrum update; their unrelated game files stay
+                    // outside the updater's ownership set.
+                    let sidecar_read = ferrum_mass_effect_module::update::read_ferrum_lmp_install_metadata(&root);
+                    let existing_sidecar = sidecar_read.as_ref().ok().and_then(|value| value.clone());
+                    let source_mod = ferrum_mass_effect_module::update::read_classic_mod_metadata(&root).ok();
+                    let update_metadata_warning = match sidecar_read {
+                        Err(error) => Some(format!("LMP files were updated, but Ferrum could not refresh its version metadata: {error}")),
+                        Ok(_) => {
+                            let update_metadata = ferrum_mass_effect_module::update::FerrumLmpInstallMetadata {
+                                schema_version: 1,
+                                update_code: Some(result.update_code),
+                                mod_name: existing_sidecar.as_ref().and_then(|value| value.mod_name.clone())
+                                    .or_else(|| source_mod.as_ref().and_then(|value| value.mod_name.clone())),
+                                mod_version: Some(result.target_version.clone()),
+                                archive_sha256: existing_sidecar.as_ref().and_then(|value| value.archive_sha256.clone()),
+                            };
+                            ferrum_mass_effect_module::update::write_ferrum_lmp_install_metadata(&root, &update_metadata).err()
+                        }
+                    };
                     let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    response["update_metadata_warning"] = json!(update_metadata_warning);
                     response["fme_installation_events"] = json!([{
                         "component_id": "lmp",
                         "installation_root": root.display().to_string(),
-                        "version": result.target_version,
+                        "version": result.target_version.clone(),
                         "source": "ferrum_me3tweaks_classic_incremental_updater",
                         "tracked_paths": result.tracked_paths.clone()
                     }]);
