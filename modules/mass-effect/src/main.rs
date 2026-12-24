@@ -55,6 +55,25 @@ fn dispatch(request: Request) -> Response {
         return failure(request.id, "protocol_mismatch", "Unsupported protocol major version");
     }
     match request.method.as_str() {
+        "mass_effect.lmp.install.preflight" => {
+            let Some(archive_path) = request.params.get("archive_path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select the full LMP package archive first");
+            };
+            let Some(game_root) = request.params.get("game_root").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select the original LE3 game directory first");
+            };
+            let Some(target_root) = request.params.get("target_root").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select a separate LMP installation destination first");
+            };
+            let backup_root = request.params.get("backup_root").and_then(Value::as_str)
+                .filter(|path| !path.trim().is_empty()).map(Path::new);
+            match ferrum_mass_effect_module::install_preflight::preflight_project_milan_install(
+                Path::new(archive_path), Path::new(game_root), backup_root, Path::new(target_root),
+            ) {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "lmp_install_preflight_failed", error),
+            }
+        }
         "module.ui.describe" => success(request.id, json!({
             "schema_version": 1,
             "module_id": MODULE_ID,
@@ -76,8 +95,12 @@ fn dispatch(request: Request) -> Response {
                     "id": "lmp-install",
                     "title": "Install LMP",
                     "nodes": [
-                        {"type":"text","id":"lmp-install-intro","text":"Download the full main Legendary Edition Multiplayer 1.1 archive from Nexus Mods, not the smaller 1.0.36-to-1.1 update (which requires an existing 1.0.36 installation), then select the original archive here. Ferrum will inspect the package and import an immutable copy into its module library. The Project Milan Launcher mod is optional and separate from the LMP base package. MilanHost is a separate required ASI dependency for multiplayer functionality; Ferrum downloads it from its pinned official release and verifies its SHA-256 during installation rather than trusting arbitrary native code inside this archive. This stage does not modify your Steam game installation."},
+                        {"type":"text","id":"lmp-install-intro","text":"Select the full main LMP archive (not a delta update), your original LE3 game directory, and a separate empty LMP destination. Ferrum can inspect and import the archive, then run a read-only install preflight that verifies upstream manifests, vanilla source files, ModInstaller mappings and slash dependencies. Preflight does not modify the game. Transactional installation execution will be exposed in a subsequent step. The optional Project Milan Launcher is separate from the LMP base package."},
                         {"type":"file_picker","id":"lmp-archive","label":"LMP package archive","placeholder":"Select the downloaded .7z or .zip package"},
+                        {"type":"folder_picker","id":"lmp-game-root","label":"Original LE3 game directory","placeholder":"Select Game/ME3 or the directory containing Binaries/Win64"},
+                        {"type":"folder_picker","id":"lmp-target-root","label":"New LMP installation destination","placeholder":"Select a new or empty sibling directory, e.g. Game/LMP"},
+                        {"type":"folder_picker","id":"lmp-backup-root","label":"Optional LE3 backup directory","placeholder":"Select your ME3Tweaks backup if available"},
+                        {"type":"action","id":"preflight-lmp-install","label":"Prepare installation and check requirements","action":{"method":"mass_effect.lmp.install.preflight","params":{"archive_path":{"$input":"lmp-archive"},"game_root":{"$input":"lmp-game-root"},"target_root":{"$input":"lmp-target-root"},"backup_root":{"$input":"lmp-backup-root"}}}},
                         {"type":"action","id":"inspect-lmp-package","label":"Inspect LMP archive","action":{"method":"mass_effect.lmp.package.inspect","params":{"path":{"$input":"lmp-archive"}}}},
                         {"type":"action","id":"import-lmp-package","label":"Import archive into Ferrum","action":{"method":"mass_effect.lmp.package.import","params":{"path":{"$input":"lmp-archive"}}}},
                         {"type":"action","id":"plan-lmp-mod","label":"Preview Project Milan file mapping","action":{"method":"mass_effect.lmp.package.plan_mod","params":{"path":{"$input":"lmp-archive"}}}},
@@ -277,6 +300,7 @@ fn main() {
             "mass_effect.lmp.package.inspect".into(),
             "mass_effect.lmp.package.import".into(),
             "mass_effect.lmp.package.list".into(),
+            "mass_effect.lmp.install.preflight".into(),
             "mass_effect.update.check".into(),
             "mass_effect.update.apply".into(),
             "mass_effect.milanhost.update.check".into(),
