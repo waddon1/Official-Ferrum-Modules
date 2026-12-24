@@ -62,6 +62,10 @@ pub struct LmpInstallExecutionResult {
     pub lmp_tracked_paths: Vec<String>,
     pub milanhost_version: Option<String>,
     pub milanhost_tracked_paths: Vec<String>,
+    pub launcher_mod_version: Option<String>,
+    pub launcher_mod_tracked_paths: Vec<String>,
+    pub launcher_mod_backup: Option<String>,
+    pub launcher_mod_warning: Option<String>,
     pub launcher_support_files: Vec<String>,
     pub launcher_support_warning: Option<String>,
     pub proton_tool: String,
@@ -326,14 +330,31 @@ pub fn execute_project_milan_install(
     let launcher_root = commit.target.parent()
         .ok_or("LMP installation directory has no sibling Launcher location")?
         .join("Launcher");
+    let launcher_mod_result =
+        crate::archive::install_project_milan_launcher_mod_from_archive(&archive_path, &launcher_root);
+    let (launcher_mod_version, launcher_mod_tracked_paths, launcher_mod_backup, launcher_mod_warning) =
+        match launcher_mod_result {
+            Ok(result) => (
+                result.mod_version,
+                result.installed_files,
+                result.retained_backup,
+                None,
+            ),
+            Err(error) => (None, Vec::new(), None, Some(error)),
+        };
     let (launcher_support_files, launcher_support_warning) =
         match crate::native_mods::install_milan_launcher_support(&launcher_root) {
             Ok(files) => (files, None),
             Err(error) => (Vec::new(), Some(error)),
         };
+    let install_status = if launcher_mod_warning.is_some() || launcher_support_warning.is_some() {
+        "installed_with_launcher_warning"
+    } else {
+        "installed"
+    };
 
     Ok(LmpInstallExecutionResult {
-        status: "installed".into(),
+        status: install_status.into(),
         installation_root: commit.target.display().to_string(),
         archive_sha256: checked.archive_sha256,
         update_code: mod_plan.update_code,
@@ -345,6 +366,10 @@ pub fn execute_project_milan_install(
         lmp_tracked_paths,
         milanhost_version,
         milanhost_tracked_paths,
+        launcher_mod_version,
+        launcher_mod_tracked_paths,
+        launcher_mod_backup,
+        launcher_mod_warning,
         launcher_support_files,
         launcher_support_warning,
         proton_tool: selection.tool_name,
