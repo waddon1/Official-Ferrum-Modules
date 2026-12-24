@@ -1398,7 +1398,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let path = root.join("ModDesc.ini");
-        fs::write(&path, "[ModInfo]\\nModName=Legendary Edition Multiplayer\\nModVer=1.1\\n[Updates]\\nUpdateCode=42001\\n").unwrap();
+        fs::write(&path, "[ModInfo]\nModName=Legendary Edition Multiplayer\nModVer=1.1\n[Updates]\nUpdateCode=42001\n").unwrap();
         assert_eq!(read_classic_update_code_from_moddesc(&path).unwrap(), 42001);
         fs::remove_dir_all(&root).unwrap();
     }
@@ -1409,7 +1409,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).unwrap();
         let path = root.join("ModDesc.ini");
-        fs::write(&path, "[ModInfo]\\nModName=Legendary Edition Multiplayer\\n[MetaCMM]\\nNEXUSUPDATECODE=2009\\n").unwrap();
+        fs::write(&path, "[ModInfo]\nModName=Legendary Edition Multiplayer\n[MetaCMM]\nNEXUSUPDATECODE=2009\n").unwrap();
         let error = read_classic_update_code_from_moddesc(&path).unwrap_err();
         assert!(error.contains("does not contain"));
         fs::remove_dir_all(&root).unwrap();
