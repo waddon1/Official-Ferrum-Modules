@@ -237,8 +237,8 @@ pub fn execute_project_milan_install(
     let codec = crate::lec_bridge::WineLecPackageCodec::from_steam_selection(
         &selection,
         helper,
-        &game_root,
-        &oodle_cache,
+        game_root.clone(),
+        oodle_cache.clone(),
         &ferrum_compat_data,
     )?;
 
