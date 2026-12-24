@@ -544,12 +544,20 @@ mod tests {
         assert!(contribution["screens"].as_array().is_some_and(|screens| !screens.is_empty()));
         let nodes = contribution["screens"][0]["nodes"][0]["children"].as_array().unwrap();
         assert_eq!(contribution["screens"][0]["nodes"][0]["type"], "group");
-        assert!(nodes.iter().any(|node| node["id"] == "discover-steam"
+        let game_nodes = nodes.iter()
+            .find(|node| node["id"] == "game-discovery-group")
+            .and_then(|node| node["children"].as_array())
+            .expect("game discovery group must contain its workflow");
+        let lmp_nodes = nodes.iter()
+            .find(|node| node["id"] == "lmp-discovery-group")
+            .and_then(|node| node["children"].as_array())
+            .expect("LMP discovery group must contain its workflow");
+        assert!(game_nodes.iter().any(|node| node["id"] == "discover-steam"
             && node["action"]["method"] == "mass_effect.install.discover_steam"));
-        assert!(nodes.iter().any(|node| node["id"] == "discover-lmp"
+        assert!(lmp_nodes.iter().any(|node| node["id"] == "discover-lmp"
             && node["action"]["method"] == "mass_effect.lmp.discover"));
-        assert!(nodes.iter().any(|node| node["type"] == "folder_picker" && node["id"] == "lmp-path"));
-        assert!(nodes.iter().any(|node| node["id"] == "inspect-lmp"
+        assert!(lmp_nodes.iter().any(|node| node["type"] == "folder_picker" && node["id"] == "lmp-path"));
+        assert!(lmp_nodes.iter().any(|node| node["id"] == "inspect-lmp"
             && node["action"]["method"] == "mass_effect.lmp.inspect"
             && node["action"]["params"]["path"]["$input"] == "lmp-path"));
         let install_nodes = contribution["screens"][1]["nodes"][0]["children"].as_array().unwrap();
