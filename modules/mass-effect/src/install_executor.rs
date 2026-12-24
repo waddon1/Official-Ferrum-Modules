@@ -62,6 +62,8 @@ pub struct LmpInstallExecutionResult {
     pub lmp_tracked_paths: Vec<String>,
     pub milanhost_version: Option<String>,
     pub milanhost_tracked_paths: Vec<String>,
+    pub launcher_support_files: Vec<String>,
+    pub launcher_support_warning: Option<String>,
     pub proton_tool: String,
     pub proton_selection_source: String,
     pub ferrum_compat_data_path: String,
@@ -317,6 +319,19 @@ pub fn execute_project_milan_install(
 
     let (milanhost_version, milanhost_tracked_paths) = find_installed_milanhost(&commit.target);
 
+    // The optional Project Milan Launcher mod itself is a separate LELAUNCHER
+    // package, but its native integration is installed here into the sibling
+    // Launcher target. Failure is reported separately because the LMP target
+    // has already been safely committed and must not be misreported as absent.
+    let launcher_root = commit.target.parent()
+        .ok_or("LMP installation directory has no sibling Launcher location")?
+        .join("Launcher");
+    let (launcher_support_files, launcher_support_warning) =
+        match crate::native_mods::install_milan_launcher_support(&launcher_root) {
+            Ok(files) => (files, None),
+            Err(error) => (Vec::new(), Some(error)),
+        };
+
     Ok(LmpInstallExecutionResult {
         status: "installed".into(),
         installation_root: commit.target.display().to_string(),
@@ -330,6 +345,8 @@ pub fn execute_project_milan_install(
         lmp_tracked_paths,
         milanhost_version,
         milanhost_tracked_paths,
+        launcher_support_files,
+        launcher_support_warning,
         proton_tool: selection.tool_name,
         proton_selection_source: selection.selection_source,
         ferrum_compat_data_path: codec.steam_compat_data_path
