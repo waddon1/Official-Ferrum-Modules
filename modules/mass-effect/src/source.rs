@@ -422,6 +422,16 @@ mod tests {
     }
 
     #[test]
+    fn parses_pinned_me3tweaks_le3_vanilla_database_fixture() {
+        let Ok(path) = std::env::var("FERRUM_TEST_LE3_DATABASE_PATH") else { return; };
+        let bytes = fs::read(&path).unwrap();
+        verify_le3_database_sha256(&bytes).unwrap();
+        let db = load_md5t_database(Path::new(&path)).unwrap();
+        assert!(db.normalized_paths().len() > 1_000);
+        assert!(db.records("BioGame/CookedPCConsole/Core.pcc").is_some());
+    }
+
+    #[test]
     fn parses_upstream_md5t_name_and_hash_tables() {
         let mut bytes = Vec::new();
         bytes.extend_from_slice(&1i32.to_le_bytes());
