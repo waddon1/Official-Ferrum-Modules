@@ -46,6 +46,11 @@
       "release_workflow": "https://github.com/waddon1/Official-Ferrum-Modules/actions/workflows/publish-minecraft-module.yml",
       "versions": [
         {
+          "version": "0.1.61",
+          "release_metadata": "https://github.com/waddon1/Official-Ferrum-Modules/releases/download/minecraft-module-v0.1.61/module-release.json",
+          "yanked": false
+        },
+        {
           "version": "0.1.60",
           "release_metadata": "https://github.com/waddon1/Official-Ferrum-Modules/releases/download/minecraft-module-v0.1.60/module-release.json",
           "yanked": false
