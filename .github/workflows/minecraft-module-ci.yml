@@ -43,6 +43,12 @@ jobs:
           AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch --no-tags --depth=1 origin "$GITHUB_REF"
           git checkout --detach FETCH_HEAD
+          CHECKED_OUT_SHA="$(git rev-parse HEAD)"
+          if [[ "$CHECKED_OUT_SHA" != "$GITHUB_SHA" ]]; then
+            echo "The ref moved while this CI run was queued; refusing to build a different commit." >&2
+            echo "Event SHA: $GITHUB_SHA; checked-out SHA: $CHECKED_OUT_SHA" >&2
+            exit 1
+          fi
 
       - name: Read and validate module version
         id: module-version
@@ -132,7 +138,7 @@ jobs:
           name: ferrum-minecraft-module-${{ steps.module-version.outputs.version }}-linux-x86_64
           path: ${{ runner.temp }}/minecraft-module-artifact/*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
 
       - name: Upload Cargo timing report
         if: always()
@@ -156,6 +162,12 @@ jobs:
           AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch --no-tags --depth=1 origin "$GITHUB_REF"
           git checkout --detach FETCH_HEAD
+          CHECKED_OUT_SHA="$(git rev-parse HEAD)"
+          if [[ "$CHECKED_OUT_SHA" != "$GITHUB_SHA" ]]; then
+            echo "The ref moved while this CI run was queued; refusing to build a different commit." >&2
+            echo "Event SHA: $GITHUB_SHA; checked-out SHA: $CHECKED_OUT_SHA" >&2
+            exit 1
+          fi
 
       - name: Read and validate module version
         id: module-version
@@ -326,7 +338,7 @@ jobs:
           name: ferrum-theseus-runtime-${{ steps.module-version.outputs.version }}-linux-x86_64
           path: ${{ runner.temp }}/theseus-runtime-artifact/*
           if-no-files-found: error
-          retention-days: 30
+          retention-days: 90
 
       - name: Upload Cargo timing report
         if: always()
