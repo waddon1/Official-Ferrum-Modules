@@ -161,7 +161,7 @@ import sys
 
 path = Path(sys.argv[1])
 source = path.read_text()
-needle = """/// Classifies why signing in to Microsoft failed"""
+needle = "pub async fn users() -> crate::Result<Vec<Credentials>> {"
 wrapper = """/// Return a short-lived Minecraft launch session from the same account
 /// database Theseus uses for instances. Never expose the refresh token.
 pub async fn launch_session() -> crate::Result<Option<serde_json::Value>> {
@@ -180,10 +180,12 @@ pub async fn launch_session() -> crate::Result<Option<serde_json::Value>> {
 }
 
 """
-if source.count(needle) != 1:
-    raise SystemExit("Could not uniquely locate the Theseus Minecraft auth API insertion point")
 if "pub async fn launch_session()" not in source:
-    source = source.replace(needle, wrapper + needle, 1)
+    if source.count(needle) != 1:
+        raise SystemExit("Could not uniquely locate the Theseus Minecraft users API")
+    start = source.index(needle)
+    end = source.index("\\n}\\n", start) + len("\\n}\\n")
+    source = source[:end] + "\\n" + wrapper + source[end:]
 path.write_text(source)
 PY
 
