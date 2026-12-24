@@ -222,12 +222,6 @@ jobs:
           }
           GRADLE
 
-      - name: Cache Theseus Cargo builds
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            modules/minecraft/theseus-runtime -> target
-
       - name: Cache pinned Theseus source checkout
         uses: actions/cache@v4
         with:
@@ -236,6 +230,13 @@ jobs:
 
       - name: Prepare and verify no-telemetry, no-Discord, no-social Theseus source
         run: bash modules/minecraft/theseus-runtime/prepare-upstream.sh
+
+      # Prepare the path dependency before rust-cache runs cargo metadata.
+      - name: Cache Theseus Cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            modules/minecraft/theseus-runtime -> target
 
       - name: Initialise build timing summary
         run: |
@@ -295,7 +296,7 @@ jobs:
             if [[ "$profile" == "thin" ]]; then
               CARGO_PROFILE_RELEASE_LTO=thin CARGO_TARGET_DIR="$target" cargo build --manifest-path modules/minecraft/theseus-runtime/Cargo.toml --release --bin ferrum-theseus-runtime --timings
             else
-              CARGO_PROFILE_RELEASE_LTO=false CARGO_TARGET_DIR="$target" cargo build --manifest-path modules/minecraft/theseus-runtime/Cargo.toml --release --bin ferrum-theseus-runtime --timings
+              CARGO_PROFILE_RELEASE_LTO=off CARGO_TARGET_DIR="$target" cargo build --manifest-path modules/minecraft/theseus-runtime/Cargo.toml --release --bin ferrum-theseus-runtime --timings
             fi
             elapsed=$((SECONDS - started))
             bytes="$(stat -c '%s' "$target/release/ferrum-theseus-runtime")"
