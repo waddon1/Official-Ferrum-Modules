@@ -432,9 +432,6 @@ fn dispatch(request: Request) -> Response {
                 None
             };
             let update_code = stored_update_code.or(source_moddesc_code);
-            let update_metadata_warning = update_code.and_then(|code| {
-                persist_lmp_update_code(&root, &metadata, ferrum_metadata.as_ref(), code)
-            });
             let metadata_source = if ferrum_metadata.as_ref().is_some_and(|value| value.update_code.is_some()) {
                 "Ferrum install metadata"
             } else if metadata.update_code.is_some() {
@@ -454,7 +451,6 @@ fn dispatch(request: Request) -> Response {
                 "installed_version": installed_version,
                 "update_code": update_code,
                 "metadata_source": metadata_source,
-                "update_metadata_warning": update_metadata_warning,
                 "fme_installation_queries": [{
                     "component_id": "lmp",
                     "installation_root": root.display().to_string(),
