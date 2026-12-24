@@ -304,7 +304,7 @@ pub fn read_classic_update_code_from_moddesc(path: &Path) -> Result<u32, String>
         .map_err(|error| format!("cannot read source ModDesc.ini: {error}"))?;
     let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut current_section = String::new();
-    for raw_line in contents.trim_start_matches('\\u{feff}').lines() {
+    for raw_line in contents.trim_start_matches('\u{feff}').lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with(';') || line.starts_with('#') { continue; }
         if line.starts_with('[') && line.ends_with(']') {
