@@ -55,6 +55,7 @@ pub struct TrackingStatus {
     pub tracked_file_count: usize,
     pub changed_files: Vec<String>,
     pub missing_files: Vec<String>,
+    pub added_files: Vec<String>,
     pub explanation: String,
 }
 
@@ -180,6 +181,7 @@ pub fn record_successful_install(
         tracked_file_count: files.len(),
         changed_files: Vec::new(),
         missing_files: Vec::new(),
+        added_files: Vec::new(),
         explanation: format!("Ferrum recorded {component} {version} after a successful operation and saved SHA-256 hashes for {} files.", files.len()),
     })
 }
@@ -200,6 +202,7 @@ pub fn inspect_tracking(root: &Path, component: &str, observed_version: Option<&
             tracked_file_count: 0,
             changed_files: Vec::new(),
             missing_files: Vec::new(),
+            added_files: Vec::new(),
             explanation: "Ferrum has no successful-install record for this component. The observed version comes from the installation's own metadata; Ferrum does not claim to have installed it.".into(),
         });
     };
@@ -214,12 +217,13 @@ pub fn inspect_tracking(root: &Path, component: &str, observed_version: Option<&
         }
     }
     let version_changed = observed_version.is_some_and(|version| version != record.version);
+    let added = current.keys().filter(|file| !record.file_hashes.contains_key(*file)).cloned().collect::<Vec<_>>();
     let tracking = if version_changed { "version_changed_outside_ferrum" }
-        else if !changed.is_empty() || !missing.is_empty() { "files_modified_outside_ferrum" }
+        else if !changed.is_empty() || !missing.is_empty() || !added.is_empty() { "files_modified_outside_ferrum" }
         else { "ferrum_managed_verified" };
     let explanation = match tracking {
         "version_changed_outside_ferrum" => "The observed installation version differs from Ferrum's last recorded successful version. The registry was not silently rewritten.".into(),
-        "files_modified_outside_ferrum" => format!("{} tracked file(s) changed and {} are missing since Ferrum's last successful operation.", changed.len(), missing.len()),
+        "files_modified_outside_ferrum" => format!("{} tracked file(s) changed, {} are missing, and {} untracked file(s) appeared since Ferrum's last successful operation.", changed.len(), missing.len(), added.len()),
         _ => "The observed version and all tracked file hashes match Ferrum's last successful operation.".into(),
     };
     Ok(TrackingStatus {
@@ -230,6 +234,7 @@ pub fn inspect_tracking(root: &Path, component: &str, observed_version: Option<&
         tracked_file_count: record.file_hashes.len(),
         changed_files: changed,
         missing_files: missing,
+        added_files: added,
         explanation,
     })
 }
