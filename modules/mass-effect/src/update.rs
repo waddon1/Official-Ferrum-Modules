@@ -281,6 +281,60 @@ fn read_me3tweaks_install_metadata(root: &Path) -> Result<ClassicModMetadata, St
     }
 }
 
+/// Reads the classic ME3Tweaks updater code from an explicitly selected source
+/// ModDesc.ini. The deployed _metacmm.txt stores a source-relative path and a
+/// Nexus ID, not the classic update-service code, so the user may need to select
+/// the original ModDesc from their ME3Tweaks mod library.
+pub fn read_classic_update_code_from_moddesc(path: &Path) -> Result<u32, String> {
+    let parent = path.parent()
+        .ok_or_else(|| "source ModDesc.ini must have a parent directory".to_owned())?;
+    reject_symlink_path_components(parent)?;
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("cannot inspect source ModDesc.ini: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("source ModDesc.ini must be a regular file, not a symbolic link".into());
+    }
+    if !path.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("moddesc.ini")) {
+        return Err("select the original moddesc.ini file from the LMP source package or ME3Tweaks mod library".into());
+    }
+    if metadata.len() > 2 * 1024 * 1024 {
+        return Err("source ModDesc.ini exceeds the 2 MiB safety limit".into());
+    }
+    let contents = fs::read_to_string(path)
+        .map_err(|error| format!("cannot read source ModDesc.ini: {error}"))?;
+    let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut current_section = String::new();
+    for raw_line in contents.trim_start_matches('\u{feff}').lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') { continue; }
+        if line.starts_with('[') && line.ends_with(']') {
+            current_section = line[1..line.len() - 1].trim().to_ascii_uppercase();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue; };
+        sections.entry(current_section.clone()).or_default()
+            .insert(key.trim().to_ascii_lowercase(), value.trim().trim_matches('"').to_owned());
+    }
+    let mod_name = sections.get("MODINFO").and_then(|values| values.get("modname"))
+        .or_else(|| sections.values().find_map(|values| values.get("modname")));
+    if let Some(name) = mod_name {
+        let lower = name.to_ascii_lowercase();
+        if !(lower.contains("legendary edition multiplayer") || lower.contains("project milan")
+            || lower == "lmp" || lower.starts_with("lmp ")) {
+            return Err(format!("selected ModDesc.ini belongs to '{name}', not Legendary Edition Multiplayer"));
+        }
+    }
+    let code = sections.get("UPDATES").and_then(|values| values.get("updatecode"))
+        .or_else(|| sections.get("MODINFO").and_then(|values| values.get("updatecode")))
+        .ok_or_else(|| "source ModDesc.ini does not contain [Updates] UpdateCode or legacy [ModInfo] UpdateCode".to_owned())?;
+    let parsed = code.parse::<u32>()
+        .map_err(|_| "source ModDesc.ini contains an invalid classic UpdateCode".to_owned())?;
+    if parsed == 0 {
+        return Err("source ModDesc.ini contains a zero classic UpdateCode".into());
+    }
+    Ok(parsed)
+}
+
 /// Reads classic ModDesc.ini metadata and extracts the simple file-reference
 /// forms used by ME3Tweaks. Unsupported alternate/texture/headmorph layouts
 /// deliberately return no reference list, triggering ME3Tweaks' full-directory
@@ -1336,6 +1390,29 @@ mod tests {
         assert_eq!(plan.files[0].local_source, None);
         assert!(plan.files_to_delete.iter().any(|path| path == "Unused-duplicate.bin"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn reads_classic_update_code_from_selected_source_moddesc() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-source-moddesc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("ModDesc.ini");
+        fs::write(&path, "[ModInfo]\nModName=Legendary Edition Multiplayer\nModVer=1.1\n[Updates]\nUpdateCode=42001\n").unwrap();
+        assert_eq!(read_classic_update_code_from_moddesc(&path).unwrap(), 42001);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn source_moddesc_reader_does_not_treat_nexus_update_id_as_classic_code() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-nexus-code-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("ModDesc.ini");
+        fs::write(&path, "[ModInfo]\nModName=Legendary Edition Multiplayer\n[MetaCMM]\nNEXUSUPDATECODE=2009\n").unwrap();
+        let error = read_classic_update_code_from_moddesc(&path).unwrap_err();
+        assert!(error.contains("does not contain"));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

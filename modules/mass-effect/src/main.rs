@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use ferrum_mass_effect_module::archive;
 
 use serde::{Deserialize, Serialize};
@@ -209,12 +211,13 @@ fn dispatch(request: Request) -> Response {
                     "title": "LMP Updates",
                     "nodes": [
                         {"type":"group","id":"lmp-update-workflow","label":"LMP updates","children":[
-                        {"type":"text","id":"update-intro","text":"Ferrum uses the selected manual LMP folder when one is supplied; otherwise it searches detected Steam libraries. Detect the installed version first, then check for incremental updates. Use Browse to select the actual LMP root containing Binaries/Win64 and BioGame/DLC. Leave the folder blank to rely on automatic discovery. For installations created outside Ferrum, enter the classic ME3Tweaks update code from the source ModDesc [Updates] UpdateCode (legacy [ModInfo] UpdateCode is accepted). MetaCMM [NEXUSUPDATECODE] is a Nexus mod ID, not the classic updater code."},
-                        {"type":"text_input","id":"lmp-update-code","label":"Classic ME3Tweaks update code (manual installs)","placeholder":"Leave blank to use ModDesc or Ferrum install metadata"},
+                        {"type":"text","id":"update-intro","text":"Ferrum uses the selected manual LMP folder when one is supplied; otherwise it searches detected Steam libraries. Detect the installed version first, then check for incremental updates. Use Browse to select the actual LMP root containing Binaries/Win64 and BioGame/DLC. For an older ME3Tweaks installation, select the original source ModDesc.ini from your ME3Tweaks mod library below; the deployed _metacmm.txt records its relative source path but does not contain the classic update code. You can enter the numeric classic code manually if you already know it. Never use the MetaCMM [NEXUSUPDATECODE] value: that is a Nexus mod ID."},
+                        {"type":"file_picker","id":"lmp-source-moddesc","label":"Original LMP source ModDesc.ini (optional)","placeholder":"Select the source moddesc.ini from the ME3Tweaks mod library"},
+                        {"type":"text_input","id":"lmp-update-code","label":"Classic ME3Tweaks update code override (optional)","placeholder":"Enter only if you already know the numeric classic code"},
                         {"type":"group","id":"lmp-update-auto-group","label":"Automatic update workflow","children":[
-                        {"type":"action","id":"inspect-installed-version-auto","label":"Detect installed LMP version automatically","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
-                        {"type":"action","id":"check-updates-auto","label":"Check for updates automatically","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"update_code":{"$input":"lmp-update-code"},"force":false}}},
-                        {"type":"action","id":"verify-repair-lmp-auto","label":"Verify all LMP files and check for repairs","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"update_code":{"$input":"lmp-update-code"},"force":true}}},
+                        {"type":"action","id":"inspect-installed-version-auto","label":"Detect installed LMP version automatically","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"},"source_moddesc_path":{"$input":"lmp-source-moddesc"}}}},
+                        {"type":"action","id":"check-updates-auto","label":"Check for updates automatically","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"update_code":{"$input":"lmp-update-code"},"source_moddesc_path":{"$input":"lmp-source-moddesc"},"force":false}}},
+                        {"type":"action","id":"verify-repair-lmp-auto","label":"Verify all LMP files and check for repairs","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"update_code":{"$input":"lmp-update-code"},"source_moddesc_path":{"$input":"lmp-source-moddesc"},"force":true}}},
                         {"type":"action","id":"apply-updates-auto","label":"Apply reviewed update","action":{"method":"mass_effect.update.apply","params":{"path":{"$input":"update-path"},"approved":true}}},
                         {"type":"status","id":"auto-inspect-result","key":"inspect-installed-version-auto"},
                         {"type":"status","id":"auto-check-result","key":"check-updates-auto"},
@@ -223,9 +226,9 @@ fn dispatch(request: Request) -> Response {
                         ]},
                         {"type":"group","id":"lmp-update-manual-group","label":"Manual installation fallback","children":[
                         {"type":"folder_picker","id":"update-path","label":"Manual LMP directory fallback","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
-                        {"type":"action","id":"inspect-installed-version-manual","label":"Inspect selected LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
-                        {"type":"action","id":"check-updates-manual","label":"Check selected installation for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"update_code":{"$input":"lmp-update-code"},"force":false}}},
-                        {"type":"action","id":"verify-repair-lmp-manual","label":"Verify all LMP files and check for repairs","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"update_code":{"$input":"lmp-update-code"},"force":true}}},
+                        {"type":"action","id":"inspect-installed-version-manual","label":"Inspect selected LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"},"source_moddesc_path":{"$input":"lmp-source-moddesc"}}}},
+                        {"type":"action","id":"check-updates-manual","label":"Check selected installation for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"update_code":{"$input":"lmp-update-code"},"source_moddesc_path":{"$input":"lmp-source-moddesc"},"force":false}}},
+                        {"type":"action","id":"verify-repair-lmp-manual","label":"Verify all LMP files and check for repairs","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"update_code":{"$input":"lmp-update-code"},"source_moddesc_path":{"$input":"lmp-source-moddesc"},"force":true}}},
                         {"type":"action","id":"apply-updates-manual","label":"Apply reviewed update to selected installation","action":{"method":"mass_effect.update.apply","params":{"path":{"$input":"update-path"},"approved":true}}},
                         {"type":"status","id":"manual-inspect-result","key":"inspect-installed-version-manual"},
                         {"type":"status","id":"manual-check-result","key":"check-updates-manual"},
@@ -339,10 +342,27 @@ fn dispatch(request: Request) -> Response {
                 Ok(metadata) => metadata,
                 Err(error) => return failure(request.id, "ferrum_lmp_metadata_read_failed", error),
             };
-            let update_code = ferrum_metadata.as_ref().and_then(|value| value.update_code)
+            let stored_update_code = ferrum_metadata.as_ref().and_then(|value| value.update_code)
                 .or(metadata.update_code);
+            let source_moddesc_code = if stored_update_code.is_none() {
+                match request.params.get("source_moddesc_path")
+                    .and_then(Value::as_str).filter(|path| !path.trim().is_empty()) {
+                    Some(path) => match ferrum_mass_effect_module::update::read_classic_update_code_from_moddesc(Path::new(path)) {
+                        Ok(code) => Some(code),
+                        Err(error) => return failure(request.id, "source_moddesc_read_failed", error),
+                    },
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let update_code = stored_update_code.or(source_moddesc_code);
             let metadata_source = if ferrum_metadata.as_ref().is_some_and(|value| value.update_code.is_some()) {
                 "Ferrum install metadata"
+            } else if metadata.update_code.is_some() {
+                "Installed ModDesc.ini"
+            } else if source_moddesc_code.is_some() {
+                "Selected source ModDesc.ini"
             } else if metadata.moddesc_path.eq_ignore_ascii_case("ModDesc.ini") {
                 "ModDesc.ini"
             } else {
@@ -364,7 +384,7 @@ fn dispatch(request: Request) -> Response {
                 "explanation": if update_code.is_some() {
                     "Installed LMP metadata was inspected locally. The classic ME3Tweaks update code was read from the source ModDesc or Ferrum's install metadata."
                 } else {
-                    "Installed LMP version was detected, but no classic updater code was found. Enter the ModDesc [Updates] UpdateCode manually; MetaCMM NexusUpdateCode is a Nexus ID and is not valid here."
+                    "Installed LMP version was detected, but no classic updater code was found. Select the original LMP ModDesc.ini from the ME3Tweaks mod library, or enter its numeric UpdateCode manually. MetaCMM NEXUSUPDATECODE is a Nexus ID and is not valid here."
                 }
             }))
         }
@@ -393,12 +413,26 @@ fn dispatch(request: Request) -> Response {
             let requested_update_code = request.params.get("update_code").and_then(Value::as_u64)
                 .or_else(|| request.params.get("update_code").and_then(Value::as_str)
                     .and_then(|value| value.trim().parse::<u64>().ok()));
+            let stored_update_code = metadata.update_code
+                .or_else(|| ferrum_metadata.as_ref().and_then(|value| value.update_code));
+            let source_moddesc_code = if requested_update_code.is_none() && stored_update_code.is_none() {
+                match request.params.get("source_moddesc_path")
+                    .and_then(Value::as_str).filter(|path| !path.trim().is_empty()) {
+                    Some(path) => match ferrum_mass_effect_module::update::read_classic_update_code_from_moddesc(Path::new(path)) {
+                        Ok(code) => Some(code),
+                        Err(error) => return failure(request.id, "source_moddesc_read_failed", error),
+                    },
+                    None => None,
+                }
+            } else {
+                None
+            };
             let update_code = requested_update_code
-                .or_else(|| metadata.update_code.map(u64::from))
-                .or_else(|| ferrum_metadata.as_ref().and_then(|value| value.update_code).map(u64::from));
+                .or_else(|| stored_update_code.map(u64::from))
+                .or_else(|| source_moddesc_code.map(u64::from));
             let Some(update_code) = update_code else {
                 return failure(request.id, "classic_update_code_required",
-                    "The classic ME3Tweaks update code is missing. Enter the value from the source ModDesc [Updates] UpdateCode (legacy [ModInfo] UpdateCode is also accepted). MetaCMM [NEXUSUPDATECODE] is not the classic update code.");
+                    "The classic ME3Tweaks update code is missing. Select the original LMP ModDesc.ini from your ME3Tweaks mod library, or enter its numeric [Updates] UpdateCode (legacy [ModInfo] UpdateCode is accepted). MetaCMM [NEXUSUPDATECODE] is only a Nexus mod ID.");
             };
             let Ok(update_code) = u32::try_from(update_code) else {
                 return failure(request.id, "invalid_params", "The ME3Tweaks update code is out of range");
@@ -681,6 +715,15 @@ mod tests {
         assert!(lmp_nodes.iter().any(|node| node["id"] == "inspect-lmp"
             && node["action"]["method"] == "mass_effect.lmp.inspect"
             && node["action"]["params"]["path"]["$input"] == "lmp-path"));
+        let update_nodes = contribution["screens"][2]["nodes"][0]["children"].as_array().unwrap();
+        assert!(update_nodes.iter().any(|node| node["type"] == "file_picker"
+            && node["id"] == "lmp-source-moddesc"));
+        let update_group = update_nodes.iter()
+            .find(|node| node["id"] == "lmp-update-auto-group")
+            .and_then(|node| node["children"].as_array())
+            .expect("automatic LMP update actions must be present");
+        assert!(update_group.iter().any(|node| node["id"] == "check-updates-auto"
+            && node["action"]["params"]["source_moddesc_path"]["$input"] == "lmp-source-moddesc"));
         let install_nodes = contribution["screens"][1]["nodes"][0]["children"].as_array().unwrap();
         assert_eq!(contribution["screens"][1]["nodes"][0]["type"], "group");
         assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));

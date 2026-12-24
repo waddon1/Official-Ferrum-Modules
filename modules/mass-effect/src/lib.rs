@@ -339,15 +339,19 @@ pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
         return Err("selected LMP installation must be a real directory".into());
     }
 
-    // Project Milan produces a standalone 64-bit LE3 target. Also accept
-    // callers that select the enclosing Legendary Edition root.
+    // Project Milan creates a standalone target and renames the executable
+    // to MassEffectMultiplayer.exe. Also accept MassEffect3.exe for older
+    // deployments and callers selecting the enclosing Legendary Edition root.
     let layouts = [
-        ("Binaries/Win64/MassEffect3.exe", "BioGame/DLC"),
-        ("Game/ME3/Binaries/Win64/MassEffect3.exe", "Game/ME3/BioGame/DLC"),
+        ("Binaries/Win64", "BioGame/DLC"),
+        ("Game/ME3/Binaries/Win64", "Game/ME3/BioGame/DLC"),
     ];
-    for (exe_relative, dlc_relative) in layouts {
-        let exe = canonical.join(exe_relative);
-        if !regular_file(&exe) { continue; }
+    for (binaries_relative, dlc_relative) in layouts {
+        let executable = ["MassEffectMultiplayer.exe", "MassEffect3.exe"]
+            .into_iter()
+            .find(|name| regular_file(&canonical.join(binaries_relative).join(name)));
+        let Some(executable) = executable else { continue; };
+        let exe_relative = format!("{binaries_relative}/{executable}");
         let dlc = canonical.join(dlc_relative);
         // These are the multiplayer DLC identifiers. LE3 itself does not ship
         // multiplayer; require at least one of them to avoid mistaking vanilla LE3.
@@ -602,6 +606,24 @@ mod tests {
         assert_eq!(result.status, "recognized");
         assert_eq!(result.version.as_deref(), Some("1.0.36"));
         assert_eq!(result.version_source.as_deref(), Some("BioGame/DLC/DLC_MOD_ProjectMilan"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn recognizes_standalone_lmp_executable_from_me3tweaks_metacmm() {
+        let root = env::temp_dir().join(format!("ferrum-me-lmp-multiplayer-exe-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dlc = root.join("BioGame/DLC/DLC_MOD_ProjectMilan");
+        fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
+        fs::create_dir_all(&dlc).unwrap();
+        fs::write(root.join("Binaries/Win64/MassEffectMultiplayer.exe"), b"test executable").unwrap();
+        fs::write(dlc.join("_metacmm.txt"),
+            "Legendary Edition Multiplayer\n1.0.36\n143\n\n[MDFEATURELEVEL]10\n[SOURCEMODDESC]LMP\\\\Legendary Edition Multiplayer\\\\moddesc.ini\n[NEXUSUPDATECODE]2009\n").unwrap();
+
+        let result = inspect_lmp_install(&root).unwrap();
+        assert_eq!(result.status, "recognized");
+        assert_eq!(result.version.as_deref(), Some("1.0.36"));
+        assert_eq!(result.executable.as_deref(), Some("Binaries/Win64/MassEffectMultiplayer.exe"));
         fs::remove_dir_all(&root).unwrap();
     }
 
