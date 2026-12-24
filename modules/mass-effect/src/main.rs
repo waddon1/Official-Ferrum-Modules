@@ -367,22 +367,28 @@ fn dispatch(request: Request) -> Response {
                 return failure(request.id, "invalid_params", "The ME3Tweaks update code must be greater than zero");
             }
             let force = request.params.get("force").and_then(Value::as_bool).unwrap_or(false);
+            let key = match lmp_cache_key(&root) {
+                Ok(key) => key,
+                Err(error) => return failure(request.id, "update_plan_state_failed", error),
+            };
+            // A new check invalidates any previous approval first. This prevents
+            // an old reviewed plan remaining applicable after an up-to-date or
+            // failed check, or after the server has changed its published plan.
+            match reviewed_updates().lock() {
+                Ok(mut plans) => { plans.remove(&key); }
+                Err(_) => return failure(request.id, "update_plan_state_failed", "The reviewed update plan state is unavailable"),
+            }
             match ferrum_mass_effect_module::update::check_update(&root, &version, update_code, force) {
                 Ok(result) => {
                     if result.status == "update_available" {
-                        match lmp_cache_key(&root) {
-                            Ok(key) => {
-                                let reviewed = ReviewedUpdate {
-                                    installed_version: result.installed_version.clone(),
-                                    manifest_xml: result.manifest_xml.clone(),
-                                    plan_id: result.plan_id.clone(),
-                                };
-                                match reviewed_updates().lock() {
-                                    Ok(mut plans) => { plans.insert(key, reviewed); }
-                                    Err(_) => return failure(request.id, "update_plan_state_failed", "The reviewed update plan could not be retained safely"),
-                                }
-                            }
-                            Err(error) => return failure(request.id, "update_plan_state_failed", error),
+                        let reviewed = ReviewedUpdate {
+                            installed_version: result.installed_version.clone(),
+                            manifest_xml: result.manifest_xml.clone(),
+                            plan_id: result.plan_id.clone(),
+                        };
+                        match reviewed_updates().lock() {
+                            Ok(mut plans) => { plans.insert(key, reviewed); }
+                            Err(_) => return failure(request.id, "update_plan_state_failed", "The reviewed update plan could not be retained safely"),
                         }
                     }
                     let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
@@ -474,7 +480,7 @@ fn dispatch(request: Request) -> Response {
                         "installation_root": root.display().to_string(),
                         "version": result.target_version,
                         "source": "ferrum_me3tweaks_classic_incremental_updater",
-                        "tracked_paths": result.files.iter().map(|file| file.path.clone()).collect::<Vec<_>>()
+                        "tracked_paths": result.tracked_paths.clone()
                     }]);
                     success(request.id, response)
                 }
