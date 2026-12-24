@@ -286,7 +286,9 @@ fn read_me3tweaks_install_metadata(root: &Path) -> Result<ClassicModMetadata, St
 /// Nexus ID, not the classic update-service code, so the user may need to select
 /// the original ModDesc from their ME3Tweaks mod library.
 pub fn read_classic_update_code_from_moddesc(path: &Path) -> Result<u32, String> {
-    reject_symlink_path_components(path)?;
+    let parent = path.parent()
+        .ok_or_else(|| "source ModDesc.ini must have a parent directory".to_owned())?;
+    reject_symlink_path_components(parent)?;
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("cannot inspect source ModDesc.ini: {error}"))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
