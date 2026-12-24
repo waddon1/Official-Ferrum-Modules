@@ -125,7 +125,6 @@ fn dispatch(request: Request) -> Response {
                         {"type":"action","id":"inspect-game","label":"Inspect selected game","action":{"method":"mass_effect.install.inspect_existing","params":{"path":{"$input":"game-path"}}}},
                         ]},
                         {"type":"group","id":"lmp-discovery-group","label":"LMP installation","children":[
-                        {"type":"action","id":"discover-lmp"
                         {"type":"action","id":"discover-lmp","label":"Detect LMP installations","action":{"method":"mass_effect.lmp.discover","params":{}}},
                         {"type":"folder_picker","id":"lmp-path","label":"LMP installation folder (manual fallback)","placeholder":"Only use this if automatic detection does not find LMP"},
                         {"type":"action","id":"inspect-lmp","label":"Inspect manually selected LMP folder","action":{"method":"mass_effect.lmp.inspect","params":{"path":{"$input":"lmp-path"}}}}
