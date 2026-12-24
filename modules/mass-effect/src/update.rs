@@ -64,6 +64,136 @@ pub struct ClassicModMetadata {
     pub referenced_directories: Option<Vec<String>>,
 }
 
+/// Per-install metadata owned by Ferrum. The classic ME3Tweaks update code
+/// is not stored in the standard _metacmm.txt file (its NEXUSUPDATECODE is a
+/// Nexus mod ID), so Ferrum persists the source ModDesc value separately.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FerrumLmpInstallMetadata {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub update_code: Option<u32>,
+    #[serde(default)]
+    pub mod_name: Option<String>,
+    #[serde(default)]
+    pub mod_version: Option<String>,
+    #[serde(default)]
+    pub archive_sha256: Option<String>,
+}
+
+/// Reads Ferrum's sidecar without following symlinks or accepting a path that
+/// escapes the selected LMP root.
+pub fn read_ferrum_lmp_install_metadata(root: &Path) -> Result<Option<FerrumLmpInstallMetadata>, String> {
+    let selected = fs::symlink_metadata(root)
+        .map_err(|error| format!("cannot inspect selected LMP root: {error}"))?;
+    if selected.file_type().is_symlink() || !selected.is_dir() {
+        return Err("selected LMP root must be a real directory, not a symbolic link".into());
+    }
+    let canonical = root.canonicalize()
+        .map_err(|error| format!("cannot resolve selected LMP root: {error}"))?;
+    let directory = canonical.join(FERRUM_LMP_METADATA_DIRECTORY);
+    let directory_metadata = match fs::symlink_metadata(&directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot inspect Ferrum LMP metadata directory: {error}")),
+    };
+    if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
+        return Err("Ferrum LMP metadata directory must be a real directory".into());
+    }
+
+    let path = directory.join(FERRUM_LMP_METADATA_FILE);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot inspect Ferrum LMP installation metadata: {error}")),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("Ferrum LMP installation metadata must be a regular file".into());
+    }
+    if metadata.len() > MAX_FERRUM_LMP_METADATA_BYTES {
+        return Err("Ferrum LMP installation metadata exceeds the 64 KiB limit".into());
+    }
+
+    let bytes = fs::read(&path)
+        .map_err(|error| format!("cannot read Ferrum LMP installation metadata: {error}"))?;
+    let value: FerrumLmpInstallMetadata = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Ferrum LMP installation metadata is invalid: {error}"))?;
+    if value.schema_version != 1 {
+        return Err(format!("unsupported Ferrum LMP metadata schema version: {}", value.schema_version));
+    }
+    if value.update_code == Some(0) {
+        return Err("Ferrum LMP metadata contains an invalid zero classic update code".into());
+    }
+    if value.archive_sha256.as_ref().is_some_and(|hash| {
+        hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        return Err("Ferrum LMP metadata contains an invalid archive SHA-256 digest".into());
+    }
+    Ok(Some(value))
+}
+
+/// Atomically writes Ferrum-owned metadata after an LMP install transaction has
+/// been published. The hidden directory is excluded from the upstream mod
+/// inventory, so classic incremental updates cannot delete this sidecar.
+pub fn write_ferrum_lmp_install_metadata(
+    root: &Path,
+    value: &FerrumLmpInstallMetadata,
+) -> Result<(), String> {
+    if value.schema_version != 1 || value.update_code == Some(0) {
+        return Err("refusing to write invalid Ferrum LMP installation metadata".into());
+    }
+    if value.archive_sha256.as_ref().is_some_and(|hash| {
+        hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        return Err("refusing to write an invalid archive SHA-256 digest".into());
+    }
+    let selected = fs::symlink_metadata(root)
+        .map_err(|error| format!("cannot inspect published LMP root: {error}"))?;
+    if selected.file_type().is_symlink() || !selected.is_dir() {
+        return Err("published LMP root must be a real directory".into());
+    }
+    let canonical = root.canonicalize()
+        .map_err(|error| format!("cannot resolve published LMP root: {error}"))?;
+    let directory = canonical.join(FERRUM_LMP_METADATA_DIRECTORY);
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err("Ferrum LMP metadata path exists but is not a real directory".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&directory)
+                .map_err(|error| format!("cannot create Ferrum LMP metadata directory: {error}"))?;
+        }
+        Err(error) => return Err(format!("cannot inspect Ferrum LMP metadata directory: {error}")),
+    }
+
+    let destination = directory.join(FERRUM_LMP_METADATA_FILE);
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err("Ferrum LMP installation metadata destination is not a regular file".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect Ferrum LMP metadata destination: {error}")),
+    }
+
+    let id = TRANSACTION_ID.fetch_add(1, Ordering::Relaxed);
+    let temporary = directory.join(format!("installation-{}-{id}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|error| format!("cannot serialize Ferrum LMP installation metadata: {error}"))?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .map_err(|error| format!("cannot create temporary Ferrum LMP metadata file: {error}"))?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot write Ferrum LMP installation metadata: {error}"));
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temporary, &destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot publish Ferrum LMP installation metadata: {error}"));
+    }
+    Ok(())
+}
+
 fn split_moddesc_list(value: Option<&String>) -> Vec<String> {
     value.into_iter().flat_map(|value| value.split(';'))
         .map(str::trim).filter(|value| !value.is_empty())
@@ -136,7 +266,7 @@ fn read_me3tweaks_install_metadata(root: &Path) -> Result<ClassicModMetadata, St
         candidates.push(ClassicModMetadata {
             mod_name: Some(mod_name),
             mod_version: Some(mod_version),
-            update_code: Some(update_code),
+            update_code,
             moddesc_path: values.get("SOURCEMODDESC").cloned().unwrap_or_default(),
             // ME3Tweaks metadata does not describe the complete source-file
             // reference graph. Use the updater's full installed-tree inventory.
