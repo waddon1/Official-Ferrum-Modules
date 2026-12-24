@@ -27,6 +27,11 @@ internal static class Program
                 RunVdb2Verify(Required(options, "input"));
                 return 0;
             }
+            if (command == "md5t-verify")
+            {
+                RunMd5tVerify(Required(options, "input"));
+                return 0;
+            }
 
             var inputPath = Required(options, "input");
             var outputPath = Required(options, "output");
@@ -106,6 +111,60 @@ internal static class Program
             Console.Error.WriteLine(exception.ToString());
             return 1;
         }
+    }
+
+    private static void RunMd5tVerify(string databasePath)
+    {
+        var bytes = File.ReadAllBytes(databasePath);
+        using var stream = new MemoryStream(bytes, writable: false);
+        using var reader = new BinaryReader(stream, Encoding.ASCII, leaveOpen: true);
+        if (Encoding.ASCII.GetString(reader.ReadBytes(4)) != "MD5T")
+            throw new InvalidDataException("Invalid MD5T magic.");
+        var decompressedSize = reader.ReadInt32();
+        if (decompressedSize <= 0 || decompressedSize > 128 * 1024 * 1024)
+            throw new InvalidDataException("Invalid MD5T decompressed table size.");
+        var compressed = reader.ReadBytes(checked((int)(stream.Length - stream.Position)));
+        var tableBytes = LZMA.Decompress(compressed, (uint)decompressedSize);
+        if (tableBytes.Length != decompressedSize)
+            throw new InvalidDataException("MD5T decompressed table size mismatch.");
+
+        using var table = new MemoryStream(tableBytes, writable: false);
+        using var tableReader = new BinaryReader(table, Encoding.ASCII, leaveOpen: true);
+        var nameCount = tableReader.ReadInt32();
+        if (nameCount < 0 || nameCount > 1_000_000)
+            throw new InvalidDataException("Invalid MD5T filename count.");
+        var names = new List<string>(nameCount);
+        for (var i = 0; i < nameCount; i++)
+        {
+            var nameBytes = new List<byte>();
+            while (nameBytes.Count <= 4096)
+            {
+                var value = tableReader.ReadByte();
+                if (value == 0) break;
+                if (value > 0x7f)
+                    throw new InvalidDataException("MD5T filename contains non-ASCII bytes.");
+                nameBytes.Add(value);
+            }
+            if (nameBytes.Count > 4096)
+                throw new InvalidDataException("MD5T filename exceeds the length limit.");
+            names.Add(Encoding.ASCII.GetString(nameBytes.ToArray()));
+        }
+
+        var recordCount = tableReader.ReadInt32();
+        if (recordCount < 0 || recordCount > 2_000_000)
+            throw new InvalidDataException("Invalid MD5T record count.");
+        for (var i = 0; i < recordCount; i++)
+        {
+            var index = tableReader.ReadInt32();
+            var size = tableReader.ReadInt32();
+            if (index < 0 || index >= names.Count || size < 0)
+                throw new InvalidDataException("Invalid MD5T file record.");
+            if (tableReader.ReadBytes(16).Length != 16)
+                throw new InvalidDataException("Truncated MD5T hash.");
+        }
+        if (table.Position != table.Length)
+            throw new InvalidDataException("MD5T table contains trailing bytes.");
+        Console.WriteLine($"OK MD5T names={nameCount} records={recordCount} table={decompressedSize}");
     }
 
     private static void RunVdb2Verify(string databasePath)
