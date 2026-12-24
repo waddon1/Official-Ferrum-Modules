@@ -46,6 +46,16 @@ jobs:
       - name: Build Mass Effect module
         run: cargo build --locked --release --manifest-path modules/mass-effect/Cargo.toml --bin ferrum-mass-effect-module
 
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Fetch pinned Legendary Explorer Core source
+        run: bash tools/lec-bridge/prepare-lec.sh
+
+      - name: Publish self-contained LEC bridge
+        run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r win-x64 --self-contained true -o "$RUNNER_TEMP/ferrum-lec-bridge"
+
       - name: Assemble package and release metadata
         id: package
         env:
@@ -70,8 +80,12 @@ jobs:
           TAG="mass-effect-module-v${MODULE_VERSION}"
           ASSET_BASE="https://github.com/${REPOSITORY}/releases/download/${TAG}"
           STAGE="$RUNNER_TEMP/mass-effect-module"
-          mkdir -p "$STAGE/bin"
+          mkdir -p "$STAGE/bin" "$STAGE/share/licenses"
           install -m 0755 target/release/ferrum-mass-effect-module "$STAGE/bin/ferrum-mass-effect-module"
+          install -m 0644 "$RUNNER_TEMP/ferrum-lec-bridge/Ferrum.LecBridge.exe" "$STAGE/bin/Ferrum.LecBridge.exe"
+          install -m 0644 vendor/LegendaryExplorer/LICENSE "$STAGE/share/licenses/LegendaryExplorer-GPL-3.0.txt"
+          install -m 0644 tools/lec-bridge/README.md "$STAGE/share/licenses/LEC-Bridge-README.md"
+          install -m 0644 tools/lec-bridge/THIRD-PARTY-NOTICES.md "$STAGE/share/licenses/THIRD-PARTY-NOTICES.md"
           cp modules/mass-effect/module.json "$STAGE/module.json"
           tar -C "$STAGE" -czf "$RUNNER_TEMP/ferrum-mass-effect-linux-x86_64.tar.gz" .
           SHA="$(sha256sum "$RUNNER_TEMP/ferrum-mass-effect-linux-x86_64.tar.gz" | cut -d' ' -f1)"
