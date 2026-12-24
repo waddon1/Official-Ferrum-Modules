@@ -119,12 +119,17 @@ fn dispatch(request: Request) -> Response {
                     "nodes": [
                         {"type":"group","id":"game-installation-workflow","label":"Game installations","children":[
                         {"type":"text","id":"intro","text":"Find Mass Effect Legendary Edition and existing LMP installations automatically through Steam. If automatic detection misses an installation, use the manual folder picker below. Discovery is read-only."},
+                        {"type":"group","id":"game-discovery-group","label":"Mass Effect installation","children":[
                         {"type":"action","id":"discover-steam","label":"Find Steam installations","action":{"method":"mass_effect.install.discover_steam","params":{}}},
                         {"type":"folder_picker","id":"game-path","label":"Mass Effect Legendary Edition folder","placeholder":"Select the game installation directory"},
                         {"type":"action","id":"inspect-game","label":"Inspect selected game","action":{"method":"mass_effect.install.inspect_existing","params":{"path":{"$input":"game-path"}}}},
+                        ]},
+                        {"type":"group","id":"lmp-discovery-group","label":"LMP installation","children":[
+                        {"type":"action","id":"discover-lmp"
                         {"type":"action","id":"discover-lmp","label":"Detect LMP installations","action":{"method":"mass_effect.lmp.discover","params":{}}},
                         {"type":"folder_picker","id":"lmp-path","label":"LMP installation folder (manual fallback)","placeholder":"Only use this if automatic detection does not find LMP"},
                         {"type":"action","id":"inspect-lmp","label":"Inspect manually selected LMP folder","action":{"method":"mass_effect.lmp.inspect","params":{"path":{"$input":"lmp-path"}}}}
+                        ]}
                     
                         ]}
                     ]
