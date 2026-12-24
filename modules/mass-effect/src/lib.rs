@@ -295,9 +295,9 @@ pub struct LmpInstallCandidate {
 /// Find likely LMP roots below a selected directory. The scan is bounded,
 /// skips hidden and known-heavy directories, and never follows symlinks.
 fn find_lmp_candidate_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
+    reject_symlink_components(root)?;
     let canonical = root.canonicalize().map_err(|error| format!("cannot resolve scan directory: {error}"))?;
     if !real_directory(&canonical) { return Err("scan location must be a real directory".into()); }
-    reject_symlink_components(&canonical)?;
     const MAX_DEPTH: usize = 5;
     const MAX_DIRECTORIES: usize = 10_000;
     let mut pending = VecDeque::from([(canonical, 0usize)]);
