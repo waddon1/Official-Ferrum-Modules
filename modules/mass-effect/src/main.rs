@@ -390,7 +390,8 @@ fn dispatch(request: Request) -> Response {
                         "component_id": "lmp",
                         "installation_root": root.display().to_string(),
                         "version": result.target_version,
-                        "source": "ferrum_me3tweaks_classic_incremental_updater"
+                        "source": "ferrum_me3tweaks_classic_incremental_updater",
+                        "tracked_paths": result.files.iter().map(|file| file.path.clone()).collect::<Vec<_>>()
                     }]);
                     success(request.id, response)
                 }
