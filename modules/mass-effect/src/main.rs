@@ -2,7 +2,6 @@
 
 use ferrum_mass_effect_module::archive;
 mod lmp_update_chain;
-mod lmp_nexus_download;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -192,15 +191,13 @@ fn dispatch(request: Request) -> Response {
                     "title": "LMP Updates",
                     "nodes": [
                         {"type":"group","id":"lmp-update-workflow","label":"LMP incremental updates","children":[
-                            {"type":"text","id":"update-intro","text":"Ferrum detects the installed LMP release and lists the required Nexus incremental updates in order. Enter your own Nexus API key to download eligible files automatically. The key is passed only for the current action and is not saved by the Mass Effect module. Direct API downloads require Nexus Premium or a file with direct download enabled; free-account NXM key/expiry support is a separate follow-up. Downloaded archives are staged privately and are not extracted or applied automatically."},
+                            {"type":"text","id":"update-intro","text":"Ferrum detects the installed LMP release and lists the required incremental updates in Nexus order. Connect your Nexus Mods account in Ferrum Core Settings first. Use the Download archive action on each listed step from top to bottom; Core resolves the Nexus download and streams the archive into private staging. Archives are not extracted or applied automatically."},
                             {"type":"folder_picker","id":"update-path","label":"LMP installation folder (optional)","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
-                            {"type":"text_input","id":"nexus-api-key","label":"Personal Nexus Mods API key","placeholder":"Paste your own Nexus API key (not a shared Ferrum key)","secret":true},
                             {"type":"action","id":"inspect-installed-version","label":"Detect installed LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
                             {"type":"action","id":"check-updates","label":"Find ordered incremental updates","action":{"method":"mass_effect.update.chain.check","params":{"path":{"$input":"update-path"}}}},
-                            {"type":"action","id":"download-updates","label":"Download ordered updates","action":{"method":"mass_effect.update.chain.download","params":{"path":{"$input":"update-path"},"api_key":{"$input":"nexus-api-key"}}}},
                             {"type":"status","id":"inspect-version-result","key":"inspect-installed-version"},
                             {"type":"status","id":"ordered-updates-result","key":"check-updates"},
-                            {"type":"status","id":"download-updates-result","key":"download-updates"}
+                            {"type":"data_list","id":"lmp-update-steps","key":"check-updates","collection":"steps","primary_field":"version","secondary_fields":["name","file_id"],"row_action":{"method":"core.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","file_version_id":{"$item":"file_id"}}},"row_action_label":"Download archive"}
                         ]}
                     ]
                 },
@@ -358,34 +355,6 @@ fn dispatch(request: Request) -> Response {
                     success(request.id, result)
                 }
                 Err(error) => failure(request.id, "lmp_update_chain_check_failed", error),
-            }
-        }
-        "mass_effect.update.chain.download" => {
-            let root = match resolve_lmp_root(&request.params) {
-                Ok(root) => root,
-                Err(error) => return failure(request.id, "lmp_discovery_failed", error),
-            };
-            let Some(api_key) = request.params.get("api_key").and_then(Value::as_str) else {
-                return failure(request.id, "nexus_api_key_missing", "Enter your personal Nexus Mods API key to download the update archives.");
-            };
-            let metadata = match ferrum_mass_effect_module::update::read_classic_mod_metadata(&root) {
-                Ok(metadata) => metadata,
-                Err(error) => return failure(request.id, "installed_metadata_read_failed", format!("Could not read installed LMP metadata from {}: {error}", root.display())),
-            };
-            let ferrum_metadata = match ferrum_mass_effect_module::update::read_ferrum_lmp_install_metadata(&root) {
-                Ok(metadata) => metadata,
-                Err(error) => return failure(request.id, "ferrum_lmp_metadata_read_failed", error),
-            };
-            let Some(installed_version) = ferrum_metadata.as_ref().and_then(|value| value.mod_version.clone())
-                .or_else(|| metadata.mod_version.clone()) else {
-                return failure(request.id, "installed_version_unknown", "Ferrum found the LMP installation but could not read its release version. No update download can be selected safely.");
-            };
-            match lmp_nexus_download::download_updates(&installed_version, api_key, &root) {
-                Ok(mut result) => {
-                    result["root"] = json!(root.display().to_string());
-                    success(request.id, result)
-                }
-                Err(error) => failure(request.id, "lmp_nexus_download_failed", error),
             }
         }
         "mass_effect.milanhost.update.check" => {
