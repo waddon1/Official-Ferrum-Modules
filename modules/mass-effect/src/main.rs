@@ -280,20 +280,27 @@ fn dispatch(request: Request) -> Response {
             }
         }
         "mass_effect.update.apply" => {
-            let Some(root) = request.params.get("path").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "An LMP mod installation path is required");
+            let root = match resolve_lmp_root(&request.params) {
+                Ok(root) => root,
+                Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
-            let Some(version) = request.params.get("installed_version").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "The installed mod version is required");
+            let metadata = match ferrum_mass_effect_module::update::read_classic_mod_metadata(&root) {
+                Ok(metadata) => metadata,
+                Err(error) => return failure(request.id, "installed_metadata_read_failed", format!("Could not read installed LMP metadata from {}: {error}", root.display())),
+            };
+            let version = request.params.get("installed_version").and_then(Value::as_str)
+                .map(str::to_owned).or(metadata.mod_version.clone());
+            let Some(version) = version else {
+                return failure(request.id, "invalid_params", "Installed LMP release version is missing from the deployment metadata");
             };
             let Some(manifest) = request.params.get("manifest_xml").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "The reviewed ME3Tweaks XML manifest is required");
+                return failure(request.id, "invalid_params", "The exact reviewed ME3Tweaks XML manifest is required");
             };
             let Some(plan_id) = request.params.get("plan_id").and_then(Value::as_str) else {
                 return failure(request.id, "invalid_params", "The reviewed update plan identifier is required");
             };
             let approved = request.params.get("approved").and_then(Value::as_bool).unwrap_or(false);
-            match ferrum_mass_effect_module::update::apply_update(Path::new(root), version, manifest, plan_id, approved) {
+            match ferrum_mass_effect_module::update::apply_update(&root, &version, manifest, plan_id, approved) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "update_apply_failed", error),
             }
