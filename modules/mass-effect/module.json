@@ -83,6 +83,7 @@
       "method": "mass_effect.update.check",
       "permissions": [
         "read_game_directory",
+        "write_game_directory",
         "network_access",
         "read_module_data",
         "write_module_data"
