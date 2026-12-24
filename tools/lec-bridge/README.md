@@ -10,6 +10,7 @@ The helper implements the package and TLK operations required by Project Milan:
 - `tlk-encode`: parse `tlk-xml-v1` and compress it with LEC's `HuffmanCompression.SaveToTlkStream`, preserving upstream Huffman tree ordering and output bytes.
 - `autotoc`: run LEC's `TOCCreator.CreateTOCForGame(MEGame.LMP, ..., targetRoot)` against an unpublished LMP staging tree. The helper checks the expected LMP executable/layout and rejects filesystem reparse points before TOC traversal.
 - `vdb2-verify`: CI interoperability check that asks LEC's own LZMA decoder to read a Rust-generated Project Milan VDB2 target database.
+- `md5t-verify`: CI interoperability check for the pinned upstream LE3 MD5T source database.
 
 LE3/LMP compressed package saving uses Oodle Leviathan. The helper asks LEC to locate and load the game's `oo2core_8_win64.dll` from the selected LE3 installation, caching a copy in Ferrum data. Ferrum must not redistribute that proprietary game DLL.
 
@@ -33,6 +34,7 @@ Ferrum.LecBridge.exe tlk-decode --input source.tlk --output source.tlk.xml
 Ferrum.LecBridge.exe tlk-encode --input patched.tlk.xml --output patched.tlk
 Ferrum.LecBridge.exe autotoc --target-root /path/to/staged/LMP
 Ferrum.LecBridge.exe vdb2-verify --input cmm_vanilladb.bin
+Ferrum.LecBridge.exe md5t-verify --input le3.bin
 ```
 
 The TLK commands do not require `--package-path`, `--game-root`, or `--oodle-cache`; they use the pinned LEC TLK implementation directly.
