@@ -134,7 +134,7 @@ pub fn encode_target_database(final_files: &[FinalFileExpectation]) -> Result<Ve
 pub fn write_target_database(
     staging_root: &Path,
     final_files: &[FinalFileExpectation],
- ) -> Result<Option<String>, String> {
+) -> Result<Option<String>, String> {
     if final_files.is_empty() {
         return Ok(None);
     }
