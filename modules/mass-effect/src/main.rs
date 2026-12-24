@@ -606,7 +606,8 @@ mod tests {
             && node["collection"] == "steps"
             && node["row_action"]["method"] == "core.nexus.file.download"
             && node["row_action"]["params"]["game_domain"] == "masseffectlegendaryedition"
-            && node["row_action"]["params"]["file_version_id"]["$item"] == "file_id"));
+            && node["row_action"]["params"]["file_version_id"]["$item"] == "file_id"
+            && node["row_action"]["params"]["expected_size"]["$item"] == "size_in_bytes"));
         let install_nodes = contribution["screens"][1]["nodes"][0]["children"].as_array().unwrap();
         assert_eq!(contribution["screens"][1]["nodes"][0]["type"], "group");
         assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));
