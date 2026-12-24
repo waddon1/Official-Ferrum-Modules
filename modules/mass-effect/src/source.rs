@@ -1,10 +1,15 @@
 use md5::{Digest, Md5};
 use std::{
     collections::{HashMap, HashSet},
-    fs::{self, File},
+    fs::{self, File, OpenOptions},
     io::{Cursor, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    time::Duration,
 };
+
+const LE3_DATABASE_URL: &str = "https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/f02727a4343596f8050abdce37a9c6ca5557cc04/ME3TweaksCore/Assets/VanillaDatabase/le3.bin";
+const LE3_DATABASE_SHA256: &str = "PENDING_LE3_DATABASE_SHA256";
+const MAX_LE3_DATABASE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VanillaFileRecord {
@@ -55,6 +60,98 @@ impl Write for BoundedWriter {
 
 /// Load the official ME3Tweaks MD5T vanilla database format (including its
 /// LZMA-compressed table). The caller supplies the le3.bin asset.
+/// Load the same embedded LE3 vanilla MD5T database used by
+/// ME3TweaksCore's VanillaDatabaseService.LoadDatabaseFor(MEGame.LE3).
+/// The resource is pinned to an immutable ME3TweaksCore-Next commit and
+/// cached only after its SHA-256 has been verified.
+pub fn load_pinned_le3_database() -> Result<VanillaDatabase, String> {
+    let imports_root = crate::archive::data_root()?;
+    let module_root = imports_root.parent()
+        .ok_or("cannot determine Ferrum Mass Effect module data directory")?;
+    let cache_root = module_root.join("vanilla-database");
+    ensure_real_directory_tree(&cache_root)?;
+    let database_path = cache_root.join("le3.bin");
+
+    match fs::symlink_metadata(&database_path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err("cached LE3 vanilla database is not a regular file".into());
+        }
+        Ok(_) => {
+            let bytes = fs::read(&database_path)
+                .map_err(|e| format!("cannot read cached LE3 vanilla database: {e}"))?;
+            if verify_le3_database_sha256(&bytes).is_ok() {
+                return load_md5t_database(&database_path);
+            }
+            fs::remove_file(&database_path)
+                .map_err(|e| format!("cannot replace invalid cached LE3 vanilla database: {e}"))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect cached LE3 vanilla database: {error}")),
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(120))
+        .user_agent("Ferrum-Mass-Effect-Module")
+        .build()
+        .map_err(|e| format!("cannot create LE3 database download client: {e}"))?;
+    let response = client.get(LE3_DATABASE_URL).send()
+        .map_err(|e| format!("cannot download pinned LE3 vanilla database: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("LE3 vanilla database download returned an unsuccessful HTTP status: {e}"))?;
+    if response.content_length().is_some_and(|size| size > MAX_LE3_DATABASE_BYTES as u64) {
+        return Err("pinned LE3 vanilla database exceeds the download size limit".into());
+    }
+    let mut bytes = Vec::new();
+    response.take(MAX_LE3_DATABASE_BYTES as u64 + 1).read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read pinned LE3 vanilla database: {e}"))?;
+    if bytes.len() > MAX_LE3_DATABASE_BYTES {
+        return Err("pinned LE3 vanilla database exceeds the download size limit".into());
+    }
+    verify_le3_database_sha256(&bytes)?;
+
+    let temp = cache_root.join(format!(".le3.bin.ferrum-{}.tmp", std::process::id()));
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temp)
+        .map_err(|e| format!("cannot create temporary LE3 database cache file: {e}"))?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("cannot write LE3 database cache file: {error}"));
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temp, &database_path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("cannot publish LE3 database cache file: {error}"));
+    }
+    load_md5t_database(&database_path)
+}
+
+fn verify_le3_database_sha256(bytes: &[u8]) -> Result<(), String> {
+    let actual = format!("{:x}", sha2::Sha256::digest(bytes));
+    if !actual.eq_ignore_ascii_case(LE3_DATABASE_SHA256) {
+        return Err(format!("pinned LE3 database SHA-256 mismatch: expected {LE3_DATABASE_SHA256}, received {actual}"));
+    }
+    Ok(())
+}
+
+fn ensure_real_directory_tree(path: &Path) -> Result<(), String> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(format!("LE3 database cache path traverses a non-directory or symlink: {}", current.display()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current)
+                    .map_err(|e| format!("cannot create LE3 database cache directory {}: {e}", current.display()))?;
+            }
+            Err(error) => return Err(format!("cannot inspect LE3 database cache directory {}: {error}", current.display())),
+        }
+    }
+    Ok(())
+}
+
 pub fn load_md5t_database(path: &Path) -> Result<VanillaDatabase, String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| format!("cannot inspect vanilla database: {e}"))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
