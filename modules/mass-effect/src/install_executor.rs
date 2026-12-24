@@ -247,9 +247,9 @@ pub fn execute_project_milan_install(
         tlk_xml_v1_codec: true,
         lmp_licensee_conversion: true,
         project_milan_mod_installer: true,
-        // LMP V1 packages do not currently ship linker-patch merge inputs.
-        // Fail closed if a future package requires that unimplemented stage.
-        linker_patch_merge: false,
+        // The bundled LEC bridge ports ME3Tweaks' linker-patch validation,
+        // mount-order resolution, package copy and coalesced index generation.
+        linker_patch_merge: true,
         autotoc: true,
         lmp_native_support: true,
     };
@@ -279,9 +279,7 @@ pub fn execute_project_milan_install(
         crate::install_pipeline::execute_project_milan_install_transactionally(
             &target_root,
             context,
-            |_staging_root, _plan| Err(
-                "this LMP package requires linker-patch merging, which this Ferrum build does not support yet".into()
-            ),
+            |staging_root, _plan| codec.run_lmp_linker_patch_merge(staging_root),
             |_staging_root, _plan| Ok(Vec::new()),
         )?;
 
