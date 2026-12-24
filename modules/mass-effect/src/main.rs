@@ -378,7 +378,7 @@ fn dispatch(request: Request) -> Response {
                 "explanation": if update_code.is_some() {
                     "Installed LMP metadata was inspected locally. The classic ME3Tweaks update code was read from the source ModDesc or Ferrum's install metadata."
                 } else {
-                    "Installed LMP version was detected, but no classic updater code was found. Enter the ModDesc [Updates] UpdateCode manually; MetaCMM NexusUpdateCode is a Nexus ID and is not valid here."
+                    "Installed LMP version was detected, but no classic updater code was found. Select the original LMP ModDesc.ini from the ME3Tweaks mod library, or enter its numeric UpdateCode manually. MetaCMM NEXUSUPDATECODE is a Nexus ID and is not valid here."
                 }
             }))
         }
@@ -407,21 +407,26 @@ fn dispatch(request: Request) -> Response {
             let requested_update_code = request.params.get("update_code").and_then(Value::as_u64)
                 .or_else(|| request.params.get("update_code").and_then(Value::as_str)
                     .and_then(|value| value.trim().parse::<u64>().ok()));
-            let source_moddesc_code = match request.params.get("source_moddesc_path")
-                .and_then(Value::as_str).filter(|path| !path.trim().is_empty()) {
-                Some(path) => match ferrum_mass_effect_module::update::read_classic_update_code_from_moddesc(Path::new(path)) {
-                    Ok(code) => Some(code),
-                    Err(error) => return failure(request.id, "source_moddesc_read_failed", error),
-                },
-                None => None,
+            let stored_update_code = metadata.update_code
+                .or_else(|| ferrum_metadata.as_ref().and_then(|value| value.update_code));
+            let source_moddesc_code = if requested_update_code.is_none() && stored_update_code.is_none() {
+                match request.params.get("source_moddesc_path")
+                    .and_then(Value::as_str).filter(|path| !path.trim().is_empty()) {
+                    Some(path) => match ferrum_mass_effect_module::update::read_classic_update_code_from_moddesc(Path::new(path)) {
+                        Ok(code) => Some(code),
+                        Err(error) => return failure(request.id, "source_moddesc_read_failed", error),
+                    },
+                    None => None,
+                }
+            } else {
+                None
             };
             let update_code = requested_update_code
-                .or_else(|| metadata.update_code.map(u64::from))
-                .or_else(|| ferrum_metadata.as_ref().and_then(|value| value.update_code).map(u64::from))
+                .or_else(|| stored_update_code.map(u64::from))
                 .or_else(|| source_moddesc_code.map(u64::from));
             let Some(update_code) = update_code else {
                 return failure(request.id, "classic_update_code_required",
-                    "The classic ME3Tweaks update code is missing. Enter the value from the source ModDesc [Updates] UpdateCode (legacy [ModInfo] UpdateCode is also accepted). MetaCMM [NEXUSUPDATECODE] is not the classic update code.");
+                    "The classic ME3Tweaks update code is missing. Select the original LMP ModDesc.ini from your ME3Tweaks mod library, or enter its numeric [Updates] UpdateCode (legacy [ModInfo] UpdateCode is accepted). MetaCMM [NEXUSUPDATECODE] is only a Nexus mod ID.");
             };
             let Ok(update_code) = u32::try_from(update_code) else {
                 return failure(request.id, "invalid_params", "The ME3Tweaks update code is out of range");
