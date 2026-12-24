@@ -204,7 +204,9 @@
     {
       "method": "minecraft.account.status",
       "permissions": [
-        "read_module_data"
+        "read_module_data",
+        "network_access",
+        "use_stored_credentials"
       ]
     },
     {
@@ -228,7 +230,8 @@
       "method": "minecraft.account.logout",
       "permissions": [
         "write_module_data",
-        "read_module_data"
+        "read_module_data",
+        "use_stored_credentials"
       ]
     },
     {
