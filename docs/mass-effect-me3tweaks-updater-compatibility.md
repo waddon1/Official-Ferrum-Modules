@@ -116,6 +116,18 @@ For that deployment layout, Ferrum therefore:
 
 The classic full-directory obsolete-file calculation is retained only when the selected root is a self-contained mod directory with its own root-level `ModDesc.ini`. A full `force=true` check is available in the UI to hash manifest paths and generate a repair plan even when the version number is already current.
 
+## Classic update-code source and Ferrum metadata
+
+The standard ME3Tweaks `_metacmm.txt` file does **not** contain the classic updater-service code. Its `[NEXUSUPDATECODE]` field is the Nexus mod ID and is used for diagnostics; it must never be sent in the `classic` collection to `/mods/updatecheck`.
+
+The classic code is read from the source `ModDesc.ini`:
+- `[UPDATES] UpdateCode` is the current location.
+- `[MODINFO] UpdateCode` is accepted as the legacy location.
+
+For fresh Ferrum installs, the module reads this code from the imported archive's ModDesc and writes it with the installed version and archive digest to the Ferrum-owned `.ferrum-lmp/installation.json` sidecar. The sidecar is excluded from the classic updater's local file inventory and obsolete-file calculation. After a successful incremental update, Ferrum advances the sidecar version so an older external `_metacmm.txt` version does not keep triggering the same update.
+
+For installations created outside Ferrum that have no sidecar or root ModDesc, the UI accepts the classic update code manually. Ferrum deliberately refuses to substitute `NEXUSUPDATECODE` when no classic code is available.
+
 ## Current Ferrum implementation status
 
 The Rust implementation is wired into the Mass Effect module RPC and its LMP Updates UI. It implements the classic update-check request, XML manifest parsing, MD5 inventory, local-content reuse, four concurrent compressed downloads, LZMA decoding, compressed and decompressed hash/size verification, .NET file timestamps, reviewed-plan fingerprints, staged writes, obsolete-file handling, post-apply manifest verification and rollback. A completed update also returns the manifest's full managed path set to Ferrum Core for the LMP installation receipt.
