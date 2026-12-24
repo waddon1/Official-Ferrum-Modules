@@ -340,17 +340,21 @@ fn dispatch(request: Request) -> Response {
                 Ok(metadata) => metadata,
                 Err(error) => return failure(request.id, "ferrum_lmp_metadata_read_failed", error),
             };
-            let source_moddesc_code = match request.params.get("source_moddesc_path")
-                .and_then(Value::as_str).filter(|path| !path.trim().is_empty()) {
-                Some(path) => match ferrum_mass_effect_module::update::read_classic_update_code_from_moddesc(Path::new(path)) {
-                    Ok(code) => Some(code),
-                    Err(error) => return failure(request.id, "source_moddesc_read_failed", error),
-                },
-                None => None,
+            let stored_update_code = ferrum_metadata.as_ref().and_then(|value| value.update_code)
+                .or(metadata.update_code);
+            let source_moddesc_code = if stored_update_code.is_none() {
+                match request.params.get("source_moddesc_path")
+                    .and_then(Value::as_str).filter(|path| !path.trim().is_empty()) {
+                    Some(path) => match ferrum_mass_effect_module::update::read_classic_update_code_from_moddesc(Path::new(path)) {
+                        Ok(code) => Some(code),
+                        Err(error) => return failure(request.id, "source_moddesc_read_failed", error),
+                    },
+                    None => None,
+                }
+            } else {
+                None
             };
-            let update_code = ferrum_metadata.as_ref().and_then(|value| value.update_code)
-                .or(metadata.update_code)
-                .or(source_moddesc_code);
+            let update_code = stored_update_code.or(source_moddesc_code);
             let metadata_source = if ferrum_metadata.as_ref().is_some_and(|value| value.update_code.is_some()) {
                 "Ferrum install metadata"
             } else if metadata.update_code.is_some() {
