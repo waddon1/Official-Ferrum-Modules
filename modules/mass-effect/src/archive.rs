@@ -1556,4 +1556,51 @@ mod tests {
     }
 
 
+
+    #[test]
+    fn installs_launcher_mod_content_from_the_combined_lmp_archive_with_backup() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let root = env::temp_dir().join(format!("ferrum-lmp-launcher-mod-install-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("combined-lmp-package.zip");
+        let mut zip = ZipWriter::new(File::create(&archive_path).unwrap());
+        let options = SimpleFileOptions::default();
+        let lmp_descriptor = "[ModManager]\\ncmmver=9.0\\n[ModInfo]\\nModName=Legendary Edition Multiplayer\\nModDesc=Project Milan multiplayer installation\\nModVer=1.1\\n";
+        let launcher_descriptor = "[ModManager]\\ncmmver=10.0\\n[ModInfo]\\nModName=Project Milan Launcher\\nGame=LELAUNCHER\\nMilan=true\\nModVer=2.0\\n[LELAUNCHER]\\nModDir=Launcher\\n";
+        for (name, bytes) in [
+            ("LMP/ModDesc.ini", lmp_descriptor.as_bytes()),
+            ("LauncherMod/ModDesc.ini", launcher_descriptor.as_bytes()),
+            ("LauncherMod/Launcher/LauncherUI.swf", b"new launcher ui".as_slice()),
+            ("LauncherMod/Launcher/Sounds/click.wav", b"click".as_slice()),
+        ] {
+            zip.start_file(name, options.clone()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let launcher_root = root.join("Game/Launcher");
+        fs::create_dir_all(launcher_root.join("Content/Sounds")).unwrap();
+        fs::write(launcher_root.join("Content/LauncherUI.swf"), b"old launcher ui").unwrap();
+        fs::write(launcher_root.join("Content/Sounds/click.wav"), b"old click").unwrap();
+
+        let preview = inspect_project_milan_launcher_mod_archive(&archive_path).unwrap();
+        assert_eq!(preview.mod_name, "Project Milan Launcher");
+        assert_eq!(preview.mod_version.as_deref(), Some("2.0"));
+        assert_eq!(preview.files.len(), 2);
+
+        let result = install_project_milan_launcher_mod_from_archive(&archive_path, &launcher_root).unwrap();
+        assert_eq!(result.mod_name, "Project Milan Launcher");
+        assert_eq!(result.mod_version.as_deref(), Some("2.0"));
+        assert_eq!(result.installed_file_count, 2);
+        assert_eq!(fs::read(launcher_root.join("Content/LauncherUI.swf")).unwrap(), b"new launcher ui");
+        assert_eq!(fs::read(launcher_root.join("Content/Sounds/click.wav")).unwrap(), b"click");
+        let backup = PathBuf::from(result.retained_backup.expect("previous content must be retained"));
+        assert_eq!(fs::read(backup.join("Content/LauncherUI.swf")).unwrap(), b"old launcher ui");
+        assert_eq!(fs::read(backup.join("Content/Sounds/click.wav")).unwrap(), b"old click");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+
 }
