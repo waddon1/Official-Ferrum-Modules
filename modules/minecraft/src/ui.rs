@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn modpack_studio_is_gated_by_the_module_ui() {
-        let ui = describe("io.github.waddon1.minecraft", Vec::new(), Vec::new(), Vec::new());
+        let ui = describe("io.github.waddon1.minecraft", Vec::new());
         let screens = ui["screens"].as_array().expect("module screens");
         let studio = screens.iter().find(|screen| screen["id"] == "modpack-studio-coming-soon")
             .expect("Coming Soon screen");
