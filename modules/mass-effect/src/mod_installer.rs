@@ -237,6 +237,110 @@ pub fn build_project_milan_install_plan(
     })
 }
 
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LauncherModInstallPlan {
+    pub mod_name: String,
+    pub mod_version: Option<String>,
+    pub descriptor_path: String,
+    pub files: Vec<ModInstallFile>,
+}
+
+const LAUNCHER_ALLOWED_EXTENSIONS: &[&str] = &[
+    "bik", "cfg", "chn", "cht", "deu", "esn", "fra", "int", "ita",
+    "jpn", "kor", "pol", "rus", "swd", "swf", "tmp", "wav",
+];
+
+/// Build the native ME3Tweaks LELAUNCHER file map for the Project Milan
+/// launcher mod. The upstream manager maps files below [LELAUNCHER] ModDir
+/// into Launcher/Content and rejects every extension outside its allowlist.
+pub fn build_project_milan_launcher_install_plan(
+    descriptor_path: &str,
+    descriptor_text: &str,
+    archive_files: &[(String, u64)],
+) -> Result<LauncherModInstallPlan, String> {
+    let descriptor_path = normalize_archive_path(descriptor_path)?;
+    let sections = parse_ini(descriptor_text);
+    let mod_name = get(&sections, "modinfo", "modname")
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("Project Milan Launcher ModDesc is missing [ModInfo] ModName")?
+        .to_owned();
+    if !mod_name.to_ascii_lowercase().contains("launcher") {
+        return Err(format!("ModDesc name does not identify the Project Milan Launcher: {mod_name}"));
+    }
+    if !get(&sections, "modinfo", "game")
+        .is_some_and(|game| game.eq_ignore_ascii_case("LELAUNCHER")) {
+        return Err("Project Milan Launcher ModDesc must declare [ModInfo] Game=LELAUNCHER".into());
+    }
+    if !get(&sections, "modinfo", "milan")
+        .is_some_and(|value| value.eq_ignore_ascii_case("true")) {
+        return Err("Launcher ModDesc is not marked [ModInfo] Milan=true".into());
+    }
+    let moddesc_version = get(&sections, "modmanager", "cmmver")
+        .ok_or("Project Milan Launcher ModDesc is missing [ModManager] cmmver")?
+        .parse::<f64>()
+        .map_err(|_| "Project Milan Launcher ModDesc has an invalid cmmver")?;
+    if !moddesc_version.is_finite() || moddesc_version < 10.0 {
+        return Err(format!("Project Milan Launcher requires cmmver 10.0 or newer; found {moddesc_version}"));
+    }
+    let mod_dir = get(&sections, "lelauncher", "moddir")
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("Project Milan Launcher ModDesc is missing [LELAUNCHER] ModDir")?;
+    let descriptor_parent = Path::new(&descriptor_path).parent()
+        .map(|path| path.to_string_lossy().replace('\\\\', "/"))
+        .unwrap_or_default();
+    let mod_root = if mod_dir.trim() == "." {
+        descriptor_parent
+    } else {
+        let mod_dir = normalize_archive_path(mod_dir)?;
+        if descriptor_parent.is_empty() {
+            mod_dir
+        } else {
+            normalize_archive_path(&format!("{descriptor_parent}/{mod_dir}"))?
+        }
+    };
+    let prefix = if mod_root.is_empty() { String::new() } else { format!("{mod_root}/") };
+
+    let mut mapped = BTreeMap::<String, ModInstallFile>::new();
+    for (raw_path, size) in archive_files {
+        let source = normalize_archive_path(raw_path)?;
+        if !source.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()) || source.len() <= prefix.len() {
+            continue;
+        }
+        let relative = &source[prefix.len()..];
+        let extension = Path::new(relative).extension().and_then(|value| value.to_str())
+            .ok_or_else(|| format!("Project Milan Launcher source has no file extension: {relative}"))?;
+        if !LAUNCHER_ALLOWED_EXTENSIONS.iter().any(|allowed| extension.eq_ignore_ascii_case(allowed)) {
+            return Err(format!("Project Milan Launcher contains unsupported file type: {relative}"));
+        }
+        if is_blocked_mod_file(relative) {
+            return Err(format!("Project Milan Launcher attempts to install executable/native code: {relative}"));
+        }
+        let destination = normalize_archive_path(&format!("Content/{relative}"))?;
+        let key = destination.to_ascii_lowercase();
+        if mapped.insert(key, ModInstallFile {
+            source_path: source.clone(),
+            destination_path: destination,
+            size: *size,
+        }).is_some() {
+            return Err(format!("Project Milan Launcher has duplicate case-insensitive output paths: {relative}"));
+        }
+    }
+    if mapped.is_empty() {
+        return Err("Project Milan Launcher ModDesc produced no supported Content files".into());
+    }
+    let mut files: Vec<_> = mapped.into_values().collect();
+    files.sort_by(|left, right| left.destination_path.to_ascii_lowercase().cmp(&right.destination_path.to_ascii_lowercase()));
+    Ok(LauncherModInstallPlan {
+        mod_name,
+        mod_version: get(&sections, "modinfo", "modver")
+            .or_else(|| get(&sections, "modinfo", "modversion"))
+            .map(str::to_owned),
+        descriptor_path,
+        files,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,4 +386,42 @@ mod tests {
         let unsafe_dest = MODDESC.replace("DLC_MOD_ProjectMilan", "NOT_A_DLC");
         assert!(build_project_milan_install_plan("LMP/ModDesc.ini", &unsafe_dest, &[("LMP/ProjectMilan/file.pcc".into(), 1)]).is_err());
     }
+    const LAUNCHER_MODDESC: &str = "[ModManager]\\ncmmver=10.0\\n[ModInfo]\\nModName=Project Milan Launcher\\nGame=LELAUNCHER\\nMilan=true\\nModVer=2.0\\n[LELAUNCHER]\\nModDir=Launcher\\n";
+
+    #[test]
+    fn maps_project_milan_launcher_files_into_launcher_content() {
+        let files = vec![
+            ("Launcher/ModDesc.ini".into(), 100),
+            ("Launcher/Launcher/Intro.swf".into(), 1024),
+            ("Launcher/Launcher/Sounds/click.wav".into(), 128),
+            ("Launcher/Launcher/Media/logo.bik".into(), 4096),
+        ];
+        let plan = build_project_milan_launcher_install_plan(
+            "Launcher/ModDesc.ini", LAUNCHER_MODDESC, &files
+        ).unwrap();
+        assert_eq!(plan.mod_name, "Project Milan Launcher");
+        assert_eq!(plan.mod_version.as_deref(), Some("2.0"));
+        assert_eq!(plan.files.len(), 3);
+        assert!(plan.files.iter().any(|file| file.destination_path == "Content/Intro.swf"));
+        assert!(plan.files.iter().any(|file| file.destination_path == "Content/Sounds/click.wav"));
+        assert!(plan.files.iter().any(|file| file.destination_path == "Content/Media/logo.bik"));
+    }
+
+    #[test]
+    fn rejects_launcher_mod_wrong_target_missing_milan_marker_and_native_payloads() {
+        let wrong_target = LAUNCHER_MODDESC.replace("Game=LELAUNCHER", "Game=LE3");
+        assert!(build_project_milan_launcher_install_plan(
+            "Launcher/ModDesc.ini", &wrong_target, &[("Launcher/Launcher/file.swf".into(), 1)]
+        ).is_err());
+        let not_milan = LAUNCHER_MODDESC.replace("Milan=true", "Milan=false");
+        assert!(build_project_milan_launcher_install_plan(
+            "Launcher/ModDesc.ini", &not_milan, &[("Launcher/Launcher/file.swf".into(), 1)]
+        ).is_err());
+        let native = vec![("Launcher/Launcher/plugin.asi".into(), 20)];
+        assert!(build_project_milan_launcher_install_plan("Launcher/ModDesc.ini", LAUNCHER_MODDESC, &native).is_err());
+        let executable = vec![("Launcher/Launcher/evil.exe".into(), 20)];
+        assert!(build_project_milan_launcher_install_plan("Launcher/ModDesc.ini", LAUNCHER_MODDESC, &executable).is_err());
+    }
+
+
 }
