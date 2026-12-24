@@ -211,18 +211,22 @@ fn dispatch(request: Request) -> Response {
                         {"type":"group","id":"lmp-update-auto-group","label":"Automatic update workflow","children":[
                         {"type":"action","id":"inspect-installed-version-auto","label":"Detect installed LMP version automatically","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
                         {"type":"action","id":"check-updates-auto","label":"Check for updates automatically","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}},
+                        {"type":"action","id":"verify-repair-lmp-auto","label":"Verify all LMP files and check for repairs","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":true}}},
                         {"type":"action","id":"apply-updates-auto","label":"Apply reviewed update","action":{"method":"mass_effect.update.apply","params":{"path":{"$input":"update-path"},"approved":true}}},
                         {"type":"status","id":"auto-inspect-result","key":"inspect-installed-version-auto"},
                         {"type":"status","id":"auto-check-result","key":"check-updates-auto"},
+                        {"type":"status","id":"auto-repair-check-result","key":"verify-repair-lmp-auto"},
                         {"type":"status","id":"auto-apply-result","key":"apply-updates-auto"},
                         ]},
                         {"type":"group","id":"lmp-update-manual-group","label":"Manual installation fallback","children":[
                         {"type":"folder_picker","id":"update-path","label":"Manual LMP directory fallback","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
                         {"type":"action","id":"inspect-installed-version-manual","label":"Inspect selected LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
                         {"type":"action","id":"check-updates-manual","label":"Check selected installation for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}},
+                        {"type":"action","id":"verify-repair-lmp-manual","label":"Verify all LMP files and check for repairs","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":true}}},
                         {"type":"action","id":"apply-updates-manual","label":"Apply reviewed update to selected installation","action":{"method":"mass_effect.update.apply","params":{"path":{"$input":"update-path"},"approved":true}}},
                         {"type":"status","id":"manual-inspect-result","key":"inspect-installed-version-manual"},
                         {"type":"status","id":"manual-check-result","key":"check-updates-manual"},
+                        {"type":"status","id":"manual-repair-check-result","key":"verify-repair-lmp-manual"},
                         {"type":"status","id":"manual-apply-result","key":"apply-updates-manual"}
                         ]}
                     
