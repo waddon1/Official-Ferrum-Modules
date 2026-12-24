@@ -242,14 +242,22 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
             match ferrum_mass_effect_module::update::read_classic_mod_metadata(&root) {
-                Ok(metadata) => success(request.id, json!({
-                    "root": root.display().to_string(),
-                    "mod_name": metadata.mod_name,
-                    "installed_version": metadata.mod_version,
-                    "update_code": metadata.update_code,
-                    "metadata_source": if metadata.moddesc_path.is_empty() { "ME3Tweaks _metacmm.txt" } else { "ModDesc.ini" },
-                    "explanation": "Installed LMP metadata was read locally. This does not contact the update server or modify files."
-                })),
+                Ok(metadata) => {
+                    let observed = metadata.mod_version.as_deref();
+                    let tracking = match ferrum_mass_effect_module::install_registry::inspect_tracking(&root, "lmp", observed) {
+                        Ok(status) => status,
+                        Err(error) => return failure(request.id, "installation_registry_read_failed", error),
+                    };
+                    success(request.id, json!({
+                        "root": root.display().to_string(),
+                        "mod_name": metadata.mod_name,
+                        "installed_version": metadata.mod_version,
+                        "update_code": metadata.update_code,
+                        "metadata_source": if metadata.moddesc_path.is_empty() { "ME3Tweaks _metacmm.txt" } else { "ModDesc.ini" },
+                        "tracking": tracking,
+                        "explanation": "Installed LMP metadata and Ferrum's persistent installation record were inspected locally. No files were changed."
+                    }))
+                }
                 Err(error) => failure(request.id, "installed_metadata_read_failed", format!("Could not read installed LMP version from {}: {error}", root.display())),
             }
         }
@@ -297,7 +305,11 @@ fn dispatch(request: Request) -> Response {
                             Err(error) => return failure(request.id, "update_plan_state_failed", error),
                         }
                     }
-                    success(request.id, serde_json::to_value(result).unwrap_or(Value::Null))
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    if let Ok(tracking) = ferrum_mass_effect_module::install_registry::inspect_tracking(&root, "lmp", Some(&result.installed_version)) {
+                        response["tracking"] = serde_json::to_value(tracking).unwrap_or(Value::Null);
+                    }
+                    success(request.id, response)
                 }
                 Err(error) => failure(request.id, "update_check_failed", error),
             }
@@ -318,7 +330,19 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
             match ferrum_mass_effect_module::native_mods::apply_milan_host_update(&root) {
-                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Ok(result) => {
+                    let tracking = if let Some(version) = result.installed_version.as_deref() {
+                        match ferrum_mass_effect_module::install_registry::record_successful_install(&root, "milanhost", version, "ferrum_milanhost_updater") {
+                            Ok(status) => Some(status),
+                            Err(error) => return failure(request.id, "installation_registry_write_failed", format!("MilanHost operation completed, but Ferrum could not persist its installation record: {error}")),
+                        }
+                    } else { None };
+                    let mut response = serde_json::to_value(result).unwrap_or(Value::Null);
+                    if let Some(tracking) = tracking {
+                        response["tracking"] = serde_json::to_value(tracking).unwrap_or(Value::Null);
+                    }
+                    success(request.id, response)
+                }
                 Err(error) => failure(request.id, "milanhost_update_failed", error),
             }
         }
@@ -349,7 +373,17 @@ fn dispatch(request: Request) -> Response {
                 &reviewed.plan_id,
                 true,
             ) {
-                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Ok(result) => {
+                    let tracking = match ferrum_mass_effect_module::install_registry::record_successful_install(
+                        &root, "lmp", &result.target_version, "ferrum_me3tweaks_classic_incremental_updater",
+                    ) {
+                        Ok(status) => status,
+                        Err(error) => return failure(request.id, "installation_registry_write_failed", format!("LMP update completed, but Ferrum could not persist its installation record: {error}")),
+                    };
+                    let mut response = serde_json::to_value(result).unwrap_or(Value::Null);
+                    response["tracking"] = serde_json::to_value(tracking).unwrap_or(Value::Null);
+                    success(request.id, response)
+                }
                 Err(error) => failure(request.id, "update_apply_failed", error),
             }
         }
