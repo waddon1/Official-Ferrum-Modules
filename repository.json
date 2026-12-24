@@ -29,7 +29,13 @@
       "source": "https://github.com/waddon1/Official-Ferrum-Modules/tree/Minecraft-Module/modules/minecraft",
       "build_workflow": "https://github.com/waddon1/Official-Ferrum-Modules/actions/workflows/minecraft-module-ci.yml",
       "release_workflow": "https://github.com/waddon1/Official-Ferrum-Modules/actions/workflows/publish-minecraft-module.yml",
-      "versions": []
+      "versions": [
+        {
+          "version": "0.1.56",
+          "release_metadata": "https://github.com/waddon1/Official-Ferrum-Modules/releases/download/minecraft-module-v0.1.56/module-release.json",
+          "yanked": false
+        }
+      ]
     }
   ]
 }
