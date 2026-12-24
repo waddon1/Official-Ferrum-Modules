@@ -322,6 +322,25 @@ pub fn execute_project_milan_install(
 }
 
 
+fn compare_milanhost_versions(left: &str, right: &str) -> std::cmp::Ordering {
+    let parse = |value: &str| {
+        value.split('.')
+            .map(|part| part.parse::<u64>().unwrap_or(0))
+            .collect::<Vec<_>>()
+    };
+    let left = parse(left);
+    let right = parse(right);
+    for index in 0..left.len().max(right.len()) {
+        let left_part = left.get(index).copied().unwrap_or(0);
+        let right_part = right.get(index).copied().unwrap_or(0);
+        match left_part.cmp(&right_part) {
+            std::cmp::Ordering::Equal => {}
+            ordering => return ordering,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
 fn find_installed_milanhost(root: &Path) -> (Option<String>, Vec<String>) {
     let asi_root = root.join("Binaries/Win64/ASI");
     let metadata = match fs::symlink_metadata(&asi_root) {
@@ -350,7 +369,7 @@ fn find_installed_milanhost(root: &Path) -> (Option<String>, Vec<String>) {
         }
         found.push((version.to_owned(), format!("Binaries/Win64/ASI/{name}")));
     }
-    found.sort_by(|left, right| left.0.cmp(&right.0));
+    found.sort_by(|left, right| compare_milanhost_versions(&left.0, &right.0));
     let Some((version, path)) = found.pop() else {
         return (None, Vec::new());
     };
@@ -404,6 +423,7 @@ mod tests {
         let root = temp_root();
         let asi = root.join("Binaries/Win64/ASI");
         fs::create_dir_all(&asi).unwrap();
+        fs::write(asi.join("LMPMilanHost-v9.0.asi"), b"old milanhost").unwrap();
         fs::write(asi.join("LMPMilanHost-v25.0.asi"), b"milanhost").unwrap();
         fs::write(asi.join("OtherPlugin.asi"), b"other").unwrap();
         let (version, paths) = find_installed_milanhost(&root);
