@@ -157,11 +157,11 @@ fn dispatch(request: Request) -> Response {
                     "title": "LMP Updates",
                     "nodes": [
                         {"type":"group","id":"lmp-update-workflow","label":"LMP updates","children":[
-                        {"type":"text","id":"update-intro","text":"Ferrum searches your Steam libraries automatically. Detect the installed version first; the result includes the LMP root, installed release and ME3Tweaks update code. Then check for incremental updates. Use the manual folder picker only if automatic discovery cannot find your installation or multiple LMP installations are present."},
+                        {"type":"text","id":"update-intro","text":"Ferrum uses the selected manual LMP folder when one is supplied; otherwise it searches detected Steam libraries. Detect the installed version first, then check for incremental updates. Use Browse to select the actual LMP root containing Binaries/Win64 and BioGame/DLC. Leave the folder blank to rely on automatic discovery."},
                         {"type":"group","id":"lmp-update-auto-group","label":"Automatic update workflow","children":[
-                        {"type":"action","id":"inspect-installed-version-auto","label":"Detect installed LMP version automatically","action":{"method":"mass_effect.update.inspect","params":{}}},
-                        {"type":"action","id":"check-updates-auto","label":"Check for updates automatically","action":{"method":"mass_effect.update.check","params":{"force":false}}},
-                        {"type":"action","id":"apply-updates-auto","label":"Apply reviewed update","action":{"method":"mass_effect.update.apply","params":{"approved":true}}},
+                        {"type":"action","id":"inspect-installed-version-auto","label":"Detect installed LMP version automatically","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
+                        {"type":"action","id":"check-updates-auto","label":"Check for updates automatically","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}},
+                        {"type":"action","id":"apply-updates-auto","label":"Apply reviewed update","action":{"method":"mass_effect.update.apply","params":{"path":{"$input":"update-path"},"approved":true}}},
                         {"type":"status","id":"auto-inspect-result","key":"inspect-installed-version-auto"},
                         {"type":"status","id":"auto-check-result","key":"check-updates-auto"},
                         {"type":"status","id":"auto-apply-result","key":"apply-updates-auto"},
@@ -186,8 +186,8 @@ fn dispatch(request: Request) -> Response {
                         {"type":"group","id":"milanhost-update-workflow","label":"MilanHost updates","children":[
                             {"type":"text","id":"milanhost-update-intro","text":"MilanHost has its own independent update cycle. Automatic discovery is used when one LMP installation is available. Use the manual folder picker when automatic discovery cannot resolve a unique installation. This does not update LMP or change other ASI plugins."},
                             {"type":"group","id":"milanhost-auto-update-group","label":"Automatic update","children":[
-                                {"type":"action","id":"check-milanhost-updates-auto","label":"Check MilanHost updates automatically","action":{"method":"mass_effect.milanhost.update.check","params":{}}},
-                                {"type":"action","id":"apply-milanhost-update-auto","label":"Install latest MilanHost automatically","action":{"method":"mass_effect.milanhost.update.apply","params":{}}},
+                                {"type":"action","id":"check-milanhost-updates-auto","label":"Check MilanHost updates automatically","action":{"method":"mass_effect.milanhost.update.check","params":{"path":{"$input":"milanhost-game-path"}}}},
+                                {"type":"action","id":"apply-milanhost-update-auto","label":"Install latest MilanHost automatically","action":{"method":"mass_effect.milanhost.update.apply","params":{"path":{"$input":"milanhost-game-path"}}}},
                                 {"type":"status","id":"milanhost-auto-check-result","key":"check-milanhost-updates-auto"},
                                 {"type":"status","id":"milanhost-auto-apply-result","key":"apply-milanhost-update-auto"}
                             ]},
@@ -470,6 +470,7 @@ fn main() {
             "mass_effect.install.discover_steam".into(),
             "mass_effect.lmp.inspect".into(),
             "mass_effect.lmp.discover".into(),
+            "mass_effect.update.inspect".into(),
             "mass_effect.lmp.package.inspect".into(),
             "mass_effect.lmp.package.import".into(),
             "mass_effect.lmp.package.list".into(),
