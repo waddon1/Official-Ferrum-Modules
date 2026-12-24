@@ -126,6 +126,23 @@ fn runtime_log_path(directory: &Path) -> PathBuf {
     directory.join("runtime.log")
 }
 
+fn validate_health_response(response_line: &[u8]) -> Result<(), String> {
+    let response: Value = serde_json::from_slice(response_line)
+        .map_err(|error| format!("invalid Theseus health response: {error}"))?;
+    if response.get("id").and_then(Value::as_u64) != Some(0) {
+        return Err("Theseus health response ID did not match the readiness probe".into());
+    }
+    if let Some(error) = response.get("error").and_then(Value::as_str) {
+        return Err(format!("Theseus health check failed: {error}"));
+    }
+    if response.get("result").and_then(|result| result.get("status")).and_then(Value::as_str)
+        != Some("ready")
+    {
+        return Err("Theseus runtime did not report a ready status".into());
+    }
+    Ok(())
+}
+
 fn start_runtime(directory: &Path, socket: &Path) -> Result<Child, String> {
     let executable = std::env::current_exe()
         .map_err(|error| format!("could not locate Minecraft module executable: {error}"))?
@@ -183,20 +200,7 @@ async fn probe_runtime(mut stream: UnixStream) -> Result<UnixStream, String> {
         }
     }
 
-    let response: Value = serde_json::from_slice(&response_line)
-        .map_err(|error| format!("invalid Theseus health response: {error}"))?;
-    if response.get("id").and_then(Value::as_u64) != Some(0) {
-        return Err("Theseus health response ID did not match the readiness probe".into());
-    }
-    if let Some(error) = response.get("error").and_then(Value::as_str) {
-        return Err(format!("Theseus health check failed: {error}"));
-    }
-    if response.get("result").and_then(|result| result.get("status")).and_then(Value::as_str)
-        != Some("ready")
-    {
-        return Err("Theseus runtime did not report a ready status".into());
-    }
-
+    validate_health_response(&response_line)?;
     Ok(reader.into_inner())
 }
 
@@ -373,20 +377,13 @@ mod tests {
     #[test]
     fn health_probe_requires_matching_ready_response() {
         let ready = br#"{"id":0,"result":{"status":"ready"},"error":null}"#;
-        assert!(serde_json::from_slice::<Value>(ready).is_ok());
-        let response: Value = serde_json::from_slice(ready).unwrap();
-        assert_eq!(response.get("id").and_then(Value::as_u64), Some(0));
-        assert_eq!(
-            response.get("result").and_then(|result| result.get("status")).and_then(Value::as_str),
-            Some("ready")
-        );
+        assert!(validate_health_response(ready).is_ok());
+
+        let wrong_id = br#"{"id":1,"result":{"status":"ready"},"error":null}"#;
+        assert!(validate_health_response(wrong_id).is_err());
 
         let not_ready = br#"{"id":0,"result":{"status":"starting"},"error":null}"#;
-        let response: Value = serde_json::from_slice(not_ready).unwrap();
-        assert_ne!(
-            response.get("result").and_then(|result| result.get("status")).and_then(Value::as_str),
-            Some("ready")
-        );
+        assert!(validate_health_response(not_ready).is_err());
     }
 
     #[test]
