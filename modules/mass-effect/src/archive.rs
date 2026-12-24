@@ -186,6 +186,28 @@ fn parse_descriptor(text: &str, descriptor_path: &str) -> PackageComponent {
     PackageComponent { kind: kind.into(), name, version, descriptor_path: descriptor_path.into() }
 }
 
+fn validate_7z_attributes(attributes: u32, is_directory: bool, name: &str) -> Result<bool, String> {
+    // 7-Zip stores Unix mode in the high 16 bits and marks it with bit 15.
+    // Windows reparse points are rejected as well; they can represent links.
+    if attributes & 0x0000_0400 != 0 {
+        return Err(format!("7z archive contains a reparse-point entry: {name}"));
+    }
+    if attributes & 0x0000_8000 != 0 {
+        let unix_mode = attributes >> 16;
+        let file_type = unix_mode & 0o170000;
+        if file_type == 0o120000 {
+            return Err(format!("7z archive contains a symbolic link: {name}"));
+        }
+        if file_type != 0 && file_type != 0o100000 && file_type != 0o040000 {
+            return Err(format!("7z archive contains an unsupported special file: {name}"));
+        }
+        if is_directory && file_type == 0o100000 {
+            return Err(format!("7z archive has inconsistent directory attributes: {name}"));
+        }
+    }
+    Ok(false)
+}
+
 fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, Vec<PackageComponent>, bool, bool), String> {
     let mut entries = Vec::new();
     let mut seen_paths = BTreeSet::new();
@@ -205,7 +227,7 @@ fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, V
                 if entry.is_anti_item() {
                     return Err(format!("archive contains an unsupported anti-item entry: {}", entry.name()));
                 }
-                let is_symlink = false;
+                let is_symlink = validate_7z_attributes(entry.windows_attributes(), entry.is_directory(), entry.name())?;
                 entries.push(EntryInfo {
                     path: safe.clone(),
                     archive_name: entry.name().to_owned(),
