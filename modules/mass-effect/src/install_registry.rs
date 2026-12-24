@@ -116,7 +116,7 @@ fn snapshot_files(root: &Path) -> Result<BTreeMap<String, String>, String> {
                 }
                 let path = entry.path();
                 let relative = path.strip_prefix(root).map_err(|error| error.to_string())?
-                    .to_string_lossy().replace('\\\\', "/");
+                    .to_string_lossy().replace('\\', "/");
                 let mut file = File::open(&path).map_err(|error| format!("cannot hash {}: {error}", path.display()))?;
                 let mut digest = Sha256::new();
                 let mut buffer = [0u8; 1024 * 1024];
