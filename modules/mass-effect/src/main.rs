@@ -149,9 +149,11 @@ fn dispatch(request: Request) -> Response {
                         {"type":"text","id":"update-intro","text":"Ferrum searches your Steam libraries automatically. Detect the installed version first; the result includes the LMP root, installed release and ME3Tweaks update code. Then check for incremental updates. Use the manual folder picker only if automatic discovery cannot find your installation or multiple LMP installations are present."},
                         {"type":"action","id":"inspect-installed-version-auto","label":"Detect installed LMP version automatically","action":{"method":"mass_effect.update.inspect","params":{}}},
                         {"type":"action","id":"check-updates-auto","label":"Check for updates automatically","action":{"method":"mass_effect.update.check","params":{"force":false}}},
+                        {"type":"action","id":"apply-updates-auto","label":"Apply reviewed update","action":{"method":"mass_effect.update.apply","params":{"approved":true}}},
                         {"type":"folder_picker","id":"update-path","label":"Manual LMP directory fallback","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
                         {"type":"action","id":"inspect-installed-version-manual","label":"Inspect selected LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
-                        {"type":"action","id":"check-updates-manual","label":"Check selected installation for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}}
+                        {"type":"action","id":"check-updates-manual","label":"Check selected installation for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}},
+                        {"type":"action","id":"apply-updates-manual","label":"Apply reviewed update to selected installation","action":{"method":"mass_effect.update.apply","params":{"path":{"$input":"update-path"},"approved":true}}}
                     ]
                 },
                 {
