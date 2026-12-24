@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "io.github.waddon1.mass-effect",
   "name": "Mass Effect Legendary Edition",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "Linux-first Mass Effect Legendary Edition Multiplayer management for Ferrum.",
   "protocol": {
     "major": 1,
