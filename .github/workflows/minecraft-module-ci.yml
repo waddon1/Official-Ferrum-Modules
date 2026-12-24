@@ -2,7 +2,7 @@ name: Minecraft module and FME CI
 
 on:
   push:
-    branches: [module-repository, theseus-runtime-integration, theseus-runtime-validation]
+    branches: [module-repository, theseus-runtime-integration, theseus-runtime-validation, Minecraft-Module]
     paths:
       - "modules/minecraft/**"
       - ".github/workflows/minecraft-module-ci.yml"
@@ -13,6 +13,12 @@ on:
       - ".github/workflows/minecraft-module-ci.yml"
       - ".github/workflows/publish-minecraft-module.yml"
   workflow_dispatch:
+    inputs:
+      benchmark_theseus_lto:
+        description: "Compare Theseus release build times with thin LTO enabled and disabled"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -22,8 +28,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test-and-build:
-    name: Test Minecraft module and FME CLI (Linux x86_64)
+  minecraft-module:
+    name: Test and build Minecraft module + FME (Linux x86_64)
     runs-on: ubuntu-24.04
     steps:
       - name: Check out source (SHA-256 Git repository)
@@ -37,6 +43,142 @@ jobs:
           AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
           git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch --no-tags --depth=1 origin "$GITHUB_REF"
           git checkout --detach FETCH_HEAD
+          CHECKED_OUT_SHA="$(git rev-parse HEAD)"
+          if [[ "$CHECKED_OUT_SHA" != "$GITHUB_SHA" ]]; then
+            echo "The ref moved while this CI run was queued; refusing to build a different commit." >&2
+            echo "Event SHA: $GITHUB_SHA; checked-out SHA: $CHECKED_OUT_SHA" >&2
+            exit 1
+          fi
+
+      - name: Read and validate module version
+        id: module-version
+        run: |
+          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("modules/minecraft/Cargo.toml", "rb"))["package"]["version"])')"
+          MANIFEST_VERSION="$(python3 -c 'import json; print(json.load(open("modules/minecraft/module.json"))["version"])')"
+          if [[ "$VERSION" != "$MANIFEST_VERSION" ]]; then
+            echo "Cargo.toml version ($VERSION) does not match module.json version ($MANIFEST_VERSION)." >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libseccomp-dev pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            modules/minecraft -> target
+
+      - name: Initialise build timing summary
+        run: |
+          echo "### Minecraft module build timings" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Stage | Elapsed |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---:|" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Run all module and FME tests
+        env:
+          FERRUM_MSA_CLIENT_ID: ${{ vars.FERRUM_MSA_CLIENT_ID }}
+        shell: bash
+        run: |
+          started=$SECONDS
+          cargo test --manifest-path modules/minecraft/Cargo.toml --all-targets --timings
+          echo "| Module and FME tests | $((SECONDS - started)) s |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build every Minecraft module binary
+        env:
+          FERRUM_MSA_CLIENT_ID: ${{ vars.FERRUM_MSA_CLIENT_ID }}
+        shell: bash
+        run: |
+          started=$SECONDS
+          cargo build --release --manifest-path modules/minecraft/Cargo.toml --bins --timings
+          echo "| Module and FME release build | $((SECONDS - started)) s |" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stage verified module build artifact
+        env:
+          MODULE_VERSION: ${{ steps.module-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/minecraft-module-artifact"
+          mkdir -p "$STAGE"
+          install -m 0755 modules/minecraft/target/release/ferrum-minecraft-module "$STAGE/ferrum-minecraft-module"
+          install -m 0755 modules/minecraft/target/release/fme "$STAGE/fme"
+          python3 - "$STAGE" "$MODULE_VERSION" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import sys
+
+          stage = pathlib.Path(sys.argv[1])
+          files = ("ferrum-minecraft-module", "fme")
+          checksums = {
+              name: hashlib.sha256((stage / name).read_bytes()).hexdigest()
+              for name in files
+          }
+          info = {
+              "schema_version": 1,
+              "artifact_kind": "minecraft-module",
+              "version": sys.argv[2],
+              "commit_sha": os.environ["GITHUB_SHA"],
+              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "files": checksums,
+          }
+          (stage / "build-info.json").write_text(json.dumps(info, indent=2) + "\n")
+          PY
+
+      - name: Upload verified Minecraft module and FME binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferrum-minecraft-module-${{ steps.module-version.outputs.version }}-linux-x86_64
+          path: ${{ runner.temp }}/minecraft-module-artifact/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Cargo timing report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: minecraft-module-cargo-timings-${{ github.run_id }}
+          path: modules/minecraft/target/cargo-timings/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  theseus-runtime:
+    name: Test and build isolated Theseus runtime (Linux x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source (SHA-256 Git repository)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          git checkout --detach FETCH_HEAD
+          CHECKED_OUT_SHA="$(git rev-parse HEAD)"
+          if [[ "$CHECKED_OUT_SHA" != "$GITHUB_SHA" ]]; then
+            echo "The ref moved while this CI run was queued; refusing to build a different commit." >&2
+            echo "Event SHA: $GITHUB_SHA; checked-out SHA: $CHECKED_OUT_SHA" >&2
+            exit 1
+          fi
+
+      - name: Read and validate module version
+        id: module-version
+        run: |
+          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("modules/minecraft/Cargo.toml", "rb"))["package"]["version"])')"
+          MANIFEST_VERSION="$(python3 -c 'import json; print(json.load(open("modules/minecraft/module.json"))["version"])')"
+          if [[ "$VERSION" != "$MANIFEST_VERSION" ]]; then
+            echo "Cargo.toml version ($VERSION) does not match module.json version ($MANIFEST_VERSION)." >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
       - name: Install native build dependencies
         run: |
@@ -80,30 +222,27 @@ jobs:
           }
           GRADLE
 
-      - name: Cache Cargo builds (module and Theseus)
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: |
-            modules/minecraft -> target
-            modules/minecraft/theseus-runtime -> target
-
       - name: Cache pinned Theseus source checkout
         uses: actions/cache@v4
         with:
           path: modules/minecraft/theseus-runtime/vendor/theseus
           key: theseus-source-${{ runner.os }}-40db6f53103793ff08b8b725e09094a7091bba91-${{ hashFiles('modules/minecraft/theseus-runtime/patches/*.patch', 'modules/minecraft/theseus-runtime/remove-telemetry.py') }}
 
-      - name: Run all module, FME and CLI tests
-        env:
-          FERRUM_MSA_CLIENT_ID: ${{ vars.FERRUM_MSA_CLIENT_ID }}
-        run: cargo test --manifest-path modules/minecraft/Cargo.toml --all-targets
-
-      - name: Build every Minecraft module binary
-        env:
-          FERRUM_MSA_CLIENT_ID: ${{ vars.FERRUM_MSA_CLIENT_ID }}
-        run: cargo build --release --manifest-path modules/minecraft/Cargo.toml --bins
       - name: Prepare and verify no-telemetry, no-Discord, no-social Theseus source
         run: bash modules/minecraft/theseus-runtime/prepare-upstream.sh
+
+      # Prepare the path dependency before rust-cache runs cargo metadata.
+      - name: Cache Theseus Cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            modules/minecraft/theseus-runtime -> target
+
+      - name: Initialise build timing summary
+        run: |
+          echo "### Theseus runtime build timings" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Stage | Elapsed |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---:|" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Test Theseus runtime update preview
         env:
@@ -111,12 +250,14 @@ jobs:
         shell: bash
         run: |
           set +e
+          started=$SECONDS
           for attempt in 1 2 3; do
             log="$(mktemp)"
-            cargo test --manifest-path modules/minecraft/theseus-runtime/Cargo.toml --bin ferrum-theseus-runtime 2>&1 | tee "$log"
+            cargo test --manifest-path modules/minecraft/theseus-runtime/Cargo.toml --bin ferrum-theseus-runtime --timings 2>&1 | tee "$log"
             status=${PIPESTATUS[0]}
             if [[ "$status" -eq 0 ]]; then
               rm -f "$log"
+              echo "| Theseus runtime tests | $((SECONDS - started)) s |" >> "$GITHUB_STEP_SUMMARY"
               exit 0
             fi
             if ! grep -Eqi 'HTTP 429|status code 429|Too Many Requests' "$log" || [[ "$attempt" -eq 3 ]]; then
@@ -127,28 +268,84 @@ jobs:
             rm -f "$log"
             sleep $((attempt * 30))
           done
+          exit 1
+
       - name: Build isolated Theseus runtime
         env:
           MODRINTH_API_BASE_URL: https://api.modrinth.com/v2/
-        run: cargo build --manifest-path modules/minecraft/theseus-runtime/Cargo.toml --release --bin ferrum-theseus-runtime
-
-      - name: Read module version
-        id: module-version
+        shell: bash
         run: |
-          VERSION="$(python3 -c 'import tomllib; print(tomllib.load(open("modules/minecraft/Cargo.toml", "rb"))["package"]["version"])')"
-          MANIFEST_VERSION="$(python3 -c 'import json; print(json.load(open("modules/minecraft/module.json"))["version"])')"
-          if [[ "$VERSION" != "$MANIFEST_VERSION" ]]; then
-            echo "Cargo.toml version ($VERSION) does not match module.json version ($MANIFEST_VERSION)." >&2
-            exit 1
-          fi
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          started=$SECONDS
+          cargo build --manifest-path modules/minecraft/theseus-runtime/Cargo.toml --release --bin ferrum-theseus-runtime --timings
+          echo "| Theseus runtime release build | $((SECONDS - started)) s |" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload Linux module and FME CLI binaries
+      - name: Benchmark Theseus thin LTO against no LTO
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark_theseus_lto }}
+        env:
+          MODRINTH_API_BASE_URL: https://api.modrinth.com/v2/
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "### Theseus release LTO comparison" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Profile | Build time | Binary size |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|---|---:|---:|" >> "$GITHUB_STEP_SUMMARY"
+          for profile in thin off; do
+            target="$RUNNER_TEMP/theseus-lto-$profile"
+            mkdir -p "$target"
+            started=$SECONDS
+            if [[ "$profile" == "thin" ]]; then
+              CARGO_PROFILE_RELEASE_LTO=thin CARGO_TARGET_DIR="$target" cargo build --manifest-path modules/minecraft/theseus-runtime/Cargo.toml --release --bin ferrum-theseus-runtime --timings
+            else
+              CARGO_PROFILE_RELEASE_LTO=off CARGO_TARGET_DIR="$target" cargo build --manifest-path modules/minecraft/theseus-runtime/Cargo.toml --release --bin ferrum-theseus-runtime --timings
+            fi
+            elapsed=$((SECONDS - started))
+            bytes="$(stat -c '%s' "$target/release/ferrum-theseus-runtime")"
+            echo "| $profile | ${elapsed} s | ${bytes} bytes |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+      - name: Stage verified Theseus runtime artifact
+        env:
+          MODULE_VERSION: ${{ steps.module-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/theseus-runtime-artifact"
+          mkdir -p "$STAGE"
+          install -m 0755 modules/minecraft/theseus-runtime/target/release/ferrum-theseus-runtime "$STAGE/ferrum-theseus-runtime"
+          python3 - "$STAGE" "$MODULE_VERSION" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import sys
+
+          stage = pathlib.Path(sys.argv[1])
+          name = "ferrum-theseus-runtime"
+          info = {
+              "schema_version": 1,
+              "artifact_kind": "theseus-runtime",
+              "version": sys.argv[2],
+              "commit_sha": os.environ["GITHUB_SHA"],
+              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "files": {
+                  name: hashlib.sha256((stage / name).read_bytes()).hexdigest()
+              },
+          }
+          (stage / "build-info.json").write_text(json.dumps(info, indent=2) + "\n")
+          PY
+
+      - name: Upload verified Theseus runtime binary
         uses: actions/upload-artifact@v4
         with:
-          name: ferrum-minecraft-module-${{ steps.module-version.outputs.version }}-linux-x86_64
-          path: |
-            modules/minecraft/target/release/ferrum-minecraft-module
-            modules/minecraft/target/release/fme
-            modules/minecraft/theseus-runtime/target/release/ferrum-theseus-runtime
+          name: ferrum-theseus-runtime-${{ steps.module-version.outputs.version }}-linux-x86_64
+          path: ${{ runner.temp }}/theseus-runtime-artifact/*
           if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Cargo timing report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: theseus-runtime-cargo-timings-${{ github.run_id }}
+          path: modules/minecraft/theseus-runtime/target/cargo-timings/
+          if-no-files-found: ignore
+          retention-days: 14

@@ -6,15 +6,29 @@ on:
 
 permissions:
   contents: write
-
+  actions: read
 
 jobs:
   package-linux:
-    name: Build and publish Linux x86_64 Minecraft module
+    name: Package and publish verified CI binaries (Linux x86_64)
     runs-on: ubuntu-24.04
     steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Check out exact source revision (SHA-256 Git repository)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          git checkout --detach FETCH_HEAD
+          CHECKED_OUT_SHA="$(git rev-parse HEAD)"
+          if [[ "$CHECKED_OUT_SHA" != "$GITHUB_SHA" ]]; then
+            echo "The selected branch moved after this publish run was queued." >&2
+            echo "Run SHA: $GITHUB_SHA; checked-out SHA: $CHECKED_OUT_SHA" >&2
+            exit 1
+          fi
 
       - name: Read and validate module version
         id: module-version
@@ -27,45 +41,109 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Install native build dependencies
+      - name: Locate successful CI run for this exact commit
+        id: ci-run
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libdbus-1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libgl1-mesa-dev libseccomp-dev
+          set -euo pipefail
+          RUNS="$(gh api --method GET \
+            -f branch="$GITHUB_REF_NAME" \
+            -f event=push \
+            -f status=success \
+            -f per_page=100 \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/minecraft-module-ci.yml/runs")"
+          RUN_ID="$(jq -r --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '
+            .workflow_runs
+            | map(select(
+                .head_sha == $sha
+                and .head_branch == $branch
+                and .event == "push"
+                and .conclusion == "success"
+              ))
+            | sort_by(.run_number)
+            | last
+            | .id // empty
+          ' <<< "$RUNS")"
+          if [[ -z "$RUN_ID" ]]; then
+            echo "No successful Minecraft CI push run exists for $GITHUB_SHA on $GITHUB_REF_NAME." >&2
+            echo "Push this commit to the Minecraft-Module branch and wait for both CI jobs to pass before publishing." >&2
+            exit 1
+          fi
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+          echo "Using successful CI run $RUN_ID for commit $GITHUB_SHA."
 
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1
-
-      - name: Cache Cargo builds (module and Theseus)
-        uses: Swatinem/rust-cache@v2
+      - name: Download Minecraft module and FME CI artifact
+        uses: actions/download-artifact@v4
         with:
-          workspaces: |
-            modules/minecraft -> target
-            modules/minecraft/theseus-runtime -> target
+          name: ferrum-minecraft-module-${{ steps.module-version.outputs.version }}-linux-x86_64
+          path: ${{ runner.temp }}/ci-artifacts/module
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.ci-run.outputs.run_id }}
+          github-token: ${{ github.token }}
 
-      - name: Cache pinned Theseus source checkout
-        uses: actions/cache@v4
+      - name: Download Theseus runtime CI artifact
+        uses: actions/download-artifact@v4
         with:
-          path: modules/minecraft/theseus-runtime/vendor/theseus
-          key: theseus-source-${{ runner.os }}-40db6f53103793ff08b8b725e09094a7091bba91-${{ hashFiles('modules/minecraft/theseus-runtime/patches/*.patch', 'modules/minecraft/theseus-runtime/remove-telemetry.py') }}
+          name: ferrum-theseus-runtime-${{ steps.module-version.outputs.version }}-linux-x86_64
+          path: ${{ runner.temp }}/ci-artifacts/theseus
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.ci-run.outputs.run_id }}
+          github-token: ${{ github.token }}
 
-      - name: Generate the standalone module lockfile
-        run: cargo generate-lockfile --manifest-path modules/minecraft/Cargo.toml
-
-      - name: Run Minecraft module and FME tests
-        run: cargo test --locked --manifest-path modules/minecraft/Cargo.toml --all-targets
-
-      - name: Build Minecraft module and FME CLI
+      - name: Verify CI artifact provenance and checksums
         env:
-          FERRUM_MSA_CLIENT_ID: ${{ vars.FERRUM_MSA_CLIENT_ID }}
-        run: cargo build --locked --release --manifest-path modules/minecraft/Cargo.toml --bins
+          MODULE_VERSION: ${{ steps.module-version.outputs.version }}
+          CI_RUN_ID: ${{ steps.ci-run.outputs.run_id }}
+        run: |
+          python3 - "$RUNNER_TEMP/ci-artifacts" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import sys
 
-      - name: Prepare privacy-patched Theseus source
-        run: bash modules/minecraft/theseus-runtime/prepare-upstream.sh
+          root = pathlib.Path(sys.argv[1])
+          expected = {
+              "version": os.environ["MODULE_VERSION"],
+              "commit_sha": os.environ["GITHUB_SHA"],
+              "workflow_run_id": int(os.environ["CI_RUN_ID"]),
+          }
+          artifacts = {
+              "module": {
+                  "kind": "minecraft-module",
+                  "files": ("ferrum-minecraft-module", "fme"),
+              },
+              "theseus": {
+                  "kind": "theseus-runtime",
+                  "files": ("ferrum-theseus-runtime",),
+              },
+          }
 
-      - name: Build isolated Theseus runtime
-        env:
-          MODRINTH_API_BASE_URL: https://api.modrinth.com/v2/
-        run: cargo build --release --manifest-path modules/minecraft/theseus-runtime/Cargo.toml --bin ferrum-theseus-runtime
+          for directory, spec in artifacts.items():
+              artifact_dir = root / directory
+              info_path = artifact_dir / "build-info.json"
+              if not info_path.is_file():
+                  raise SystemExit(f"Missing build metadata: {info_path}")
+              info = json.loads(info_path.read_text())
+              for key, value in expected.items():
+                  if info.get(key) != value:
+                      raise SystemExit(
+                          f"{directory} artifact {key} mismatch: "
+                          f"{info.get(key)!r} != {value!r}"
+                      )
+              if info.get("artifact_kind") != spec["kind"]:
+                  raise SystemExit(f"Unexpected artifact kind in {info_path}")
+              recorded_files = info.get("files", {})
+              for name in spec["files"]:
+                  path = artifact_dir / name
+                  if not path.is_file():
+                      raise SystemExit(f"Missing artifact binary: {path}")
+                  actual = hashlib.sha256(path.read_bytes()).hexdigest()
+                  if recorded_files.get(name) != actual:
+                      raise SystemExit(f"Checksum verification failed for {path}")
+          print("Both CI artifacts match the selected commit, version, run ID and SHA-256 checksums.")
+          PY
 
       - name: Assemble package and release metadata
         id: package
@@ -82,9 +160,9 @@ jobs:
           ASSET_BASE="https://github.com/${REPOSITORY}/releases/download/${TAG}"
           STAGE="$RUNNER_TEMP/minecraft-module"
           mkdir -p "$STAGE/bin"
-          install -m 0755 modules/minecraft/target/release/ferrum-minecraft-module "$STAGE/bin/ferrum-minecraft-module"
-          install -m 0755 modules/minecraft/target/release/fme "$STAGE/bin/fme"
-          install -m 0755 modules/minecraft/theseus-runtime/target/release/ferrum-theseus-runtime "$STAGE/bin/ferrum-theseus-runtime"
+          install -m 0755 "$RUNNER_TEMP/ci-artifacts/module/ferrum-minecraft-module" "$STAGE/bin/ferrum-minecraft-module"
+          install -m 0755 "$RUNNER_TEMP/ci-artifacts/module/fme" "$STAGE/bin/fme"
+          install -m 0755 "$RUNNER_TEMP/ci-artifacts/theseus/ferrum-theseus-runtime" "$STAGE/bin/ferrum-theseus-runtime"
           python3 - "$STAGE/module.json" "$MODULE_VERSION" <<'PY'
           import json, pathlib, sys
           manifest = json.loads(pathlib.Path("modules/minecraft/module.json").read_text())
@@ -135,7 +213,7 @@ jobs:
               "$RUNNER_TEMP/module-release.json" \
               --repo "$GITHUB_REPOSITORY" \
               --title "Minecraft module $TAG (development)" \
-              --notes "Experimental development package for Ferrum Launcher, including the Minecraft module, FME CLI and isolated Theseus runtime. Linux x86_64 only."
+              --notes "Experimental development package for Ferrum Launcher, including the Minecraft module, FME CLI and isolated Theseus runtime. Linux x86_64 only. Built from verified CI artifacts."
           fi
 
       - name: Update temporary official module catalogue
@@ -169,7 +247,19 @@ jobs:
             module["versions"].append(entry)
           else:
             existing.update(entry)
-          module["versions"].sort(key=lambda item: tuple(int(part) if part.isdigit() else part for part in item["version"].replace("-", ".").split(".")), reverse=True)
+          def version_key(value):
+              # Keep numeric and textual identifiers comparable, and place a
+              # stable release above its prereleases (for example 1.2.0 > 1.2.0-rc.1).
+              main, _, prerelease = value.partition("-")
+              main = main.split("+", 1)[0]
+              core = tuple(int(part) for part in main.split(".") if part.isdigit())
+              prerelease_key = tuple(
+                  (0, int(part)) if part.isdigit() else (1, part.lower())
+                  for part in prerelease.split(".")
+              ) if prerelease else ()
+              return (core, 1 if not prerelease else 0, prerelease_key)
+
+          module["versions"].sort(key=lambda item: version_key(item["version"]), reverse=True)
           pathlib.Path(path).write_text(json.dumps(catalogue, indent=2) + "\n")
           PY
           cd "$RUNNER_TEMP/catalogue"
@@ -183,7 +273,7 @@ jobs:
             echo "Catalogue already contains the correct release metadata; no commit needed."
           fi
 
-      - name: Upload build outputs for inspection
+      - name: Upload published package outputs for inspection
         uses: actions/upload-artifact@v4
         with:
           name: ferrum-minecraft-module-linux-x86_64
