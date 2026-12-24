@@ -264,7 +264,7 @@ mod tests {
             screen["id"].as_str(),
             Some("modpack-project" | "modpack-mods" | "modpack-import-export")
         )));
-        assert!(screens.iter().any(|screen| screen["id"] == "instances"));
+        assert!(!screens.iter().any(|screen| screen["id"] == "instances"));
         assert!(screens.iter().any(|screen| screen["id"] == "settings"));
         assert!(screens.iter().any(|screen| screen["id"] == "account"));
     }
