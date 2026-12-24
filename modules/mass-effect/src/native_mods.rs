@@ -20,8 +20,6 @@ const BINK_ENHANCED_URL: &str = "https://raw.githubusercontent.com/ME3Tweaks/ME3
 const BINK_PROXY_SHA256: &str = "cb819e040f04ca4633993b6d877c7813daba9f0fbb5999b5d59dbeaf8a760c2c";
 const BINK_ENHANCED_SHA256: &str = "59db3ee4dc7ff3a4cb74bbf4261baf24b40c4109f23883e81061164ed904a04a";
 const BINK_PROXY_MD5: &str = "f748fbf1a07c311f357e863937cd41a9";
-const MILAN_HOST_URL: &str = "https://github.com/ME3Tweaks/MilanClientServer/releases/download/MilanHost-v25.0/LMPMilanHost-v25.0.asi";
-const MILAN_HOST_SHA256: &str = "eb5fd3a1dd90a43e62dc6f58468f0ae01f9e2e538f08e55ccd00858810064927";
 const VC145_URL: &str = "https://github.com/ME3Tweaks/ME3TweaksAssets/releases/download/msvc-v145/vc145.zip";
 const VC145_SHA256: &str = "abbe01fb7c250cf1bbb16c6f6e0f264d49a6ff413d0174aff9a0bf444d60e107";
 const VC145_MD5: &str = "b80dfe7a90dee0bb31af9f7f2173a6f3";
@@ -64,13 +62,15 @@ pub fn install_milan_host_asi_and_vc145(staging_root: &Path) -> Result<Vec<Strin
     ensure_directory(&root, "Binaries/Win64/ASI")?;
     let client = download_client()?;
 
-    let milan_host = download_verified(&client, MILAN_HOST_URL, MILAN_HOST_SHA256, MAX_ASSET_BYTES)?;
+    let latest = fetch_latest_milan_host(&client)?;
+    let milan_host = download_verified(&client, &latest.download_url, &latest.sha256, MAX_ASSET_BYTES)?;
     let vc145 = download_verified(&client, VC145_URL, VC145_SHA256, MAX_ASSET_BYTES)?;
     verify_md5(&vc145, VC145_MD5, "ME3Tweaks VC145 runtime archive")?;
 
     let mut installed = extract_vc145_runtime(&root, &vc145)?;
-    write_asset(&root, "Binaries/Win64/ASI/LMPMilanHost-v25.0.asi", &milan_host)?;
-    installed.push("Binaries/Win64/ASI/LMPMilanHost-v25.0.asi".to_owned());
+    let relative = format!("Binaries/Win64/ASI/{}", latest.asset_name);
+    write_asset(&root, &relative, &milan_host)?;
+    installed.push(relative);
     installed.sort();
     installed.dedup();
     Ok(installed)
@@ -385,6 +385,16 @@ fn write_asset(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), String> 
 }
 
 fn extract_vc145_runtime(root: &Path, archive_bytes: &[u8]) -> Result<Vec<String>, String> {
+    extract_vc145_runtime_into(root, "Binaries/Win64", archive_bytes)
+}
+
+fn extract_vc145_runtime_into(
+    root: &Path,
+    destination_directory: &str,
+    archive_bytes: &[u8],
+) -> Result<Vec<String>, String> {
+    let destination_directory = crate::validate_relative_path(destination_directory)?;
+    ensure_directory(root, &destination_directory.to_string_lossy())?;
     let mut archive = ZipArchive::new(Cursor::new(archive_bytes))
         .map_err(|e| format!("cannot open verified VC145 runtime ZIP: {e}"))?;
     if archive.len() > MAX_VC145_ENTRIES {
@@ -416,13 +426,119 @@ fn extract_vc145_runtime(root: &Path, archive_bytes: &[u8]) -> Result<Vec<String
         if bytes.len() as u64 != entry.size() {
             return Err(format!("VC145 runtime file size mismatch: {}", entry.name()));
         }
-        let destination = format!("Binaries/Win64/{}", safe.to_string_lossy());
+        let destination = format!("{}/{}", destination_directory.to_string_lossy(), safe.to_string_lossy());
         write_asset(root, &destination, &bytes)?;
         installed.push(destination);
     }
     if installed.is_empty() {
         return Err("VC145 runtime ZIP contains no runtime DLLs".into());
     }
+    installed.sort();
+    installed.dedup();
+    Ok(installed)
+}
+
+const MILAN_LAUNCHER_LATEST_API: &str =
+    "https://api.github.com/repos/ME3Tweaks/LExASIs/releases?per_page=100";
+const MILAN_LAUNCHER_PREFIX: &str = "LELMilanLauncher-v";
+
+struct MilanLauncherReleaseAsset {
+    version: String,
+    asset_name: String,
+    download_url: String,
+    sha256: String,
+}
+
+fn fetch_latest_milan_launcher(client: &Client) -> Result<MilanLauncherReleaseAsset, String> {
+    let response = client.get(MILAN_LAUNCHER_LATEST_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .map_err(|e| format!("cannot query the official Milan Launcher ASI releases: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("official Milan Launcher release query failed: {e}"))?;
+    let body = response.text()
+        .map_err(|e| format!("cannot read official Milan Launcher release metadata: {e}"))?;
+    let releases: Vec<serde_json::Value> = serde_json::from_str(&body)
+        .map_err(|e| format!("official Milan Launcher release metadata is invalid JSON: {e}"))?;
+    let mut candidates = Vec::new();
+    for release in releases {
+        if release.get("draft").and_then(serde_json::Value::as_bool).unwrap_or(true)
+            || release.get("prerelease").and_then(serde_json::Value::as_bool).unwrap_or(true) {
+            continue;
+        }
+        let Some(tag) = release.get("tag_name").and_then(serde_json::Value::as_str) else { continue; };
+        let Some(version) = tag.strip_prefix("MilanLauncher-v") else { continue; };
+        if version.is_empty() || !version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())) {
+            continue;
+        }
+        let Some(assets) = release.get("assets").and_then(serde_json::Value::as_array) else { continue; };
+        let Some(asset) = assets.iter().find(|asset| {
+            asset.get("name").and_then(serde_json::Value::as_str)
+                .is_some_and(|name| name == format!("{MILAN_LAUNCHER_PREFIX}{version}.asi"))
+        }) else { continue; };
+        let Some(asset_name) = asset.get("name").and_then(serde_json::Value::as_str) else { continue; };
+        let Some(download_url) = asset.get("browser_download_url").and_then(serde_json::Value::as_str) else { continue; };
+        let Some(digest) = asset.get("digest").and_then(serde_json::Value::as_str) else { continue; };
+        let Some(sha256) = digest.strip_prefix("sha256:") else { continue; };
+        if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) { continue; }
+        if !download_url.starts_with("https://github.com/ME3Tweaks/LExASIs/releases/download/") { continue; }
+        candidates.push(MilanLauncherReleaseAsset {
+            version: version.to_owned(),
+            asset_name: asset_name.to_owned(),
+            download_url: download_url.to_owned(),
+            sha256: sha256.to_ascii_lowercase(),
+        });
+    }
+    candidates.into_iter().max_by(|left, right| compare_numeric_versions(&left.version, &right.version))
+        .ok_or("no stable, digest-verified Milan Launcher ASI release was found".into())
+}
+
+/// Install the official Project Milan launcher integration into the sibling
+/// Legendary Edition Launcher target. The ASI manager installs these items
+/// into Launcher/, not into the LMP game's Binaries/Win64 directory:
+/// Bink proxy + original DLL, VC145 runtime, and Launcher/ASI/*.asi.
+pub fn install_milan_launcher_support(launcher_root: &Path) -> Result<Vec<String>, String> {
+    let root = launcher_root.canonicalize()
+        .map_err(|e| format!("cannot resolve Legendary Edition Launcher directory: {e}"))?;
+    let metadata = fs::symlink_metadata(&root)
+        .map_err(|e| format!("cannot inspect Legendary Edition Launcher directory: {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("Legendary Edition Launcher path must be a real directory, not a symlink".into());
+    }
+    for relative in [
+        "MassEffectLauncher.exe",
+        "Content/LauncherUI.swf",
+        "Content/EulaUI.swf",
+    ] {
+        let path = root.join(relative);
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("selected Legendary Edition Launcher is missing {relative}: {e}"))?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(format!("Legendary Edition Launcher requirement is not a regular file: {relative}"));
+        }
+    }
+    ensure_directory(&root, "ASI")?;
+    let client = download_client()?;
+    let launcher_asi = fetch_latest_milan_launcher(&client)?;
+    let launcher_asi_bytes = download_verified(
+        &client, &launcher_asi.download_url, &launcher_asi.sha256, MAX_ASSET_BYTES
+    )?;
+    let bink_proxy = download_verified(&client, BINK_PROXY_URL, BINK_PROXY_SHA256, MAX_ASSET_BYTES)?;
+    verify_md5(&bink_proxy, BINK_PROXY_MD5, "ME3Tweaks Launcher Bink ASI loader")?;
+    let bink_original = download_verified(&client, BINK_ENHANCED_URL, BINK_ENHANCED_SHA256, MAX_ASSET_BYTES)?;
+    let vc145 = download_verified(&client, VC145_URL, VC145_SHA256, MAX_ASSET_BYTES)?;
+    verify_md5(&vc145, VC145_MD5, "ME3Tweaks VC145 runtime archive")?;
+
+    let mut installed = extract_vc145_runtime_into(&root, ".", &vc145)?;
+    write_asset(&root, "bink2w64.dll", &bink_proxy)?;
+    write_asset(&root, "bink2w64_original.dll", &bink_original)?;
+    let asi_path = format!("ASI/{}", launcher_asi.asset_name);
+    write_asset(&root, &asi_path, &launcher_asi_bytes)?;
+    installed.extend([
+        "bink2w64.dll".to_owned(),
+        "bink2w64_original.dll".to_owned(),
+        asi_path,
+    ]);
     installed.sort();
     installed.dedup();
     Ok(installed)
