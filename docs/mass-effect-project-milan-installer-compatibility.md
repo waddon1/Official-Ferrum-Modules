@@ -4,7 +4,7 @@ This document defines the fresh-install port target for Ferrum. The implementati
 
 ## Upstream references
 
-Compatibility reference: ME3Tweaks Mod Manager source tag `10.0.5.144`.
+Compatibility reference: the `Milan` branch of [ME3Tweaks/ME3TweaksModManager](https://github.com/ME3Tweaks/ME3TweaksModManager/tree/Milan). This branch contains the Project Milan fresh-install implementation. The `ModManager-Next` branch is consulted separately for the incremental updater; it is not a replacement for this installer reference.
 
 - `MassEffectModManagerCore/modmanager/milan/MilanBaseInstaller.cs`
 - `MassEffectModManagerCore/modmanager/milan/MilanInstallPlan.cs`
