@@ -42,21 +42,17 @@ pub struct LmpInstallPreflight {
 }
 
 fn reject_symlink_components(path: &Path, label: &str) -> Result<(), String> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|error| format!("cannot determine current directory: {error}"))?
-            .join(path)
-    };
-    let mut current = PathBuf::new();
-    for component in absolute.components() {
-        current.push(component.as_os_str());
-        let metadata = fs::symlink_metadata(&current)
-            .map_err(|error| format!("cannot inspect {label} path component {}: {error}", current.display()))?;
-        if metadata.file_type().is_symlink() {
-            return Err(format!("{label} path traverses a symbolic link: {}", current.display()));
-        }
+    // Bazzite commonly exposes HOME through /home -> /var/home. Accept
+    // symlinked ancestors, but never accept the selected game/backup/target
+    // parent itself as a symlink. The caller canonicalizes the accepted root,
+    // and file operations validate descendants beneath that canonical path.
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("cannot inspect selected {label} {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!("selected {label} must not itself be a symbolic link: {}", path.display()));
+    }
+    if !metadata.is_dir() {
+        return Err(format!("selected {label} is not a directory: {}", path.display()));
     }
     Ok(())
 }
@@ -362,6 +358,28 @@ mod tests {
         let error = validate_target(&target, &game, None).unwrap_err();
         assert!(error.contains("must be empty"));
         assert_eq!(fs::read(target.join("user-data.txt")).unwrap(), b"preserve");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accepts_symlinked_home_ancestor_but_rejects_a_symlinked_selected_root() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("home-alias");
+        let real_home = root.join("var-home");
+        let home_alias = root.join("home");
+        let real_game = real_home.join("user/Game/ME3");
+        fs::create_dir_all(&real_game).unwrap();
+        symlink(&real_home, &home_alias).unwrap();
+
+        let selected_through_alias = home_alias.join("user/Game/ME3");
+        let canonical = canonical_real_directory(&selected_through_alias, "LE3 source root").unwrap();
+        assert_eq!(canonical, real_game.canonicalize().unwrap());
+
+        let selected_root_link = root.join("selected-game-link");
+        symlink(&real_game, &selected_root_link).unwrap();
+        assert!(canonical_real_directory(&selected_root_link, "LE3 source root")
+            .unwrap_err().contains("must not itself be a symbolic link"));
         fs::remove_dir_all(root).unwrap();
     }
 
