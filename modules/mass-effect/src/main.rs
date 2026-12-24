@@ -254,7 +254,7 @@ fn dispatch(request: Request) -> Response {
                         "observed_version": metadata.mod_version
                     }],
                     "explanation": "Installed LMP metadata was inspected locally. Core verifies the installation against its shared FME receipt when one exists."
-                }))
+                })),
                 Err(error) => failure(request.id, "installed_metadata_read_failed", format!("Could not read installed LMP version from {}: {error}", root.display())),
             }
         }
