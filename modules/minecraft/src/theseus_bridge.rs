@@ -8,14 +8,15 @@ use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 use tokio::{
     io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixStream,
-    time::{sleep, timeout},
+    process::{Child, Command},
+    time::{sleep, timeout, Instant},
 };
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -121,7 +122,11 @@ fn runtime_paths(root: &Path) -> Result<(PathBuf, PathBuf), String> {
     Ok((directory, short_socket_path()?))
 }
 
-fn start_runtime(directory: &Path, socket: &Path) -> Result<(), String> {
+fn runtime_log_path(directory: &Path) -> PathBuf {
+    directory.join("runtime.log")
+}
+
+fn start_runtime(directory: &Path, socket: &Path) -> Result<Child, String> {
     let executable = std::env::current_exe()
         .map_err(|error| format!("could not locate Minecraft module executable: {error}"))?
         .with_file_name("ferrum-theseus-runtime");
@@ -130,9 +135,9 @@ fn start_runtime(directory: &Path, socket: &Path) -> Result<(), String> {
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err("Theseus runtime executable must be a regular file".into());
     }
-    let log_path = directory.join("runtime.log");
+    let log_path = runtime_log_path(directory);
     let log = fs::OpenOptions::new().create(true).append(true).open(&log_path)
-        .map_err(|error| format!("could not open Theseus runtime log: {error}"))?;
+        .map_err(|error| format!("could not open Theseus runtime log {}: {error}", log_path.display()))?;
     Command::new(executable)
         .env("FERRUM_THESEUS_RUNTIME_DIR", directory)
         .env("FERRUM_THESEUS_SOCKET_PATH", socket)
@@ -141,35 +146,161 @@ fn start_runtime(directory: &Path, socket: &Path) -> Result<(), String> {
         .stdout(Stdio::null())
         .stderr(Stdio::from(log))
         .spawn()
-        .map_err(|error| format!("could not start Theseus runtime: {error}"))?;
-    Ok(())
+        .map_err(|error| format!("could not start Theseus runtime; stderr log: {}: {error}", log_path.display()))
+}
+
+/// A bound Unix socket is not sufficient evidence that Theseus is ready:
+/// the sidecar binds before initializing its global state. Probe the health
+/// method over the connection and retain that stream for the real request.
+async fn probe_runtime(mut stream: UnixStream) -> Result<UnixStream, String> {
+    let request = json!({"id": 0, "method": "runtime.health", "params": {}});
+    let mut encoded = serde_json::to_vec(&request)
+        .map_err(|error| format!("could not encode Theseus readiness probe: {error}"))?;
+    encoded.push(b'\\n');
+    stream.write_all(&encoded).await
+        .map_err(|error| format!("could not send Theseus readiness probe: {error}"))?;
+    stream.flush().await
+        .map_err(|error| format!("could not flush Theseus readiness probe: {error}"))?;
+
+    let mut reader = BufReader::new(stream);
+    let mut response_line = Vec::new();
+    loop {
+        let available = timeout(Duration::from_secs(90), reader.fill_buf()).await
+            .map_err(|_| "timed out waiting for the Theseus health response".to_owned())?
+            .map_err(|error| format!("could not read Theseus health response: {error}"))?;
+        if available.is_empty() {
+            return Err("Theseus runtime closed the connection before confirming readiness".into());
+        }
+        let newline = available.iter().position(|byte| *byte == b'\\n');
+        let count = newline.map_or(available.len(), |index| index + 1);
+        if response_line.len().saturating_add(count) > MAX_RESPONSE_BYTES + 1 {
+            return Err("Theseus health response exceeded the size limit".into());
+        }
+        response_line.extend_from_slice(&available[..count]);
+        reader.consume(count);
+        if newline.is_some() {
+            break;
+        }
+    }
+
+    let response: Value = serde_json::from_slice(&response_line)
+        .map_err(|error| format!("invalid Theseus health response: {error}"))?;
+    if response.get("id").and_then(Value::as_u64) != Some(0) {
+        return Err("Theseus health response ID did not match the readiness probe".into());
+    }
+    if let Some(error) = response.get("error").and_then(Value::as_str) {
+        return Err(format!("Theseus health check failed: {error}"));
+    }
+    if response.get("result").and_then(|result| result.get("status")).and_then(Value::as_str)
+        != Some("ready")
+    {
+        return Err("Theseus runtime did not report a ready status".into());
+    }
+
+    Ok(reader.into_inner())
+}
+
+fn runtime_exit_error(status: std::process::ExitStatus, log_path: &Path) -> String {
+    format!(
+        "Theseus runtime exited during startup ({status}); inspect its stderr log at {}",
+        log_path.display()
+    )
 }
 
 async fn connect_or_start(directory: &Path, socket: &Path) -> Result<UnixStream, String> {
-    if let Ok(stream) = UnixStream::connect(socket).await {
-        return Ok(stream);
-    }
-    start_runtime(directory, socket)?;
-    let connect = async {
-        loop {
-            match UnixStream::connect(socket).await {
-                Ok(stream) => return Ok(stream),
+    let log_path = runtime_log_path(directory);
+    let started_at = Instant::now();
+    let mut child: Option<Child> = None;
+    let mut pending_stream = match UnixStream::connect(socket).await {
+        Ok(stream) => Some(stream),
+        Err(error) if matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound
+                | std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::ConnectionReset
+        ) => {
+            child = Some(start_runtime(directory, socket)?);
+            None
+        }
+        Err(error) => {
+            return Err(format!("could not connect to Theseus runtime socket: {error}"));
+        }
+    };
+    let mut last_error = None;
+
+    loop {
+        if let Some(runtime_child) = child.as_mut() {
+            match runtime_child.try_wait() {
+                Ok(Some(status)) => return Err(runtime_exit_error(status, &log_path)),
+                Ok(None) => {}
                 Err(error) => {
-                    if !matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound
-                            | std::io::ErrorKind::ConnectionRefused
-                            | std::io::ErrorKind::ConnectionReset
-                    ) {
-                        return Err(format!("could not connect to Theseus runtime: {error}"));
-                    }
-                    sleep(Duration::from_millis(100)).await;
+                    return Err(format!(
+                        "could not inspect Theseus runtime process status: {error}; stderr log: {}",
+                        log_path.display()
+                    ));
                 }
             }
         }
-    };
-    timeout(Duration::from_secs(90), connect).await
-        .map_err(|_| "timed out waiting for Theseus runtime startup".to_owned())?
+
+        if let Some(stream) = pending_stream.take() {
+            match probe_runtime(stream).await {
+                Ok(ready_stream) => {
+                    if let Some(mut runtime_child) = child.take() {
+                        // Keep the child handle alive until exit so Tokio reaps
+                        // the process instead of leaving a zombie behind.
+                        tokio::spawn(async move {
+                            let _ = runtime_child.wait().await;
+                        });
+                    }
+                    return Ok(ready_stream);
+                }
+                Err(error) => {
+                    last_error = Some(error);
+                    if let Some(runtime_child) = child.as_mut() {
+                        match runtime_child.try_wait() {
+                            Ok(Some(status)) => return Err(runtime_exit_error(status, &log_path)),
+                            Ok(None) => {}
+                            Err(wait_error) => {
+                                return Err(format!(
+                                    "could not inspect Theseus runtime process status: {wait_error}; stderr log: {}",
+                                    log_path.display()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        match UnixStream::connect(socket).await {
+            Ok(stream) => pending_stream = Some(stream),
+            Err(error) if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound
+                    | std::io::ErrorKind::ConnectionRefused
+                    | std::io::ErrorKind::ConnectionReset
+            ) => {
+                // A runtime that failed initialization may have removed its
+                // socket. Start a replacement only when this bridge does not
+                // already own a live startup child.
+                if child.is_none() {
+                    child = Some(start_runtime(directory, socket)?);
+                }
+            }
+            Err(error) => return Err(format!("could not connect to Theseus runtime socket: {error}")),
+        }
+
+        if started_at.elapsed() >= Duration::from_secs(90) {
+            let detail = last_error
+                .map(|error| format!(" Last readiness error: {error}."))
+                .unwrap_or_default();
+            return Err(format!(
+                "Theseus runtime did not become ready within 90 seconds.{detail} Diagnostics are in {}",
+                log_path.display()
+            ));
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
 }
 
 pub fn prepare_runtime_data(root: &Path) -> Result<(), String> {
@@ -237,6 +368,25 @@ mod tests {
             std::process::id(),
             NEXT_ID.fetch_add(1, Ordering::Relaxed)
         ))
+    }
+
+    #[test]
+    fn health_probe_requires_matching_ready_response() {
+        let ready = br#"{"id":0,"result":{"status":"ready"},"error":null}"#;
+        assert!(serde_json::from_slice::<Value>(ready).is_ok());
+        let response: Value = serde_json::from_slice(ready).unwrap();
+        assert_eq!(response.get("id").and_then(Value::as_u64), Some(0));
+        assert_eq!(
+            response.get("result").and_then(|result| result.get("status")).and_then(Value::as_str),
+            Some("ready")
+        );
+
+        let not_ready = br#"{"id":0,"result":{"status":"starting"},"error":null}"#;
+        let response: Value = serde_json::from_slice(not_ready).unwrap();
+        assert_ne!(
+            response.get("result").and_then(|result| result.get("status")).and_then(Value::as_str),
+            Some("ready")
+        );
     }
 
     #[test]
