@@ -1578,8 +1578,8 @@ mod tests {
         let archive_path = root.join("combined-lmp-package.zip");
         let mut zip = ZipWriter::new(File::create(&archive_path).unwrap());
         let options = SimpleFileOptions::default();
-        let lmp_descriptor = "[ModManager]\\ncmmver=9.0\\n[ModInfo]\\nModName=Legendary Edition Multiplayer\\nModDesc=Project Milan multiplayer installation\\nModVer=1.1\\n";
-        let launcher_descriptor = "[ModManager]\\ncmmver=10.0\\n[ModInfo]\\nModName=Project Milan Launcher\\nGame=LELAUNCHER\\nMilan=true\\nModVer=2.0\\n[LELAUNCHER]\\nModDir=Launcher\\n";
+        let lmp_descriptor = "[ModManager]\ncmmver=9.0\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModDesc=Project Milan multiplayer installation\nModVer=1.1\n";
+        let launcher_descriptor = "[ModManager]\ncmmver=10.0\n[ModInfo]\nModName=Project Milan Launcher\nGame=LELAUNCHER\nMilan=true\nModVer=2.0\n[LELAUNCHER]\nModDir=Launcher\n";
         for (name, bytes) in [
             ("LMP/ModDesc.ini", lmp_descriptor.as_bytes()),
             ("LauncherMod/ModDesc.ini", launcher_descriptor.as_bytes()),
