@@ -1396,7 +1396,15 @@ mod tests {
         assert_eq!(manifest.folder, "lmp");
         assert_eq!(manifest.files[0].path, "BioGame/test.bin");
         assert_eq!(manifest.files[0].md5, "900150983cd24fb0d6963f7d28e17f72");
-        assert_eq!(manifest.blacklisted_files, vec!["BioGame/old.bin"]);
+        assert_eq!(manifest.blacklisted_files, vec![
+            "BioGame/old.bin",
+            "Binaries/Win64/bink2w64.dll",
+            "Binaries/Win64/bink2w64_original.dll",
+            "Binaries/Win64/ASI/LMPMilanHost-v25.0.asi",
+            "Binaries/Win64/ASI/OtherPlugin.asi",
+            "Binaries/Win64/vcruntime140.dll",
+            "Binaries/Win64/msvcp140.dll",
+        ]);
     }
 
     #[test]
