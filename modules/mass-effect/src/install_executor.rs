@@ -419,6 +419,16 @@ mod tests {
     }
 
     #[test]
+    fn milanhost_version_comparison_is_numeric_and_zero_padded() {
+        assert!(compare_milanhost_versions("25.0", "9.0").is_gt());
+        assert!(compare_milanhost_versions("25.10", "25.9").is_gt());
+        assert_eq!(
+            compare_milanhost_versions("25.0", "25.0.0"),
+            std::cmp::Ordering::Equal
+        );
+    }
+
+    #[test]
     fn finds_and_versions_the_separately_tracked_milanhost_component() {
         let root = temp_root();
         let asi = root.join("Binaries/Win64/ASI");
