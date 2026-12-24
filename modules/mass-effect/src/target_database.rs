@@ -106,9 +106,19 @@ pub fn encode_target_database(final_files: &[FinalFileExpectation]) -> Result<Ve
     if table.len() > MAX_TABLE_BYTES {
         return Err(format!("target database table exceeds {} bytes", MAX_TABLE_BYTES));
     }
-    let mut compressed = Vec::new();
-    lzma_rs::lzma_compress(&mut Cursor::new(&table), &mut compressed)
+    // LEC's LZMA.Compress emits the 5-byte LZMA properties followed by the
+    // raw stream; unlike CompressToLZMAFile it does not include the 8-byte
+    // uncompressed-size field. lzma-rs emits an LZMA-alone header, so strip
+    // that size field to match the exact VDB2 payload expected by LEC.
+    let mut lzma_alone = Vec::new();
+    lzma_rs::lzma_compress(&mut Cursor::new(&table), &mut lzma_alone)
         .map_err(|e| format!("cannot LZMA-compress VDB2 table: {e}"))?;
+    if lzma_alone.len() < 13 {
+        return Err("LZMA encoder returned a truncated VDB2 stream".into());
+    }
+    let mut compressed = Vec::with_capacity(lzma_alone.len() - 8);
+    compressed.extend_from_slice(&lzma_alone[..5]);
+    compressed.extend_from_slice(&lzma_alone[13..]);
 
     let mut output = Vec::with_capacity(13 + compressed.len());
     output.extend_from_slice(MAGIC);
@@ -174,7 +184,18 @@ pub fn parse_target_database(bytes: &[u8]) -> Result<TargetDatabase, String> {
     if declared_size <= 0 || declared_size as usize > MAX_TABLE_BYTES {
         return Err(format!("VDB2 declares an invalid decompressed table size: {declared_size}"));
     }
-    let mut input = Cursor::new(&bytes[13..]);
+    let raw_lzma = &bytes[13..];
+    if raw_lzma.len() < 5 {
+        return Err("VDB2 compressed payload is truncated".into());
+    }
+    // Reconstruct the LZMA-alone size field required by lzma-rs. The VDB2
+    // format stores this length in its own header and LEC's LZMA.Decompress
+    // expects the raw 5-byte-properties stream.
+    let mut lzma_alone = Vec::with_capacity(raw_lzma.len() + 8);
+    lzma_alone.extend_from_slice(&raw_lzma[..5]);
+    lzma_alone.extend_from_slice(&(declared_size as u64).to_le_bytes());
+    lzma_alone.extend_from_slice(&raw_lzma[5..]);
+    let mut input = Cursor::new(&lzma_alone);
     let mut output = BoundedWriter {
         bytes: Vec::with_capacity(declared_size as usize),
         limit: declared_size as usize,
