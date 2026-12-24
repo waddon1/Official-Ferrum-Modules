@@ -110,14 +110,6 @@ jobs:
             --title "Mass Effect module $TAG (development)" \
             --notes "Experimental Mass Effect Legendary Edition Multiplayer module for Ferrum. Linux x86_64 only."
 
-      - name: Remove superseded 0.4.0 development release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view mass-effect-module-v0.4.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release delete mass-effect-module-v0.4.0 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
-          fi
-
       - name: Publish the build in the official module catalogue
         env:
           GH_TOKEN: ${{ github.token }}
@@ -164,6 +156,14 @@ jobs:
           pathlib.Path(output).write_text(json.dumps(payload))
           PY
           gh api --method PUT "$API" --input "$PAYLOAD"
+
+      - name: Remove superseded 0.4.0 development release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view mass-effect-module-v0.4.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release delete mass-effect-module-v0.4.0 --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag
+          fi
 
       - name: Upload build outputs for inspection
         uses: actions/upload-artifact@v4
