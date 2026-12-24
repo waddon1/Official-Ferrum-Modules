@@ -298,6 +298,25 @@ fn trusted_microsoft_url(value: &str) -> bool {
         })
 }
 
+fn clear_legacy_microsoft_auth() {
+    // The former module-owned OAuth store is no longer authoritative. Remove
+    // its stale Microsoft-only entries while preserving the separate CurseForge
+    // API key stored under the same operating-system keyring service.
+    if let Ok(entry) = credential() {
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(error) => tracing::warn!("Could not remove legacy Microsoft credential: {error}"),
+        }
+    }
+    for path in [account_path(), pending_path()] {
+        if let Err(error) = fs::remove_file(&path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("Could not remove legacy Microsoft auth file {}: {error}", path.display());
+            }
+        }
+    }
+}
+
 fn active_theseus_user(snapshot: &Value) -> Option<(String, String)> {
     snapshot.get("users")?.as_array()?.iter()
         .find(|user| user.get("active").and_then(Value::as_bool) == Some(true))
@@ -308,6 +327,7 @@ fn active_theseus_user(snapshot: &Value) -> Option<(String, String)> {
 }
 
 pub async fn theseus_status(host_root: &Path) -> Result<Value, String> {
+    clear_legacy_microsoft_auth();
     let snapshot = crate::theseus_bridge::request(host_root, "auth.users", json!({})).await?;
     let users = snapshot.get("users").and_then(Value::as_array)
         .ok_or("Theseus returned an invalid Minecraft account list")?;
