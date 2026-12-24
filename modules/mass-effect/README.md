@@ -45,6 +45,14 @@ Native runtime dependencies are fetched at install time from the official ME3Twe
 
 This is not yet a user-accessible fresh installer. The module protocol does not currently expose the execution pipeline, and the pipeline now stages the hash-verified official Bink ASI loader, MilanHost v25.0 ASI, and VC145 runtime; writes the exact ME3Tweaks VDB2 target database; and detects linker-patch merge requirements. Managed-reinstall GamerSettings preservation, the linker-patch merge executor (if needed by a supported package), module protocol/UI wiring, and real-archive/LEC validation remain outstanding. Non-empty target directories are refused; managed reinstall is not yet supported.
 
+## Automated Nexus LMP update-chain discovery
+
+Ferrum's LMP update catalogue is synchronised from the Nexus Mods API v3. The scheduled GitHub Actions workflow discovers the LMP mod's file groups, reads every version in each group, and records Nexus's native `mod_file_id` and numeric `position` metadata. It preserves the confirmed starting file sequence `14807 -> 14988` and refuses to publish a catalogue if either seed disappears or Nexus reports a contradictory order within a shared chain.
+
+The workflow runs daily and can also be started manually. It requires a repository Actions secret named `NEXUS_API_KEY`, containing a personal Nexus Mods API key with read access. Add it under the repository's Settings -> Secrets and variables -> Actions. The key is used only by the workflow and is never written to the catalogue or shipped in the Ferrum module.
+
+The Nexus v3 update-chain endpoints are currently marked experimental. The synchroniser validates required fields and stops on incomplete responses rather than replacing a valid catalogue with partial data. It opens a pull request when the catalogue changes. The catalogue contains metadata and Nexus file-page links only; it does not download archives or infer that a file is a binary delta. Ferrum must still validate archive format and installation compatibility before applying an update.
+
 ## Independent MilanHost updater
 
 MilanHost is a required component of a fresh LMP installation and must also have an updater that can operate independently of LMP updates. The fresh-install pipeline stages the official, SHA-256-verified MilanHost ASI and its required ASI-loading dependencies. That initial installation does not constitute an updater.
