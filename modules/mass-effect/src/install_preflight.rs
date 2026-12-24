@@ -124,6 +124,18 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
+/// Re-hash the source archive after preflight so a package changed while its
+/// manifests and payloads were being inspected cannot receive a valid result.
+fn verify_archive_unchanged(path: &Path, expected_sha256: &str) -> Result<(), String> {
+    let actual_sha256 = sha256_file(path)?;
+    if actual_sha256 != expected_sha256 {
+        return Err(format!(
+            "LMP archive changed during preflight (expected SHA-256 {expected_sha256}, found {actual_sha256}); run preflight again"
+        ));
+    }
+    Ok(())
+}
+
 /// Inspect all inputs and resolve the complete vanilla source inventory before
 /// allowing a later install action to create a transaction or write game files.
 pub fn preflight_project_milan_install(
@@ -238,6 +250,17 @@ pub fn preflight_project_milan_install(
         })
     })();
 
+    // The archive is read repeatedly by inspection, manifest extraction and
+    // ModInstaller planning. Confirm the exact bytes are still the ones whose
+    // digest is returned to the caller before approving this preflight result.
+    let result = match verify_archive_unchanged(&archive_path, &archive_sha256) {
+        Ok(()) => result,
+        Err(integrity_error) => Err(match result {
+            Ok(_) => integrity_error,
+            Err(preflight_error) => format!("{integrity_error}; earlier preflight error: {preflight_error}"),
+        }),
+    };
+
     let _ = fs::remove_dir_all(&workspace);
     result
 }
@@ -254,6 +277,22 @@ mod tests {
             "ferrum-lmp-preflight-{label}-{}-{nonce}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn detects_archive_mutation_after_preflight_hashing() {
+        let root = temp_root("archive-mutation");
+        fs::create_dir_all(&root).unwrap();
+        let archive = root.join("lmp.7z");
+        fs::write(&archive, b"original package bytes").unwrap();
+        let expected = sha256_file(&archive).unwrap();
+
+        fs::write(&archive, b"replacement package bytes").unwrap();
+
+        let error = verify_archive_unchanged(&archive, &expected).unwrap_err();
+        assert!(error.contains("changed during preflight"));
+        assert!(error.contains("run preflight again"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
