@@ -320,7 +320,15 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
             match ferrum_mass_effect_module::native_mods::check_milan_host_update(&root) {
-                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Ok(result) => {
+                    let tracking = match ferrum_mass_effect_module::install_registry::inspect_tracking(&root, "milanhost", result.installed_version.as_deref()) {
+                        Ok(status) => status,
+                        Err(error) => return failure(request.id, "installation_registry_read_failed", error),
+                    };
+                    let mut response = serde_json::to_value(result).unwrap_or(Value::Null);
+                    response["tracking"] = serde_json::to_value(tracking).unwrap_or(Value::Null);
+                    success(request.id, response)
+                }
                 Err(error) => failure(request.id, "milanhost_update_check_failed", error),
             }
         }
