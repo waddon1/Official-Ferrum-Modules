@@ -262,7 +262,7 @@ pub fn preflight_project_milan_install(
             unavailable_languages: resolved.unavailable_languages,
             missing_optional_localizations: copy_plan.missing_optional_localizations,
             skipped_drm_files: copy_plan.skipped_drm_files,
-            explanation: "All required inputs, upstream manifests, vanilla source files, ModInstaller outputs and slash dependencies passed read-only preflight. The Install LMP action is available and repeats these checks before staging. Runtime availability is checked at execution time; packages requiring linker-patch merging are rejected before publication. No game files were changed.".into(),
+            explanation: "All required inputs, upstream manifests, vanilla source files, ModInstaller outputs and slash dependencies passed read-only preflight. The Install LMP action is available and repeats these checks before staging. Runtime availability is checked at execution time; discovered linker-patch manifests are validated and merged through the bundled LEC bridge before final verification. No game files were changed.".into(),
         })
     })();
 
