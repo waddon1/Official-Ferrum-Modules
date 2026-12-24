@@ -690,6 +690,26 @@ fn has_root_moddesc(root: &Path, expected_update_code: u32) -> bool {
     })
 }
 
+/// Ferrum-managed native support assets must never be removed by the
+/// upstream classic-mod blacklist during an incremental LMP update.
+fn is_ferrum_native_support_path(path: &str) -> bool {
+    let normalized = path.to_ascii_lowercase();
+    if normalized == "binaries/win64/bink2w64.dll"
+        || normalized == "binaries/win64/bink2w64_original.dll" {
+        return true;
+    }
+    if let Some(name) = normalized.strip_prefix("binaries/win64/asi/") {
+        return !name.contains('/') && name.ends_with(".asi");
+    }
+    if let Some(name) = normalized.strip_prefix("binaries/win64/") {
+        if !name.contains('/') && name.ends_with(".dll") {
+            return ["msvcp", "vcruntime", "concrt", "vcomp", "vcamp", "ucrtbase", "api-ms-win-crt-"]
+                .iter().any(|prefix| name.starts_with(prefix));
+        }
+    }
+    false
+}
+
 fn reference_inventory(root: &Path, all_files: &[LocalFile]) -> Vec<LocalFile> {
     let Ok(metadata) = read_classic_mod_metadata(root) else { return all_files.to_vec(); };
     let (Some(files), Some(directories)) = (metadata.referenced_files, metadata.referenced_directories) else {
@@ -791,7 +811,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     // ModDesc.ini, which identifies a self-contained mod directory.
     for blacklisted in &manifest.blacklisted_files {
         let key = blacklisted.to_ascii_lowercase();
-        if !server_paths.contains(&key) {
+        if !server_paths.contains(&key) && !is_ferrum_native_support_path(blacklisted) {
             if let Some(local) = all_by_path.get(&key) {
                 deletions.push(local.path.clone());
             }
@@ -1188,6 +1208,12 @@ mod tests {
     const XML: &str = r#"<mods><mod version="1.2.0" changelog="Update" updatecode="42" folder="lmp">
       <sourcefile hash="900150983cd24fb0d6963f7d28e17f72" lzmahash="d41d8cd98f00b204e9800998ecf8427e" size="3" lzmasize="0" timestamp="0">BioGame/test.bin</sourcefile>
       <blacklistedfile>BioGame/old.bin</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/bink2w64.dll</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/bink2w64_original.dll</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/ASI/LMPMilanHost-v25.0.asi</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/ASI/OtherPlugin.asi</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/vcruntime140.dll</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/msvcp140.dll</blacklistedfile>
     </mod></mods>"#;
     #[test]
     fn verifies_manifest_paths_without_rejecting_unowned_game_files() {
@@ -1221,7 +1247,11 @@ mod tests {
         fs::write(root.join("BioGame/old.bin"), b"obsolete").unwrap();
         fs::write(root.join("BioGame/CookedPCConsole/vanilla.pcc"), b"vanilla").unwrap();
         fs::write(root.join("Binaries/Win64/ASI/OtherPlugin.asi"), b"plugin").unwrap();
+        fs::write(root.join("Binaries/Win64/ASI/LMPMilanHost-v25.0.asi"), b"milan").unwrap();
         fs::write(root.join("Binaries/Win64/vcruntime140.dll"), b"runtime").unwrap();
+        fs::write(root.join("Binaries/Win64/msvcp140.dll"), b"runtime").unwrap();
+        fs::write(root.join("Binaries/Win64/bink2w64.dll"), b"bink").unwrap();
+        fs::write(root.join("Binaries/Win64/bink2w64_original.dll"), b"bink").unwrap();
         let manifest = parse_manifest(XML, 42).unwrap();
 
         let plan = build_plan(&root, "1.0.0", &manifest, false).unwrap();
@@ -1230,6 +1260,9 @@ mod tests {
         assert!(!plan.files_to_delete.iter().any(|p| p.contains("vanilla")));
         assert!(!plan.files_to_delete.iter().any(|p| p.contains("OtherPlugin")));
         assert!(!plan.files_to_delete.iter().any(|p| p.contains("vcruntime")));
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("msvcp")));
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("bink2w64")));
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("MilanHost")));
         fs::remove_dir_all(root).unwrap();
     }
 
