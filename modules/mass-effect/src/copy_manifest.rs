@@ -607,6 +607,28 @@ mod tests {
     }
 
     #[test]
+    fn fresh_install_copy_plan_stages_basegame_tfcs() {
+        let root = temp();
+        fs::create_dir_all(root.join("Cooked/sub")).unwrap();
+        fs::write(root.join("Cooked/Core.pcc"), b"core").unwrap();
+        fs::write(root.join("Cooked/Textures.tfc"), b"texture").unwrap();
+        fs::write(root.join("Cooked/sub/Textures2.tfc"), b"texture2").unwrap();
+        let mut manifest = CopyManifest::new("Cooked", "BioGame/CookedPCConsole", vec!["Core.pcc".into()]);
+        manifest.use_relative_pathing = false;
+        manifest.extra_patterns = vec!["*.tfc".into()];
+        let options = CopyPlanOptions {
+            localizations: vec!["INT".into()],
+            leave_basegame_tfcs_in_source: false,
+            ..Default::default()
+        };
+        let plan = CopyPlan::build_with_options(&root, &[manifest], &options, |_| true).unwrap();
+        assert_eq!(plan.left_in_source.len(), 0);
+        assert!(plan.copies.iter().any(|copy| copy.destination.ends_with("Textures.tfc")));
+        assert!(plan.copies.iter().any(|copy| copy.destination.ends_with("Textures2.tfc")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn missing_optional_localization_drops_the_entire_language() {
         let root=temp();
         fs::create_dir_all(root.join("Cooked")).unwrap();

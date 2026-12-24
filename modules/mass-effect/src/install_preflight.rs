@@ -203,7 +203,7 @@ pub fn preflight_project_milan_install(
             localizations: vec!["INT".into()],
             mod_outputs,
             delta_filenames,
-            leave_basegame_tfcs_in_source: true,
+            leave_basegame_tfcs_in_source: false,
         };
         let manifests = crate::upstream_manifest::project_milan_base_copy_manifests();
         let copy_plan = crate::copy_manifest::CopyPlan::build_with_options(
