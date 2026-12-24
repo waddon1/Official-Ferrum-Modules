@@ -19,7 +19,7 @@ static PREFLIGHT_ID: AtomicU64 = AtomicU64::new(1);
 pub struct LmpInstallPreflight {
     /// Result of validation only; this is not a completed installation.
     pub status: String,
-    /// False until the module exposes and validates the transactional install action.
+    /// True when the transactional execute RPC is exposed; runtime and package checks still run again at execution time.
     pub execution_available: bool,
     pub game_root: String,
     pub target_root: String,
@@ -248,7 +248,7 @@ pub fn preflight_project_milan_install(
 
         Ok(LmpInstallPreflight {
             status: "preflight_passed".into(),
-            execution_available: false,
+            execution_available: true,
             game_root: game_root.display().to_string(),
             target_root: target_root.display().to_string(),
             archive_path: archive_path.display().to_string(),
@@ -266,7 +266,7 @@ pub fn preflight_project_milan_install(
             unavailable_languages: resolved.unavailable_languages,
             missing_optional_localizations: copy_plan.missing_optional_localizations,
             skipped_drm_files: copy_plan.skipped_drm_files,
-            explanation: "All required inputs, upstream manifests, vanilla source files, ModInstaller outputs and slash dependencies passed read-only preflight. No game files were changed. Transactional install execution is not yet exposed; this result must not be treated as an installed or installable LMP target.".into(),
+            explanation: "All required inputs, upstream manifests, vanilla source files, ModInstaller outputs and slash dependencies passed read-only preflight. The Install LMP action is available and repeats these checks before staging. Runtime availability is checked at execution time; packages requiring linker-patch merging are rejected before publication. No game files were changed.".into(),
         })
     })();
 
