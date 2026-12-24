@@ -321,12 +321,13 @@ fn dispatch(request: Request) -> Response {
             match ferrum_mass_effect_module::native_mods::check_milan_host_update(&root) {
                 Ok(result) => {
                     let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
-                    response["fme_installation_queries"] = json!([{
-                        "component_id": "milanhost",
-                        "installation_root": root.display().to_string(),
-                        "observed_version": result.installed_version,
-                        "tracked_paths": [format!("Binaries/Win64/ASI/LMPMilanHost-v{}.asi", result.installed_version.as_deref().unwrap_or(""))]
-                    }]);
+                    if let Some(version) = result.installed_version.as_deref() {
+                        response["fme_installation_queries"] = json!([{
+                            "component_id": "milanhost",
+                            "installation_root": root.display().to_string(),
+                            "observed_version": version
+                        }]);
+                    }
                     success(request.id, response)
                 }
                 Err(error) => failure(request.id, "milanhost_update_check_failed", error),
