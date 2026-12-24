@@ -704,6 +704,15 @@ mod tests {
         assert!(lmp_nodes.iter().any(|node| node["id"] == "inspect-lmp"
             && node["action"]["method"] == "mass_effect.lmp.inspect"
             && node["action"]["params"]["path"]["$input"] == "lmp-path"));
+        let update_nodes = contribution["screens"][2]["nodes"][0]["children"].as_array().unwrap();
+        assert!(update_nodes.iter().any(|node| node["type"] == "file_picker"
+            && node["id"] == "lmp-source-moddesc"));
+        let update_group = update_nodes.iter()
+            .find(|node| node["id"] == "lmp-update-auto-group")
+            .and_then(|node| node["children"].as_array())
+            .expect("automatic LMP update actions must be present");
+        assert!(update_group.iter().any(|node| node["id"] == "check-updates-auto"
+            && node["action"]["params"]["source_moddesc_path"]["$input"] == "lmp-source-moddesc"));
         let install_nodes = contribution["screens"][1]["nodes"][0]["children"].as_array().unwrap();
         assert_eq!(contribution["screens"][1]["nodes"][0]["type"], "group");
         assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));
