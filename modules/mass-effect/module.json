@@ -126,6 +126,15 @@
       ]
     },
     {
+      "method": "mass_effect.lmp.install.preflight",
+      "permissions": [
+        "read_game_directory",
+        "network_access",
+        "read_module_data",
+        "write_module_data"
+      ]
+    },
+    {
       "method": "mass_effect.lmp.install.execute",
       "permissions": [
         "read_game_directory",
