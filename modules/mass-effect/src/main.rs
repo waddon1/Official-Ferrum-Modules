@@ -186,11 +186,20 @@ fn dispatch(request: Request) -> Response {
                     "nodes": [
                         {"type":"group","id":"milanhost-update-workflow","label":"MilanHost updates","children":[
                         {"type":"text","id":"milanhost-update-intro","text":"MilanHost has its own independent update cycle. Ferrum automatically resolves the LMP root from Steam discovery when there is exactly one installation. Use the manual folder picker only when automatic discovery cannot resolve a unique installation. This does not update LMP or change other ASI plugins."},
+                        {"type":"group","id":"milanhost-auto-update-group","label":"Automatic update","children":[
                         {"type":"action","id":"check-milanhost-updates-auto","label":"Check MilanHost updates automatically","action":{"method":"mass_effect.milanhost.update.check","params":{}}},
                         {"type":"action","id":"apply-milanhost-update-auto","label":"Install latest MilanHost automatically","action":{"method":"mass_effect.milanhost.update.apply","params":{}}},
                         {"type":"folder_picker","id":"milanhost-game-path","label":"Manual LMP game directory fallback","placeholder":"Select the LMP root containing Binaries/Win64/ASI"},
                         {"type":"action","id":"check-milanhost-updates-manual","label":"Check selected installation for MilanHost updates","action":{"method":"mass_effect.milanhost.update.check","params":{"path":{"$input":"milanhost-game-path"}}}},
                         {"type":"action","id":"apply-milanhost-update-manual","label":"Install latest MilanHost in selected installation","action":{"method":"mass_effect.milanhost.update.apply","params":{"path":{"$input":"milanhost-game-path"}}}}
+                        ]},
+                        {"type":"group","id":"milanhost-manual-update-group","label":"Manual installation fallback","children":[
+                        {"type":"folder_picker","id":"milanhost-game-path","label":"Manual LMP game directory fallback","placeholder":"Select the LMP root containing Binaries/Win64/ASI"},
+                        {"type":"action","id":"check-milanhost-updates-manual","label":"Check selected installation for MilanHost updates","action":{"method":"mass_effect.milanhost.update.check","params":{"path":{"$input":"milanhost-game-path"}}}},
+                        {"type":"action","id":"apply-milanhost-update-manual","label":"Install latest MilanHost in selected installation","action":{"method":"mass_effect.milanhost.update.apply","params":{"path":{"$input":"milanhost-game-path"}}}},
+                        {"type":"status","id":"milanhost-manual-check-result","key":"check-milanhost-updates-manual"},
+                        {"type":"status","id":"milanhost-manual-apply-result","key":"apply-milanhost-update-manual"}
+                        ]}
                     
                         ]}
                     ]
