@@ -17,12 +17,20 @@ const REGISTRY_SCHEMA: u32 = 1;
 const MAX_TRACKED_FILES: usize = 100_000;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstallEvent {
+    pub version: String,
+    pub source: String,
+    pub installed_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ComponentInstallRecord {
     pub component: String,
     pub version: String,
     pub source: String,
     pub installed_at_unix: u64,
     pub last_updated_unix: u64,
+    pub history: Vec<InstallEvent>,
     pub file_hashes: BTreeMap<String, String>,
 }
 
@@ -152,12 +160,15 @@ pub fn record_successful_install(
     let now = now_unix()?;
     let previous = components.get(component);
     let installed_at = previous.map(|record| record.installed_at_unix).unwrap_or(now);
+    let mut history = previous.map(|record| record.history.clone()).unwrap_or_default();
+    history.push(InstallEvent { version: version.to_owned(), source: source.to_owned(), installed_at_unix: now });
     components.insert(component.to_owned(), ComponentInstallRecord {
         component: component.to_owned(),
         version: version.to_owned(),
         source: source.to_owned(),
         installed_at_unix: installed_at,
         last_updated_unix: now,
+        history,
         file_hashes: files.clone(),
     });
     write_registry(&path, &document)?;
