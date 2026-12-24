@@ -134,14 +134,10 @@ pub fn is_excluded_final_state_path(relative_path: &str) -> bool {
     let normalized = relative_path.replace('\\', "/").to_ascii_lowercase();
     let filename = Path::new(&normalized).file_name()
         .map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    if matches!(filename.as_str(), "_metacmm.txt" | "activation.dll" | "activation64.dll") {
+    if matches!(filename.as_str(), "_metacmm.txt" | "activation.dll" | "activation64.dll" | "masseffect3.exe" | "masseffectmultiplayer.exe" | "bink2w64.dll" | "bink2w64_original.dll") {
         return true;
     }
-    if normalized == "binaries/win64/masseffect3.exe"
-        || normalized == "binaries/win64/masseffectmultiplayer.exe"
-        || normalized == "binaries/win64/bink2w64.dll"
-        || normalized == "binaries/win64/bink2w64_original.dll"
-        || normalized.starts_with("binaries/win64/asi/")
+    if normalized.starts_with("binaries/win64/asi/")
         || normalized == "pcconsoletoc.bin"
         || normalized.ends_with("/pcconsoletoc.bin")
         || normalized.starts_with("biogame/linkerpatches/")
