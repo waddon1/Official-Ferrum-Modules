@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "io.github.waddon1.mass-effect",
   "name": "Mass Effect Legendary Edition",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Linux-first Mass Effect Legendary Edition Multiplayer management for Ferrum.",
   "protocol": {
     "major": 1,
@@ -26,11 +26,11 @@
     },
     {
       "permission": "write_game_directory",
-      "reason": "Apply an explicitly reviewed and approved LMP incremental update to the selected installation."
+      "reason": "Apply explicitly initiated LMP or independently managed MilanHost updates to the selected installation."
     },
     {
       "permission": "network_access",
-      "reason": "Retrieve update manifests and verified update payloads from the ME3Tweaks update service."
+      "reason": "Retrieve update manifests and verified update payloads from the ME3Tweaks update service and official MilanHost GitHub releases."
     },
     {
       "permission": "write_module_data",
@@ -82,6 +82,21 @@
     },
     {
       "method": "mass_effect.update.apply",
+      "permissions": [
+        "read_game_directory",
+        "write_game_directory",
+        "network_access"
+      ]
+    },
+    {
+      "method": "mass_effect.milanhost.update.check",
+      "permissions": [
+        "read_game_directory",
+        "network_access"
+      ]
+    },
+    {
+      "method": "mass_effect.milanhost.update.apply",
       "permissions": [
         "read_game_directory",
         "write_game_directory",
