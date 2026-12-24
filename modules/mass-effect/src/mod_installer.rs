@@ -22,6 +22,8 @@ pub struct ModInstallFile {
 pub struct ModInstallPlan {
     pub mod_name: String,
     pub mod_version: Option<String>,
+    /// ME3Tweaks classic updater-service code from [Updates] UpdateCode or legacy [ModInfo] UpdateCode.
+    pub update_code: Option<u32>,
     pub descriptor_path: String,
     pub files: Vec<ModInstallFile>,
     pub splash_source_path: Option<String>,
@@ -223,6 +225,11 @@ pub fn build_project_milan_install_plan(
         mod_version: get(&sections, "modinfo", "modver")
             .or_else(|| get(&sections, "modinfo", "modversion"))
             .map(str::to_owned),
+        update_code: get(&sections, "updates", "updatecode")
+            .or_else(|| get(&sections, "modinfo", "updatecode"))
+            .map(|value| value.parse::<u32>().map_err(|_| "Project Milan ModDesc contains an invalid classic update code".to_owned()))
+            .transpose()?
+            .filter(|value| *value > 0),
         descriptor_path,
         files,
         splash_source_path,
@@ -234,7 +241,7 @@ pub fn build_project_milan_install_plan(
 mod tests {
     use super::*;
 
-    const MODDESC: &str = "[ModManager]\ncmmver=9.0\n\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModDesc=Project Milan multiplayer installation\nModVer=1.1\n\n\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_ProjectMilan\n";
+    const MODDESC: &str = "[ModManager]\ncmmver=9.0\n\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModDesc=Project Milan multiplayer installation\nModVer=1.1\n\n[Updates]\nUpdateCode=42001\n\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_ProjectMilan\n";
 
     #[test]
     fn maps_custom_dlc_archive_files_to_lmp_game_paths() {
@@ -248,6 +255,7 @@ mod tests {
         let plan = build_project_milan_install_plan("LMP/ModDesc.ini", MODDESC, &files).unwrap();
         assert_eq!(plan.mod_name, "Legendary Edition Multiplayer");
         assert_eq!(plan.mod_version.as_deref(), Some("1.1"));
+        assert_eq!(plan.update_code, Some(42001));
         assert_eq!(plan.files.len(), 3);
         assert!(plan.files.iter().any(|file| file.destination_path == "BioGame/DLC/DLC_MOD_ProjectMilan/BioGame.pcc"));
         assert!(plan.files.iter().any(|file| file.destination_path == "BioGame/DLC/DLC_MOD_ProjectMilan/CookedPCConsole/BIOP_MP_Common.pcc"));
