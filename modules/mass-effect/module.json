@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "io.github.waddon1.mass-effect",
   "name": "Mass Effect Legendary Edition",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "description": "Linux-first Mass Effect Legendary Edition Multiplayer management for Ferrum.",
   "protocol": {
     "major": 1,
@@ -10,7 +10,7 @@
     "max_minor": 0
   },
   "core_compatibility": {
-    "minimum_version": "1.0.42"
+    "minimum_version": "1.0.47"
   },
   "targets": [
     {
@@ -30,7 +30,11 @@
     },
     {
       "permission": "network_access",
-      "reason": "Retrieve the LMP Nexus update-chain catalogue, request user-authorised Nexus download links, and download signed update archives into Ferrum's private staging area."
+      "reason": "Retrieve the LMP Nexus update-chain catalogue."
+    },
+    {
+      "permission": "use_stored_credentials",
+      "reason": "Request Nexus downloads through Ferrum Core without exposing account credentials or signed CDN URLs to the module."
     },
     {
       "permission": "write_module_data",
@@ -140,13 +144,5 @@
         "network_access"
       ]
     },
-    {
-      "method": "mass_effect.update.chain.download",
-      "permissions": [
-        "read_game_directory",
-        "network_access",
-        "write_module_data"
-      ]
-    }
   ]
 }
