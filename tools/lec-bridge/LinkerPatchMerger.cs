@@ -97,7 +97,7 @@ internal static class LinkerPatchMerger
 
         foreach (var dlc in dlcNames)
         {
-            if (dlc.Equals("DLC_MOD_M3MERGE", StringComparison.OrdinalIgnoreCase))
+            if (dlc.Equals("DLC_MOD_M3_MERGE", StringComparison.OrdinalIgnoreCase))
                 continue;
             if (!IsSafeDlcFolderName(dlc))
                 throw new InvalidDataException($"Unsafe LMP DLC folder name: {dlc}");
