@@ -117,11 +117,16 @@ jobs:
           TAG: ${{ steps.package.outputs.tag }}
         run: |
           set -euo pipefail
-          git clone --depth 1 --branch Mass-Effect-Module "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$RUNNER_TEMP/catalogue"
-          python3 - "$RUNNER_TEMP/catalogue/repository.json" "$MODULE_VERSION" "$GITHUB_REPOSITORY" "$TAG" <<'PY'
-          import json, pathlib, sys
-          path, version, repository, tag = sys.argv[1:]
-          catalogue = json.loads(pathlib.Path(path).read_text())
+          API="repos/$GITHUB_REPOSITORY/contents/repository.json"
+          CURRENT="$RUNNER_TEMP/catalogue-current.json"
+          UPDATED="$RUNNER_TEMP/catalogue-updated.json"
+          PAYLOAD="$RUNNER_TEMP/catalogue-payload.json"
+          gh api "$API" -f ref=Mass-Effect-Module > "$CURRENT"
+          python3 - "$CURRENT" "$UPDATED" "$MODULE_VERSION" "$GITHUB_REPOSITORY" "$TAG" <<'PY'
+          import base64, json, pathlib, sys
+          current_path, output_path, version, repository, tag = sys.argv[1:]
+          response = json.loads(pathlib.Path(current_path).read_text())
+          catalogue = json.loads(base64.b64decode(response["content"]).decode("utf-8"))
           module_id = "io.github.waddon1.mass-effect"
           release_url = f"https://github.com/{repository}/releases/download/{tag}/module-release.json"
           module = next((item for item in catalogue["modules"] if item["id"] == module_id), None)
@@ -130,14 +135,26 @@ jobs:
           if any(item["version"] == version for item in module["versions"]):
             raise SystemExit(f"Catalogue already contains Mass Effect module version {version}")
           module["versions"].insert(0, {"version": version, "release_metadata": release_url, "yanked": False})
-          pathlib.Path(path).write_text(json.dumps(catalogue, indent=2) + "\n")
+          pathlib.Path(output_path).write_text(json.dumps(catalogue, indent=2) + "\\n")
+          pathlib.Path(output_path + ".sha").write_text(response["sha"])
           PY
-          cd "$RUNNER_TEMP/catalogue"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add repository.json
-          git commit -m "Publish Mass Effect module $MODULE_VERSION"
-          git push origin HEAD:Mass-Effect-Module
+          python3 - "$UPDATED" "$UPDATED.b64" <<'PY'
+          import base64, pathlib, sys
+          source, destination = sys.argv[1:]
+          pathlib.Path(destination).write_text(base64.b64encode(pathlib.Path(source).read_bytes()).decode("ascii"))
+          PY
+          python3 - "$PAYLOAD" "$UPDATED.b64" "$UPDATED.sha" "$MODULE_VERSION" <<'PY'
+          import json, pathlib, sys
+          output, content_path, sha_path, version = sys.argv[1:]
+          payload = {
+            "message": f"Publish Mass Effect module {version}",
+            "content": pathlib.Path(content_path).read_text(),
+            "sha": pathlib.Path(sha_path).read_text(),
+            "branch": "Mass-Effect-Module"
+          }
+          pathlib.Path(output).write_text(json.dumps(payload))
+          PY
+          gh api --method PUT "$API" --input "$PAYLOAD"
 
       - name: Upload build outputs for inspection
         uses: actions/upload-artifact@v4
