@@ -10,8 +10,6 @@ use std::{
 };
 
 const GAME_DOMAIN: &str = "masseffectlegendaryedition";
-const MOD_ID: &str = "2009";
-
 #[derive(Debug, Deserialize)]
 struct DownloadLinksResponse {
     data: DownloadLinks,
@@ -55,6 +53,11 @@ fn staging_directory(root: &Path) -> Result<PathBuf, String> {
     let directory = data_root()?.join(key);
     fs::create_dir_all(&directory)
         .map_err(|error| format!("cannot create the LMP update staging directory: {error}"))?;
+    let metadata = fs::symlink_metadata(&directory)
+        .map_err(|error| format!("cannot inspect the LMP update staging directory: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("the LMP update staging path is not a real directory".into());
+    }
     #[cfg(unix)]
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
         .map_err(|error| format!("cannot secure the LMP update staging directory: {error}"))?;
@@ -251,16 +254,16 @@ pub fn download_updates(installed_version: &str, api_key: &str, root: &Path) -> 
         }));
     }
 
+    let downloaded_count = downloaded.len();
+    let directory_display = directory.display().to_string();
     Ok(json!({
         "status": "downloaded",
         "installed_version": installed_version,
         "target_version": plan.get("target_version").and_then(Value::as_str).unwrap_or(installed_version),
-        "staging_directory": directory,
+        "staging_directory": directory_display,
         "files": downloaded,
         "message": format!(
-            "Downloaded {} incremental update archive(s) in Nexus chain order. They are staged in {} and have not been extracted or applied.",
-            downloaded.len(),
-            directory.display()
+            "Downloaded {downloaded_count} incremental update archive(s) in Nexus chain order. They are staged in {directory_display} and have not been extracted or applied."
         )
     }))
 }
