@@ -123,20 +123,24 @@ fn dispatch(request: Request) -> Response {
                     "id": "updates",
                     "title": "LMP Updates",
                     "nodes": [
-                        {"type":"text","id":"update-intro","text":"Ferrum automatically searches your Steam libraries for the installed LMP directory and reads its deployed _metacmm.txt version metadata. The installed version is shown before checking for updates. Use the folder picker only if more than one installation exists or automatic detection cannot find yours. Review the proposed file changes before approving an update."},
-                        {"type":"folder_picker","id":"update-path","label":"LMP mod directory","placeholder":"Select the installed LMP root (ModDesc.ini or ME3Tweaks _metacmm.txt metadata)"},
-                        {"type":"action","id":"inspect-installed-version","label":"Detect installed LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
-                        {"type":"action","id":"check-updates","label":"Check for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}}
+                        {"type":"text","id":"update-intro","text":"Ferrum searches your Steam libraries automatically. Detect the installed version first; the result includes the LMP root, installed release and ME3Tweaks update code. Then check for incremental updates. Use the manual folder picker only if automatic discovery cannot find your installation or multiple LMP installations are present."},
+                        {"type":"action","id":"inspect-installed-version-auto","label":"Detect installed LMP version automatically","action":{"method":"mass_effect.update.inspect","params":{}}},
+                        {"type":"action","id":"check-updates-auto","label":"Check for updates automatically","action":{"method":"mass_effect.update.check","params":{"force":false}}},
+                        {"type":"folder_picker","id":"update-path","label":"Manual LMP directory fallback","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
+                        {"type":"action","id":"inspect-installed-version-manual","label":"Inspect selected LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
+                        {"type":"action","id":"check-updates-manual","label":"Check selected installation for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}}
                     ]
                 },
                 {
                     "id": "milanhost-updates",
                     "title": "MilanHost Updates",
                     "nodes": [
-                        {"type":"text","id":"milanhost-update-intro","text":"MilanHost has its own independent update cycle. Ferrum first searches the detected Steam libraries for the installed LMP root; use the folder picker only if automatic discovery cannot find it. This does not update LMP or change other ASI plugins."},
-                        {"type":"folder_picker","id":"milanhost-game-path","label":"Installed LMP game directory","placeholder":"Select the LMP root containing Binaries/Win64/ASI"},
-                        {"type":"action","id":"check-milanhost-updates","label":"Check MilanHost updates","action":{"method":"mass_effect.milanhost.update.check","params":{"path":{"$input":"milanhost-game-path"}}}},
-                        {"type":"action","id":"apply-milanhost-update","label":"Install latest MilanHost","action":{"method":"mass_effect.milanhost.update.apply","params":{"path":{"$input":"milanhost-game-path"}}}}
+                        {"type":"text","id":"milanhost-update-intro","text":"MilanHost has its own independent update cycle. Ferrum automatically resolves the LMP root from Steam discovery when there is exactly one installation. Use the manual folder picker only when automatic discovery cannot resolve a unique installation. This does not update LMP or change other ASI plugins."},
+                        {"type":"action","id":"check-milanhost-updates-auto","label":"Check MilanHost updates automatically","action":{"method":"mass_effect.milanhost.update.check","params":{}}},
+                        {"type":"action","id":"apply-milanhost-update-auto","label":"Install latest MilanHost automatically","action":{"method":"mass_effect.milanhost.update.apply","params":{}}},
+                        {"type":"folder_picker","id":"milanhost-game-path","label":"Manual LMP game directory fallback","placeholder":"Select the LMP root containing Binaries/Win64/ASI"},
+                        {"type":"action","id":"check-milanhost-updates-manual","label":"Check selected installation for MilanHost updates","action":{"method":"mass_effect.milanhost.update.check","params":{"path":{"$input":"milanhost-game-path"}}}},
+                        {"type":"action","id":"apply-milanhost-update-manual","label":"Install latest MilanHost in selected installation","action":{"method":"mass_effect.milanhost.update.apply","params":{"path":{"$input":"milanhost-game-path"}}}}
                     ]
                 },
             ]
