@@ -12,7 +12,7 @@ The first installation workflow targets Steam on Linux, including native Steam a
 - Locates the game directory and its corresponding Proton prefix under `steamapps/compatdata/1328670/pfx`.
 - Performs read-only structural inspection of the Mass Effect 3 Legendary Edition files.
 
-Discovery does not modify game files, Steam metadata or Proton prefixes. A structurally recognised base game installation is not proof that LMP is installed. The `mass_effect.lmp.discover` method automatically checks each discovered Steam game directory and conventional LMP subdirectories for the 64-bit Mass Effect 3 executable and an installed custom DLC whose ModDesc identifies it as Legendary Edition Multiplayer or Project Milan. Automatic detection is the primary path. The UI also retains an optional manual LMP folder picker as a fallback if discovery misses an installation; selecting a folder invokes the same read-only `mass_effect.lmp.inspect` validation. It reads the release version from the LMP DLC ModDesc or explicit LMP version metadata; it never mistakes the base game's executable version for the LMP release version. If the files identify LMP but no supported version marker is present, it reports `recognized_version_unknown`. The module currently reports the presence of the Proton prefix but does not inspect or change its contents.
+Discovery does not modify game files, Steam metadata or Proton prefixes. A structurally recognised base game installation is not proof that LMP is installed. The `mass_effect.lmp.discover` method automatically checks each discovered Steam game directory and conventional LMP subdirectories for the 64-bit Mass Effect 3 executable and an installed custom DLC whose ModDesc identifies it as Legendary Edition Multiplayer or Project Milan. Automatic detection is the primary path. The UI also retains an optional manual LMP folder picker as a fallback if discovery misses an installation; selecting a folder invokes the same read-only `mass_effect.lmp.inspect` validation. It reads the release version from the LMP DLC ModDesc or ME3Tweaks deployment metadata (`_metacmm.txt`, including the deployed LMP layout); it never mistakes the base game's executable version for the LMP release version. If the files identify LMP but no supported version marker is present, it reports `recognized_version_unknown`. The module currently reports the presence of the Proton prefix but does not inspect or change its contents.
 
 Windows support is out of scope until explicitly planned.
 
@@ -56,7 +56,7 @@ A dedicated MilanHost updater is required alongside the ME3Tweaks-compatible LMP
 
 The initial LMP installation installs the required MilanHost version. After installation, users must be able to update MilanHost separately without updating or modifying LMP. LMP updates may also update or overwrite MilanHost as part of the LMP update process; the independent updater exists so MilanHost can receive updates between LMP releases, not to prevent LMP updates from replacing it.
 
-This updater is planned; it is not implemented by the current LMP updater.
+The independent MilanHost updater is implemented: it checks the official latest release, detects the installed `LMPMilanHost-v*.asi` version, verifies the downloaded asset with SHA-256, and replaces only Ferrum-managed MilanHost ASI files. It is exposed through separate check and apply protocol methods and does not modify unrelated ASI plugins. LMP updates remain free to replace MilanHost as part of their own update.
 
 ## ME3Tweaks incremental updater
 
