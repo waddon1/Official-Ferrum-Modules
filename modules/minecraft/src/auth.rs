@@ -441,9 +441,15 @@ pub async fn theseus_finish_login(host_root: &Path, raw_code: &str) -> Result<Va
 
 pub async fn theseus_logout(host_root: &Path) -> Result<Value, String> {
     let snapshot = crate::theseus_bridge::request(host_root, "auth.users", json!({})).await?;
-    let user = active_theseus_user(&snapshot);
-    if let Some((_, uuid)) = user {
-        crate::theseus_bridge::request(host_root, "auth.remove_user", json!({"uuid": uuid})).await?;
+    // This module intentionally exposes one Microsoft account, not an account
+    // switcher. Remove any accounts left by the former duplicate login screens
+    // so signing out cannot silently activate a second stored account.
+    if let Some(users) = snapshot.get("users").and_then(Value::as_array) {
+        for user in users {
+            if let Some(uuid) = user.get("uuid").and_then(Value::as_str) {
+                crate::theseus_bridge::request(host_root, "auth.remove_user", json!({"uuid": uuid})).await?;
+            }
+        }
     }
     let _ = fs::remove_file(theseus_pending_path());
     let mut status = theseus_status(host_root).await?;
