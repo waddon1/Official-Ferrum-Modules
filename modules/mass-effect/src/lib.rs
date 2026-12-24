@@ -303,6 +303,9 @@ pub fn discover_lmp_installs() -> Vec<LmpInstallCandidate> {
         let game_root = PathBuf::from(&game.game_root);
         let candidates = [
             game_root.clone(),
+            game_root.join("Game/LMP"),
+            game_root.join("Game/ME3/LMP"),
+            game_root.join("Game/ME3"),
             game_root.join("LMP"),
             game_root.join("LMP/ME3"),
             game_root.join("Mass Effect Legendary Edition Multiplayer"),
