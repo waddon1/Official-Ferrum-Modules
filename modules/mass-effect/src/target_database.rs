@@ -67,7 +67,7 @@ pub fn encode_target_database(final_files: &[FinalFileExpectation]) -> Result<Ve
         return Err(format!("target database contains too many entries: {}", included.len()));
     }
 
-    let algorithm = if included.iter().all(|file| file.md5.is_some()) {
+    let algorithm = if included.iter().all(|file| file.md5.as_deref().is_some_and(|hash| !hash.is_empty())) {
         TargetHashAlgorithm::Md5
     } else {
         TargetHashAlgorithm::Sha256
@@ -93,7 +93,7 @@ pub fn encode_target_database(final_files: &[FinalFileExpectation]) -> Result<Ve
         let size = i32::try_from(file.size)
             .map_err(|_| format!("target database file is too large for VDB2: {}", file.filename))?;
         let hash_text = match algorithm {
-            TargetHashAlgorithm::Md5 => file.md5.as_deref()
+            TargetHashAlgorithm::Md5 => file.md5.as_deref().filter(|hash| !hash.is_empty())
                 .ok_or_else(|| format!("MD5 unexpectedly missing for {}", file.filename))?,
             TargetHashAlgorithm::Sha256 => file.sha256.as_str(),
         };
@@ -134,7 +134,10 @@ pub fn encode_target_database(final_files: &[FinalFileExpectation]) -> Result<Ve
 pub fn write_target_database(
     staging_root: &Path,
     final_files: &[FinalFileExpectation],
-) -> Result<String, String> {
+ ) -> Result<Option<String>, String> {
+    if final_files.is_empty() {
+        return Ok(None);
+    }
     let root_metadata = fs::symlink_metadata(staging_root)
         .map_err(|e| format!("cannot inspect LMP staging root for VDB2: {e}"))?;
     if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
@@ -162,7 +165,7 @@ pub fn write_target_database(
         let _ = fs::remove_file(&temp);
         return Err(format!("cannot publish VDB2 database: {error}"));
     }
-    Ok(TARGET_DATABASE_FILENAME.to_owned())
+    Ok(Some(TARGET_DATABASE_FILENAME.to_owned()))
 }
 
 /// Parse and validate a VDB2 file. This parser is also used by tests to verify
@@ -409,6 +412,24 @@ mod tests {
         files[0].filename = "BioGame/CookedPCConsole/a.pcc".into();
         files[0].md5 = Some("not-a-hash".into());
         assert!(encode_target_database(&files).is_err());
+    }
+
+    #[test]
+    fn skips_database_write_when_slash_manifest_has_no_final_files() {
+        let root = std::env::temp_dir().join(format!("ferrum-vdb2-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(write_target_database(&root, &[]).unwrap(), None);
+        assert!(!root.join(TARGET_DATABASE_FILENAME).exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn treats_empty_md5_as_missing_and_falls_back_to_sha256() {
+        let mut file = fixture_file("BioGame/CookedPCConsole/a.pcc", b"data", true);
+        file.md5 = Some(String::new());
+        let parsed = parse_target_database(&encode_target_database(&[file]).unwrap()).unwrap();
+        assert_eq!(parsed.algorithm, TargetHashAlgorithm::Sha256);
     }
 
     #[test]
