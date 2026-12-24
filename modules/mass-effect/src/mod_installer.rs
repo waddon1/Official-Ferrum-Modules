@@ -386,7 +386,7 @@ mod tests {
         let unsafe_dest = MODDESC.replace("DLC_MOD_ProjectMilan", "NOT_A_DLC");
         assert!(build_project_milan_install_plan("LMP/ModDesc.ini", &unsafe_dest, &[("LMP/ProjectMilan/file.pcc".into(), 1)]).is_err());
     }
-    const LAUNCHER_MODDESC: &str = "[ModManager]\\ncmmver=10.0\\n[ModInfo]\\nModName=Project Milan Launcher\\nGame=LELAUNCHER\\nMilan=true\\nModVer=2.0\\n[LELAUNCHER]\\nModDir=Launcher\\n";
+    const LAUNCHER_MODDESC: &str = "[ModManager]\ncmmver=10.0\n[ModInfo]\nModName=Project Milan Launcher\nGame=LELAUNCHER\nMilan=true\nModVer=2.0\n[LELAUNCHER]\nModDir=Launcher\n";
 
     #[test]
     fn maps_project_milan_launcher_files_into_launcher_content() {
