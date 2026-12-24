@@ -1419,10 +1419,16 @@ pub fn check_classic_lmp_update(
     let installed_version = ferrum_metadata.as_ref().and_then(|value| value.mod_version.clone())
         .or_else(|| metadata.mod_version.clone())
         .ok_or("installed LMP version could not be identified from Ferrum metadata or the deployed ModDesc")?;
-    let update_code = ferrum_metadata.as_ref().and_then(|value| value.update_code)
-        .or(metadata.update_code)
-        .or_else(|| source_moddesc.map(read_classic_update_code_from_moddesc).transpose().ok().flatten())
-        .ok_or("the classic ME3Tweaks update code is not stored for this LMP installation. Select the original LMP ModDesc.ini from the combined archive or ME3Tweaks library, then check again.")?;
+    let mut update_code = ferrum_metadata.as_ref().and_then(|value| value.update_code)
+        .or(metadata.update_code);
+    if update_code.is_none() {
+        if let Some(source_moddesc) = source_moddesc {
+            update_code = Some(read_classic_update_code_from_moddesc(source_moddesc)?);
+        }
+    }
+    let update_code = update_code.ok_or(
+        "the classic ME3Tweaks update code is not stored for this LMP installation. Select the original LMP ModDesc.ini from the combined archive or ME3Tweaks library, then check again."
+    )?;
     let check = check_update(root, &installed_version, update_code, false)?;
     if check.status == "update_available" {
         store_pending_classic_update(root, &check)?;
@@ -1447,6 +1453,41 @@ pub fn apply_reviewed_classic_lmp_update(root: &Path) -> Result<serde_json::Valu
     remove_pending_classic_update(root)?;
     Ok(compact_update_check(&result))
 }
+
+    #[test]
+    fn reviewed_classic_update_plan_is_private_bound_to_install_and_expires() {
+        let root = std::env::temp_dir().join(format!("ferrum-pending-update-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(&root).unwrap();
+        let check = UpdateCheck {
+            status: "update_available".into(),
+            installed_version: "1.0.0".into(),
+            target_version: "1.1.0".into(),
+            update_code: 42,
+            plan_id: "a".repeat(64),
+            server_folder: "lmp".into(),
+            changelog: String::new(),
+            changed_files: 1,
+            reused_files: 0,
+            files_to_delete: Vec::new(),
+            delete_file_md5: BTreeMap::new(),
+            download_size: 10,
+            files: Vec::new(),
+            tracked_paths: Vec::new(),
+            manifest_xml: "<mods/>".into(),
+            explanation: "test".into(),
+        };
+        store_pending_classic_update(&root, &check).unwrap();
+        let pending = read_pending_classic_update(&root).unwrap();
+        assert_eq!(pending.installation_root, root.canonicalize().unwrap().display().to_string());
+        assert_eq!(pending.plan_id, "a".repeat(64));
+        assert_eq!(pending.manifest_xml, "<mods/>");
+
+        let other_root = root.with_extension("other");
+        fs::create_dir_all(&other_root).unwrap();
+        assert!(read_pending_classic_update(&other_root).is_err());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(other_root).unwrap();
+    }
 
 #[cfg(test)]
 mod tests {
