@@ -237,3 +237,58 @@ pub fn preflight_project_milan_install(
     let _ = fs::remove_dir_all(&workspace);
     result
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root(label: &str) -> PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!(
+            "ferrum-lmp-preflight-{label}-{}-{nonce}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn rejects_target_inside_original_game_directory() {
+        let root = temp_root("overlap");
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("LMP");
+        let error = validate_target(&target, &root, None).unwrap_err();
+        assert!(error.contains("overlaps the protected LE3 source"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_non_empty_existing_target() {
+        let root = temp_root("non-empty");
+        let game = root.join("Game");
+        let target = root.join("LMP");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("user-data.txt"), b"preserve").unwrap();
+
+        let error = validate_target(&target, &game, None).unwrap_err();
+        assert!(error.contains("must be empty"));
+        assert_eq!(fs::read(target.join("user-data.txt")).unwrap(), b"preserve");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_game_root_components() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("symlink");
+        let real = root.join("real");
+        let link = root.join("link");
+        fs::create_dir_all(&real).unwrap();
+        symlink(&real, &link).unwrap();
+
+        let error = canonical_real_directory(&link, "LE3 source root").unwrap_err();
+        assert!(error.contains("symbolic link"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}
