@@ -394,6 +394,28 @@ fn find_lmp_dlc_descriptor(dlc_root: &Path) -> Option<(String, Option<String>)> 
     for entry in entries.flatten() {
         let directory = entry.path();
         if !real_directory(&directory) { continue; }
+
+        // A deployed ME3Tweaks mod may not retain its source ModDesc.ini.
+        // _metacmm.txt is written into the deployed DLC directory and carries
+        // the mod name/version plus its update metadata.
+        let metacmm = directory.join("_metacmm.txt");
+        if regular_file(&metacmm) {
+            if let Ok(contents) = fs::read_to_string(&metacmm) {
+                let mut lines = contents.lines();
+                let name = lines.next().unwrap_or_default().trim().to_owned();
+                let version = lines.next().unwrap_or_default().trim().to_owned();
+                let lower = name.to_ascii_lowercase();
+                let is_lmp = lower.contains("legendary edition multiplayer")
+                    || lower.contains("project milan")
+                    || lower == "lmp"
+                    || lower.starts_with("lmp ");
+                if is_lmp && !version.is_empty() {
+                    let relative = directory.strip_prefix(dlc_root.parent()?.parent()?).ok()?;
+                    return Some((relative.to_string_lossy().replace('\\', "/"), Some(version)));
+                }
+            }
+        }
+
         let mut descriptor = None;
         if let Ok(files) = fs::read_dir(&directory) {
             for file in files.flatten() {
