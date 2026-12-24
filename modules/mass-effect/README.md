@@ -41,6 +41,23 @@ Native runtime dependencies are fetched at install time from the official ME3Twe
 
 This is not yet a user-accessible fresh installer. The module protocol does not currently expose the execution pipeline, and the pipeline now stages the hash-verified official Bink ASI loader, MilanHost v25.0 ASI, and VC145 runtime; writes the exact ME3Tweaks VDB2 target database; and detects linker-patch merge requirements. Managed-reinstall GamerSettings preservation, the linker-patch merge executor (if needed by a supported package), module protocol/UI wiring, and real-archive/LEC validation remain outstanding. Non-empty target directories are refused; managed reinstall is not yet supported.
 
+## Independent MilanHost updater
+
+MilanHost is a required component of a fresh LMP installation, but its lifecycle is independent from the LMP installation and updater. The fresh-install pipeline stages the official, SHA-256-verified MilanHost ASI and its required ASI-loading dependencies. That initial installation does not constitute an updater.
+
+A dedicated MilanHost updater is required alongside the ME3Tweaks-compatible LMP updater:
+
+- Discover and check official MilanHost releases independently of LMP update checks.
+- Track the installed MilanHost version separately from the installed LMP version.
+- Download and SHA-256 verify the correct official release asset before staging it.
+- Update or roll back the MilanHost ASI without reinstalling, modifying, or changing the version of LMP.
+- Never silently downgrade, replace, or update MilanHost as a side effect of an LMP update.
+- Keep separate update status, release information, and user-triggered update actions in the LMP management interface.
+
+The initial LMP installation installs the required MilanHost version. Subsequent MilanHost updates are independently selectable and must not require an LMP update. Likewise, an LMP update must preserve the currently installed MilanHost version unless the user explicitly chooses to update MilanHost separately.
+
+This updater is planned; it is not implemented by the current LMP updater.
+
 ## ME3Tweaks incremental updater
 
 The Mass Effect module now contains a Rust implementation of the ME3Tweaks classic updater-service workflow:
