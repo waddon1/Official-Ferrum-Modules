@@ -465,7 +465,6 @@ fn main() {
             "mass_effect.lmp.install.preflight".into(),
             "mass_effect.lmp.install.execute".into(),
             "mass_effect.update.chain.check".into(),
-            "mass_effect.update.chain.download".into(),
             "mass_effect.milanhost.update.check".into(),
             "mass_effect.milanhost.update.apply".into(),
         ],
@@ -596,14 +595,15 @@ mod tests {
             && node["action"]["params"]["path"]["$input"] == "update-path"));
         assert!(update_nodes.iter().any(|node| node["type"] == "status"
             && node["id"] == "ordered-updates-result" && node["key"] == "check-updates"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "text_input"
-            && node["id"] == "nexus-api-key" && node["secret"] == true));
-        assert!(update_nodes.iter().any(|node| node["id"] == "download-updates"
-            && node["action"]["method"] == "mass_effect.update.chain.download"
-            && node["action"]["params"]["path"]["$input"] == "update-path"
-            && node["action"]["params"]["api_key"]["$input"] == "nexus-api-key"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "status"
-            && node["id"] == "download-updates-result" && node["key"] == "download-updates"));
+        assert!(!update_nodes.iter().any(|node| node["type"] == "text_input"
+            && node["id"] == "nexus-api-key"));
+        assert!(update_nodes.iter().any(|node| node["type"] == "data_list"
+            && node["id"] == "lmp-update-steps"
+            && node["key"] == "check-updates"
+            && node["collection"] == "steps"
+            && node["row_action"]["method"] == "core.nexus.file.download"
+            && node["row_action"]["params"]["game_domain"] == "masseffectlegendaryedition"
+            && node["row_action"]["params"]["file_version_id"]["$item"] == "file_id"));
         let install_nodes = contribution["screens"][1]["nodes"][0]["children"].as_array().unwrap();
         assert_eq!(contribution["screens"][1]["nodes"][0]["type"], "group");
         assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));
