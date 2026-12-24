@@ -385,12 +385,13 @@ fn dispatch(request: Request) -> Response {
                         object.insert("root".into(), json!(root.display().to_string()));
                         object.insert("update_method".into(), json!("me3tweaks_classic_incremental"));
                         if let Some(version) = object.get("target_version").cloned() {
+                            let tracked_paths = object.get("tracked_paths").cloned().unwrap_or_else(|| json!([]));
                             object.insert("fme_installation_events".into(), json!([{
                                 "component_id": "lmp",
                                 "installation_root": root.display().to_string(),
                                 "version": version,
                                 "source": "ferrum_me3tweaks_classic_updater",
-                                "tracked_paths": object.get("tracked_paths").cloned().unwrap_or_else(|| json!([]))
+                                "tracked_paths": tracked_paths
                             }]));
                         }
                     }
