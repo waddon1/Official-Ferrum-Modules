@@ -111,8 +111,28 @@ fn validate_target(target: &Path, game_root: &Path, backup_root: Option<&Path>) 
 }
 
 fn sha256_file(path: &Path) -> Result<String, String> {
+    // Do not follow a symlink if the selected archive is replaced between
+    // archive inspection and hashing. Compare the opened file with the path
+    // metadata on Unix so a path swap cannot silently redirect the read.
+    let path_metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("cannot inspect LMP archive before SHA-256: {error}"))?;
+    if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
+        return Err("LMP archive must remain a regular file and cannot be a symbolic link".into());
+    }
     let mut file = File::open(path)
         .map_err(|error| format!("cannot open LMP archive for SHA-256: {error}"))?;
+    let opened_metadata = file.metadata()
+        .map_err(|error| format!("cannot inspect opened LMP archive: {error}"))?;
+    if !opened_metadata.is_file() {
+        return Err("opened LMP archive is not a regular file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if path_metadata.dev() != opened_metadata.dev() || path_metadata.ino() != opened_metadata.ino() {
+            return Err("LMP archive path changed while it was being opened; run preflight again".into());
+        }
+    }
     let mut digest = Sha256::new();
     let mut buffer = [0u8; 1024 * 1024];
     loop {
@@ -122,6 +142,18 @@ fn sha256_file(path: &Path) -> Result<String, String> {
         digest.update(&buffer[..count]);
     }
     Ok(format!("{:x}", digest.finalize()))
+}
+
+/// Re-hash the source archive after preflight so a package changed while its
+/// manifests and payloads were being inspected cannot receive a valid result.
+fn verify_archive_unchanged(path: &Path, expected_sha256: &str) -> Result<(), String> {
+    let actual_sha256 = sha256_file(path)?;
+    if actual_sha256 != expected_sha256 {
+        return Err(format!(
+            "LMP archive changed during preflight (expected SHA-256 {expected_sha256}, found {actual_sha256}); run preflight again"
+        ));
+    }
+    Ok(())
 }
 
 /// Inspect all inputs and resolve the complete vanilla source inventory before
@@ -220,7 +252,7 @@ pub fn preflight_project_milan_install(
             game_root: game_root.display().to_string(),
             target_root: target_root.display().to_string(),
             archive_path: archive_path.display().to_string(),
-            archive_sha256,
+            archive_sha256: archive_sha256.clone(),
             mod_name: mod_plan.mod_name,
             mod_version: mod_plan.mod_version,
             copied_file_count: resolved.copies.len(),
@@ -238,6 +270,17 @@ pub fn preflight_project_milan_install(
         })
     })();
 
+    // The archive is read repeatedly by inspection, manifest extraction and
+    // ModInstaller planning. Confirm the exact bytes are still the ones whose
+    // digest is returned to the caller before approving this preflight result.
+    let result = match verify_archive_unchanged(&archive_path, &archive_sha256) {
+        Ok(()) => result,
+        Err(integrity_error) => Err(match result {
+            Ok(_) => integrity_error,
+            Err(preflight_error) => format!("{integrity_error}; earlier preflight error: {preflight_error}"),
+        }),
+    };
+
     let _ = fs::remove_dir_all(&workspace);
     result
 }
@@ -254,6 +297,47 @@ mod tests {
             "ferrum-lmp-preflight-{label}-{}-{nonce}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn detects_archive_mutation_after_preflight_hashing() {
+        let root = temp_root("archive-mutation");
+        fs::create_dir_all(&root).unwrap();
+        let archive = root.join("lmp.7z");
+        fs::write(&archive, b"original package bytes").unwrap();
+        let expected = sha256_file(&archive).unwrap();
+
+        fs::write(&archive, b"replacement package bytes").unwrap();
+
+        let error = verify_archive_unchanged(&archive, &expected).unwrap_err();
+        assert!(error.contains("changed during preflight"));
+        assert!(error.contains("run preflight again"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_to_hash_a_symlinked_lmp_archive() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("archive-symlink");
+        fs::create_dir_all(&root).unwrap();
+        let original = root.join("original.7z");
+        let link = root.join("selected.7z");
+        fs::write(&original, b"archive bytes").unwrap();
+        symlink(&original, &link).unwrap();
+
+        let error = sha256_file(&link).unwrap_err();
+        assert!(error.contains("regular file"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_to_hash_a_directory_as_an_lmp_archive() {
+        let root = temp_root("archive-directory");
+        fs::create_dir_all(&root).unwrap();
+        let error = sha256_file(&root).unwrap_err();
+        assert!(error.contains("regular file"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
