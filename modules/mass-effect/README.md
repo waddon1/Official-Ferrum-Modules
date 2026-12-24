@@ -2,6 +2,10 @@
 
 The Mass Effect module is a Linux-only, independently versioned Rust process module for Ferrum. Its manifest follows Ferrum Core's module schema and its process handshake, request envelopes, responses and declarative UI contribution follow Core protocol 1.0.
 
+## Shared Aurora UI
+
+The module contributes its Installations, Install LMP, LMP Updates and MilanHost Updates screens through Core's schema-v1 declarative UI renderer. Each workflow uses a shared Aurora group surface. The Installations screen further separates Mass Effect game discovery/inspection from LMP discovery/inspection into distinct nested groups, so users can distinguish the two installation roots while retaining the same read-only discovery and inspection actions. Existing RPC method names and input IDs are unchanged. The LMP Updates screen also separates automatic Steam-discovered update actions from the manual installation fallback, keeping the manual path picker and its inspect/check/apply actions together. Existing action IDs, RPC parameters and explicit update approval are preserved. Each automatic and manual action now has an adjacent result panel so inspection, update-check and apply responses stay with the workflow that produced them. MilanHost Updates follows the same layout, with separate automatic and manual update sections and result panels for each check and apply action.
+
 ## Linux installation discovery
 
 The first installation workflow targets Steam on Linux, including native Steam and Flatpak Steam:
