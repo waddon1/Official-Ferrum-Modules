@@ -553,6 +553,8 @@ pub fn install_milan_launcher_support(launcher_root: &Path) -> Result<Vec<String
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn extracts_vc145_runtime_into_launcher_root() {
         let root = std::env::temp_dir().join(format!("ferrum-vc145-launcher-{}", std::process::id()));
@@ -562,7 +564,7 @@ mod tests {
         let mut archive_bytes = Cursor::new(Vec::new());
         {
             let mut writer = zip::ZipWriter::new(&mut archive_bytes);
-            writer.start_file("vcruntime140.dll", zip::write::FileOptions::default()).unwrap();
+            writer.start_file("vcruntime140.dll", zip::write::SimpleFileOptions::default()).unwrap();
             std::io::Write::write_all(&mut writer, b"vc-runtime").unwrap();
             writer.finish().unwrap();
         }
@@ -573,7 +575,6 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    use super::*;
 
     #[test]
     fn official_me3tweaks_native_assets_match_pinned_hashes_in_ci() {
