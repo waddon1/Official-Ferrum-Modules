@@ -835,6 +835,26 @@ mod tests {
     }
 
     #[test]
+    fn recovered_classic_update_code_is_persisted_for_future_checks() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-code-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let metadata = ferrum_mass_effect_module::update::ClassicModMetadata {
+            mod_name: Some("Legendary Edition Multiplayer".into()),
+            mod_version: Some("1.0.36".into()),
+            update_code: None,
+            moddesc_path: "ME3Tweaks _metacmm.txt".into(),
+            referenced_files: None,
+            referenced_directories: None,
+        };
+        assert!(persist_lmp_update_code(&root, &metadata, None, 42001).is_none());
+        let stored = ferrum_mass_effect_module::update::read_ferrum_lmp_install_metadata(&root)
+            .unwrap().unwrap();
+        assert_eq!(stored.update_code, Some(42001));
+        assert_eq!(stored.mod_version.as_deref(), Some("1.0.36"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn module_ui_description_uses_core_declarative_ui_schema() {
         let response = dispatch(Request {
             protocol: PROTOCOL,
