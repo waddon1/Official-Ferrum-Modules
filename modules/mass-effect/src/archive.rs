@@ -841,6 +841,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rejects_7z_symlinks_reparse_points_and_special_files() {
+        let unix_symlink = 0x0000_8000 | (0o120777u32 << 16);
+        let unix_fifo = 0x0000_8000 | (0o010644u32 << 16);
+        let unix_regular = 0x0000_8000 | (0o100644u32 << 16);
+        assert!(validate_7z_attributes(unix_symlink, false, "link").is_err());
+        assert!(validate_7z_attributes(0x0000_0400, false, "reparse").is_err());
+        assert!(validate_7z_attributes(unix_fifo, false, "fifo").is_err());
+        assert!(!validate_7z_attributes(unix_regular, false, "regular").unwrap());
+        assert!(!validate_7z_attributes(0, true, "directory").unwrap());
+    }
+
+    #[test]
     fn installs_project_milan_custom_dlc_and_invokes_file_callback() {
         use zip::{write::SimpleFileOptions, ZipWriter};
 
