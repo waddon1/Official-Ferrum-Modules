@@ -341,6 +341,57 @@ fn dispatch(request: Request) -> Response {
                 "explanation": "Installed LMP version was read locally. Nexus update-chain lookup does not require a ME3Tweaks classic update code."
             }))
         }
+        "mass_effect.update.classic.check" => {
+            let root = match resolve_lmp_root(&request.params) {
+                Ok(root) => root,
+                Err(error) => return failure(request.id, "lmp_discovery_failed", error),
+            };
+            let source_moddesc = request.params.get("source_moddesc_path")
+                .and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty())
+                .map(Path::new);
+            match ferrum_mass_effect_module::update::check_classic_lmp_update(&root, source_moddesc) {
+                Ok(mut result) => {
+                    if let Some(object) = result.as_object_mut() {
+                        object.insert("root".into(), json!(root.display().to_string()));
+                        object.insert("update_method".into(), json!("me3tweaks_classic_incremental"));
+                        if let Some(version) = object.get("installed_version").cloned() {
+                            object.insert("fme_installation_queries".into(), json!([{
+                                "component_id": "lmp",
+                                "installation_root": root.display().to_string(),
+                                "observed_version": version
+                            }]));
+                        }
+                    }
+                    success(request.id, result)
+                }
+                Err(error) => failure(request.id, "classic_lmp_update_check_failed", error),
+            }
+        }
+        "mass_effect.update.classic.apply" => {
+            let root = match resolve_lmp_root(&request.params) {
+                Ok(root) => root,
+                Err(error) => return failure(request.id, "lmp_discovery_failed", error),
+            };
+            match ferrum_mass_effect_module::update::apply_reviewed_classic_lmp_update(&root) {
+                Ok(mut result) => {
+                    if let Some(object) = result.as_object_mut() {
+                        object.insert("root".into(), json!(root.display().to_string()));
+                        object.insert("update_method".into(), json!("me3tweaks_classic_incremental"));
+                        if let Some(version) = object.get("target_version").cloned() {
+                            object.insert("fme_installation_events".into(), json!([{
+                                "component_id": "lmp",
+                                "installation_root": root.display().to_string(),
+                                "version": version,
+                                "source": "ferrum_me3tweaks_classic_updater",
+                                "tracked_paths": object.get("tracked_paths").cloned().unwrap_or_else(|| json!([]))
+                            }]));
+                        }
+                    }
+                    success(request.id, result)
+                }
+                Err(error) => failure(request.id, "classic_lmp_update_apply_failed", error),
+            }
+        }
         "mass_effect.update.chain.check" => {
             let root = match resolve_lmp_root(&request.params) {
                 Ok(root) => root,
@@ -473,6 +524,8 @@ fn main() {
             "mass_effect.lmp.inspect".into(),
             "mass_effect.lmp.discover".into(),
             "mass_effect.update.inspect".into(),
+            "mass_effect.update.classic.check".into(),
+            "mass_effect.update.classic.apply".into(),
             "mass_effect.lmp.package.inspect".into(),
             "mass_effect.lmp.package.plan_mod".into(),
             "mass_effect.lmp.package.import".into(),
