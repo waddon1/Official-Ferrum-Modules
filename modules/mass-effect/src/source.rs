@@ -171,7 +171,18 @@ pub fn load_md5t_database(path: &Path) -> Result<VanillaDatabase, String> {
     if declared_size == 0 || declared_size > 128 * 1024 * 1024 {
         return Err(format!("vanilla database declares an invalid decompressed size: {declared_size}"));
     }
-    let mut input = Cursor::new(&bytes[8..]);
+    let raw_lzma = &bytes[8..];
+    if raw_lzma.len() < 5 {
+        return Err("MD5T compressed payload is truncated".into());
+    }
+    // ME3TweaksCore uses LZMA.Decompress(rawPayload, decompressedSize):
+    // the MD5T header stores the size separately and the payload begins with
+    // the 5-byte LZMA properties, without an embedded 8-byte size field.
+    let mut lzma_alone = Vec::with_capacity(raw_lzma.len() + 8);
+    lzma_alone.extend_from_slice(&raw_lzma[..5]);
+    lzma_alone.extend_from_slice(&(declared_size as u64).to_le_bytes());
+    lzma_alone.extend_from_slice(&raw_lzma[5..]);
+    let mut input = Cursor::new(&lzma_alone);
     let mut output = BoundedWriter { bytes: Vec::with_capacity(declared_size), limit: declared_size };
     lzma_rs::lzma_decompress(&mut input, &mut output)
         .map_err(|e| format!("cannot decompress vanilla MD5T database: {e}"))?;
@@ -402,13 +413,16 @@ mod tests {
 
     #[test]
     fn loads_lzma_compressed_upstream_md5t_database() {
-        let compressed: [u8; 67] = [
+        let lzma_alone: [u8; 67] = [
             93, 0, 0, 1, 0, 255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 128,
             60, 131, 205, 74, 141, 50, 100, 253, 202, 221, 64, 161, 153, 70, 94,
             41, 81, 248, 220, 103, 100, 33, 133, 47, 169, 231, 58, 214, 75, 142,
             44, 18, 4, 228, 187, 153, 112, 128, 163, 217, 38, 109, 254, 37, 34,
             44, 127, 248, 243, 212, 0,
         ];
+        let mut compressed = Vec::new();
+        compressed.extend_from_slice(&lzma_alone[..5]);
+        compressed.extend_from_slice(&lzma_alone[13..]);
         let path = temp_root("md5t");
         let mut bytes = b"MD5T".to_vec();
         bytes.extend_from_slice(&49u32.to_le_bytes());
