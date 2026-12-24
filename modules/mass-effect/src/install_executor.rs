@@ -375,6 +375,27 @@ mod tests {
     }
 
     #[test]
+    fn proton_selection_must_belong_to_the_selected_steam_game_install() {
+        let root = temp_root();
+        let library = root.join("steam-library");
+        let game = library.join("steamapps/common/Mass Effect Legendary Edition/Game/ME3");
+        let other = root.join("unrelated-game");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let selection = crate::proton::SteamProtonSelection {
+            steam_root: root.join("steam-root"),
+            steam_library: library,
+            proton_executable: root.join("Proton/proton"),
+            compat_data_path: root.join("steam-library/steamapps/compatdata/1328670"),
+            tool_name: "proton-experimental".into(),
+            selection_source: "test selection".into(),
+        };
+        assert!(ensure_same_steam_install(&game, &selection).is_ok());
+        assert!(ensure_same_steam_install(&other, &selection).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn finds_and_versions_the_separately_tracked_milanhost_component() {
         let root = temp_root();
         let asi = root.join("Binaries/Win64/ASI");
