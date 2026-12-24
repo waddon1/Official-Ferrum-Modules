@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using LegendaryExplorerCore.Coalesced;
@@ -17,7 +18,7 @@ internal static class LinkerPatchMerger
     private const string PackagePrefix = "Patch_";
     private const string IndexFileName = "Default_LinkerPatches.bin";
     private const string BuildRecordFileName = "_m3linkerpatches.json";
-    private const int RequiredFeatureLevel = 10;
+    private const double RequiredFeatureLevel = 10.0;
     private const string IndexAssetSource = @"..\..\biogame\config\bioengine.ini";
 
     private sealed record PendingOriginalValidation(
@@ -448,7 +449,7 @@ internal static class LinkerPatchMerger
         return compiled.ToArray();
     }
 
-    private static int ReadFeatureLevel(string dlcPath, out string modName)
+    private static double ReadFeatureLevel(string dlcPath, out string modName)
     {
         modName = null;
         var metadataPath = Path.Combine(dlcPath, "_metacmm.txt");
@@ -465,10 +466,11 @@ internal static class LinkerPatchMerger
             if (index < 0)
                 continue;
             var value = line[(index + tag.Length)..].Trim();
-            if (int.TryParse(value, out var featureLevel))
+            if (double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var featureLevel)
+                || double.TryParse(value, NumberStyles.Float, CultureInfo.CurrentCulture, out featureLevel))
                 return featureLevel;
         }
-        return 0;
+        return 0.0;
     }
 
     private static string GetOutputPackageName(string dlc, string patchPackageFile)
