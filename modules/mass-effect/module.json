@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "io.github.waddon1.mass-effect",
   "name": "Mass Effect Legendary Edition",
-  "version": "0.1.12",
+  "version": "0.1.13",
   "description": "Linux-first Mass Effect Legendary Edition Multiplayer management for Ferrum.",
   "protocol": {
     "major": 1,
@@ -83,7 +83,9 @@
       "method": "mass_effect.update.check",
       "permissions": [
         "read_game_directory",
-        "network_access"
+        "network_access",
+        "read_module_data",
+        "write_module_data"
       ]
     },
     {
@@ -91,7 +93,9 @@
       "permissions": [
         "read_game_directory",
         "write_game_directory",
-        "network_access"
+        "network_access",
+        "read_module_data",
+        "write_module_data"
       ]
     },
     {
@@ -111,6 +115,10 @@
     },
     {
       "method": "mass_effect.lmp.package.inspect",
+      "permissions": []
+    },
+    {
+      "method": "mass_effect.lmp.package.plan_mod",
       "permissions": []
     },
     {
