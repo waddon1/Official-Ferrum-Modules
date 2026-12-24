@@ -384,8 +384,10 @@ pub fn extract_milan_delta_assets(
 
     // The destination must be new. This prevents extraction into an existing
     // game directory or mixing payloads from different package versions.
-    if fs::symlink_metadata(destination_root).is_ok() {
-        return Err(format!("MilanDelta extraction destination already exists: {}", destination_root.display()));
+    match fs::symlink_metadata(destination_root) {
+        Ok(_) => return Err(format!("MilanDelta extraction destination already exists: {}", destination_root.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect MilanDelta extraction destination: {error}")),
     }
     ensure_real_directory_tree(destination_root.parent().ok_or("MilanDelta destination has no parent")?)?;
     fs::create_dir(destination_root)
@@ -541,7 +543,7 @@ fn extract_milan_delta_7z(
             .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
         let mut limited = reader.take(size.saturating_add(1));
         let written = std::io::copy(&mut limited, &mut output)
-            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
+            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error.to_string())))?;
         finish_milan_delta_file(&destination, &temp, output, written, size)
             .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
         Ok(true)
