@@ -571,7 +571,7 @@ dependencies = [
 
 [[package]]
 name = "ferrum-minecraft-module"
-version = "0.1.56"
+version = "0.1.61"
 dependencies = [
  "anyhow",
  "base64",
