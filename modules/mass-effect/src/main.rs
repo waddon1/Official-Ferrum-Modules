@@ -666,6 +666,19 @@ mod tests {
         let update_nodes = contribution["screens"][2]["nodes"][0]["children"].as_array().unwrap();
         assert!(update_nodes.iter().any(|node| node["type"] == "folder_picker"
             && node["id"] == "update-path"));
+        assert!(update_nodes.iter().any(|node| node["type"] == "file_picker"
+            && node["id"] == "classic-update-source-moddesc"));
+        assert!(update_nodes.iter().any(|node| node["id"] == "classic-update-check"
+            && node["action"]["method"] == "mass_effect.update.classic.check"
+            && node["action"]["params"]["path"]["$input"] == "update-path"
+            && node["action"]["params"]["source_moddesc_path"]["$input"] == "classic-update-source-moddesc"));
+        assert!(update_nodes.iter().any(|node| node["id"] == "classic-update-apply"
+            && node["action"]["method"] == "mass_effect.update.classic.apply"
+            && node["action"]["params"]["path"]["$input"] == "update-path"));
+        assert!(update_nodes.iter().any(|node| node["type"] == "status"
+            && node["id"] == "classic-update-check-result" && node["key"] == "classic-update-check"));
+        assert!(update_nodes.iter().any(|node| node["type"] == "status"
+            && node["id"] == "classic-update-apply-result" && node["key"] == "classic-update-apply"));
         assert!(update_nodes.iter().any(|node| node["id"] == "inspect-installed-version"
             && node["action"]["method"] == "mass_effect.update.inspect"));
         assert!(update_nodes.iter().any(|node| node["id"] == "check-updates"
