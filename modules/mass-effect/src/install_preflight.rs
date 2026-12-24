@@ -38,7 +38,28 @@ pub struct LmpInstallPreflight {
     pub explanation: String,
 }
 
+fn reject_symlink_components(path: &Path, label: &str) -> Result<(), String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("cannot determine current directory: {error}"))?
+            .join(path)
+    };
+    let mut current = PathBuf::new();
+    for component in absolute.components() {
+        current.push(component.as_os_str());
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|error| format!("cannot inspect {label} path component {}: {error}", current.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("{label} path traverses a symbolic link: {}", current.display()));
+        }
+    }
+    Ok(())
+}
+
 fn canonical_real_directory(path: &Path, label: &str) -> Result<PathBuf, String> {
+    reject_symlink_components(path, label)?;
     let metadata = fs::symlink_metadata(path)
         .map_err(|error| format!("cannot inspect {label} {}: {error}", path.display()))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
