@@ -548,11 +548,10 @@ fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
 
 /// Whether this directory is a self-contained ModManager mod root rather than
 /// a deployed game directory located via ME3Tweaks _metacmm.txt metadata.
-fn has_root_moddesc(root: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(root) else { return false; };
-    entries.flatten().any(|entry| {
-        entry.file_name().to_string_lossy().eq_ignore_ascii_case("moddesc.ini")
-            && entry.file_type().is_ok_and(|kind| kind.is_file() && !kind.is_symlink())
+fn has_root_moddesc(root: &Path, expected_update_code: u32) -> bool {
+    read_classic_mod_metadata(root).is_ok_and(|metadata| {
+        metadata.moddesc_path.eq_ignore_ascii_case("ModDesc.ini")
+            && metadata.update_code == Some(expected_update_code)
     })
 }
 
@@ -674,7 +673,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
             }
         }
     }
-    if has_root_moddesc(&root) {
+    if has_root_moddesc(&root, manifest.update_code) {
         for local in &local_files {
             if !server_paths.contains(&local.path.to_ascii_lowercase())
                 && !deletions.iter().any(|p| p.eq_ignore_ascii_case(&local.path)) {
@@ -1301,7 +1300,7 @@ mod tests {
     }
 
     #[test]
-    fn reuses_matching_local_content_and_calculates_incremental_size() {
+    fn reuses_matching_local_content_without_deleting_unowned_paths() {
         let root = std::env::temp_dir().join(format!("ferrum-lmp-plan-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("BioGame/old")).unwrap();
@@ -1311,7 +1310,7 @@ mod tests {
         assert_eq!(plan.status, "update_available");
         assert_eq!(plan.files[0].state, "reuse_local");
         assert_eq!(plan.download_size, 0);
-        assert!(plan.files_to_delete.iter().any(|p| p == "BioGame/old/renamed.bin"));
+        assert!(!plan.files_to_delete.iter().any(|p| p == "BioGame/old/renamed.bin"));
         fs::remove_dir_all(root).unwrap();
     }
 
