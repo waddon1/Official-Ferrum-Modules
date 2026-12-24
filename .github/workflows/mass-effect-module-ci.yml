@@ -61,6 +61,7 @@ jobs:
           path: |
             ${{ runner.temp }}/vdb2-md5.bin
             ${{ runner.temp }}/vdb2-sha256.bin
+            ${{ runner.temp }}/le3.bin
           if-no-files-found: error
           retention-days: 1
       - name: Build release binary
@@ -130,4 +131,5 @@ jobs:
         run: |
           & "$env:RUNNER_TEMP\ferrum-lec-bridge\Ferrum.LecBridge.exe" vdb2-verify --input "$env:RUNNER_TEMP\vdb2-fixtures\vdb2-md5.bin"
           & "$env:RUNNER_TEMP\ferrum-lec-bridge\Ferrum.LecBridge.exe" vdb2-verify --input "$env:RUNNER_TEMP\vdb2-fixtures\vdb2-sha256.bin"
+          & "$env:RUNNER_TEMP\ferrum-lec-bridge\Ferrum.LecBridge.exe" md5t-verify --input "$env:RUNNER_TEMP\vdb2-fixtures\le3.bin"
 
