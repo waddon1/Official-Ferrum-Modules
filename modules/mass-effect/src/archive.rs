@@ -317,7 +317,7 @@ pub fn inspect(path: &Path) -> Result<PackageInspection, String> {
     build_inspection(path).map(|(inspection, _)| inspection)
 }
 
-fn data_root() -> Result<PathBuf, String> {
+pub(crate) fn data_root() -> Result<PathBuf, String> {
     let base = if let Some(value) = env::var_os("XDG_DATA_HOME") {
         PathBuf::from(value)
     } else {
