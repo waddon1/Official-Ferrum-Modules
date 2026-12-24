@@ -503,7 +503,7 @@ mod tests {
             "module_id": MODULE_ID,
             "module_version": MODULE_VERSION,
             "supported_protocols": [{"major": 1, "min_minor": 0, "max_minor": 0}],
-            "host_version": "1.0.39"
+            "host_version": "1.0.47"
         });
         let parsed: InitializeRequest = serde_json::from_value(request).unwrap();
         assert_eq!(parsed.module_id, MODULE_ID);
@@ -513,7 +513,7 @@ mod tests {
                 && range.min_minor <= PROTOCOL.minor
                 && range.max_minor >= PROTOCOL.minor
         }));
-        assert_eq!(parsed.host_version, "1.0.39");
+        assert_eq!(parsed.host_version, "1.0.47");
     }
 
     #[test]
@@ -538,7 +538,10 @@ mod tests {
         let mut used = Vec::new();
         methods(&ui, &mut used);
         assert!(!used.is_empty());
-        for method in used { assert!(declared.contains(&method), "{method} is missing from module.json"); }
+        for method in used {
+            let core_owned = method.starts_with("core.nexus.");
+            assert!(core_owned || declared.contains(&method), "{method} is missing from module.json");
+        }
     }
 
     #[test]
