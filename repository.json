@@ -14,6 +14,16 @@
       "build_workflow": "https://github.com/waddon1/Official-Ferrum-Modules/actions/workflows/mass-effect-module-ci.yml",
       "release_workflow": "https://github.com/waddon1/Official-Ferrum-Modules/actions/workflows/publish-mass-effect-module.yml",
       "versions": []
+    },
+    {
+      "id": "io.github.waddon1.minecraft",
+      "name": "Minecraft",
+      "description": "Minecraft module using Modrinth Theseus as the sole runtime for modpack installation, installed instances, content management, updates and launching; Ferrum Mod Engine remains for Modpack Studio authoring and supported individual-mod provider workflows.",
+      "homepage": "https://github.com/waddon1/Official-Ferrum-Modules/tree/Minecraft-Module/modules/minecraft",
+      "source": "https://github.com/waddon1/Official-Ferrum-Modules/tree/Minecraft-Module/modules/minecraft",
+      "build_workflow": "https://github.com/waddon1/Official-Ferrum-Modules/actions/workflows/minecraft-module-ci.yml",
+      "release_workflow": "https://github.com/waddon1/Official-Ferrum-Modules/actions/workflows/publish-minecraft-module.yml",
+      "versions": []
     }
   ]
 }
