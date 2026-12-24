@@ -161,7 +161,7 @@ jobs:
               "name": "Minecraft",
               "description": "Experimental Minecraft module for Ferrum Launcher. Development build; functionality is incomplete.",
               "homepage": f"https://github.com/{repository}",
-              "source": f"https://github.com/{repository}/tree/module-repository",
+              "source": f"https://github.com/{repository}/tree/Minecraft-Module",
               "versions": []
             }
             catalogue["modules"].append(module)
