@@ -1049,7 +1049,7 @@ mod tests {
         let metadata_dir = root.join("BioGame/DLC/DLC_MOD_ProjectMilan");
         fs::create_dir_all(&metadata_dir).unwrap();
         fs::write(metadata_dir.join("_metacmm.txt"),
-            "Legendary Edition Multiplayer\\n1.0.36\\n143\\n\\n[MDFEATURELEVEL]10\\n[SOURCEMODDESC]LMP\\\\Legendary Edition Multiplayer\\\\moddesc.ini\\n[NEXUSUPDATECODE]2009\\n")
+            "Legendary Edition Multiplayer\n1.0.36\n143\n\n[MDFEATURELEVEL]10\n[SOURCEMODDESC]LMP\\Legendary Edition Multiplayer\\moddesc.ini\n[NEXUSUPDATECODE]2009\n")
             .unwrap();
         let metadata = read_classic_mod_metadata(&root).unwrap();
         assert_eq!(metadata.mod_name.as_deref(), Some("Legendary Edition Multiplayer"));
