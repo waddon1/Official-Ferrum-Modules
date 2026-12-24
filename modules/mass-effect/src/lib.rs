@@ -588,6 +588,23 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_deployed_lmp_from_me3tweaks_metacmm_without_moddesc() {
+        let root = env::temp_dir().join(format!("ferrum-me-lmp-metacmm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dlc = root.join("BioGame/DLC/DLC_MOD_ProjectMilan");
+        fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
+        fs::create_dir_all(&dlc).unwrap();
+        fs::write(root.join("Binaries/Win64/MassEffect3.exe"), b"test executable").unwrap();
+        fs::write(dlc.join("_metacmm.txt"),
+            "Legendary Edition Multiplayer\n1.0.36\n143\n\n[MDFEATURELEVEL]10\n[SOURCEMODDESC]LMP\\Legendary Edition Multiplayer\\moddesc.ini\n[NEXUSUPDATECODE]2009\n").unwrap();
+        let result = inspect_lmp_install(&root).unwrap();
+        assert_eq!(result.status, "recognized");
+        assert_eq!(result.version.as_deref(), Some("1.0.36"));
+        assert_eq!(result.version_source.as_deref(), Some("BioGame/DLC/DLC_MOD_ProjectMilan"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn ordinary_le3_is_not_misidentified_as_lmp() {
         let root = env::temp_dir().join(format!("ferrum-me-not-lmp-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
