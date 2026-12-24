@@ -1139,6 +1139,40 @@ mod tests {
     }
 
     #[test]
+    fn extracts_only_the_safe_milan_delta_subtree_from_zip() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let root = env::temp_dir().join(format!("ferrum-milan-delta-extract-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("lmp-package.zip");
+        let file = File::create(&archive_path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let options = SimpleFileOptions::default();
+        for (name, bytes) in [
+            ("LMP/MilanDelta/manifest.json", b"{}".as_slice()),
+            ("LMP/MilanDelta/Slash/Slash.json", b"{\"slash\":true}".as_slice()),
+            ("LMP/MilanDelta/patches/test.delta", b"patch payload".as_slice()),
+            ("LMP/ProjectMilan/test.pcc", b"must not be extracted".as_slice()),
+        ] {
+            zip.start_file(name, options.clone()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let destination = root.join("temp/MilanDelta");
+        let extracted = extract_milan_delta_assets(&archive_path, &destination).unwrap();
+        assert!(extracted.manifest_path.ends_with("manifest.json"));
+        assert!(extracted.slash_manifest_path.ends_with("Slash/Slash.json"));
+        assert_eq!(extracted.file_count, 3);
+        assert_eq!(fs::read(extracted.manifest_path).unwrap(), b"{}");
+        assert_eq!(fs::read(extracted.slash_manifest_path).unwrap(), b"{\"slash\":true}");
+        assert_eq!(fs::read(extracted.root.join("patches/test.delta")).unwrap(), b"patch payload");
+        assert!(!extracted.root.join("../ProjectMilan/test.pcc").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn installs_project_milan_custom_dlc_and_invokes_file_callback() {
         use zip::{write::SimpleFileOptions, ZipWriter};
 
