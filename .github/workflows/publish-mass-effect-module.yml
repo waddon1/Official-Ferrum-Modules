@@ -135,7 +135,7 @@ jobs:
           if any(item["version"] == version for item in module["versions"]):
             raise SystemExit(f"Catalogue already contains Mass Effect module version {version}")
           module["versions"].insert(0, {"version": version, "release_metadata": release_url, "yanked": False})
-          pathlib.Path(output_path).write_text(json.dumps(catalogue, indent=2) + "\\n")
+          pathlib.Path(output_path).write_text(json.dumps(catalogue, indent=2) + "\n")
           pathlib.Path(output_path + ".sha").write_text(response["sha"])
           PY
           python3 - "$UPDATED" "$UPDATED.b64" <<'PY'
