@@ -8,12 +8,7 @@ use serde_json::{json, Value};
 pub const NO_INSTANCE: &str = "Choose an instance";
 pub const NO_MOD: &str = "Choose a mod";
 
-pub fn describe(module_id: &str, featured_nodes: Vec<Value>, minecraft_versions: Vec<String>) -> Value {
-    let chosen = json!({"$input": "selected-instance-id"});
-    let on_instance = |id: &str, label: &str, method: &str| json!({
-        "type": "action", "id": id, "label": label,
-        "action": {"method": method, "params": {"instance_id": chosen}}
-    });
+pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
     let status = |id: &str, key: &str| json!({"type": "status", "id": id, "key": key});
     let input = |id: &str, label: &str, placeholder: &str| json!({"type": "text_input", "id": id, "label": label, "placeholder": placeholder});
 
@@ -183,7 +178,7 @@ mod tests {
 
     #[test]
     fn module_ui_does_not_duplicate_the_core_modpack_library() {
-        let ui = describe("test", Vec::new(), Vec::new());
+        let ui = describe("test", Vec::new());
         let screens = ui["screens"].as_array().expect("module screens");
         assert!(!screens.iter().any(|screen| screen["id"] == "instances"),
             "installed modpack inventory belongs to Ferrum Core's Modpacks page");
