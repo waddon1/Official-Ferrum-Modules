@@ -21,7 +21,6 @@ pub mod mod_installer;
 pub mod archive;
 pub mod install_preflight;
 pub mod native_mods;
-pub mod install_registry;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
