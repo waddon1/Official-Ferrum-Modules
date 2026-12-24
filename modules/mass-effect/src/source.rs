@@ -76,7 +76,10 @@ pub fn load_pinned_le3_database() -> Result<VanillaDatabase, String> {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
             return Err("cached LE3 vanilla database is not a regular file".into());
         }
-        Ok(_) => {
+        Ok(metadata) => {
+            if metadata.len() > MAX_LE3_DATABASE_BYTES as u64 {
+                return Err("cached LE3 vanilla database exceeds the size limit".into());
+            }
             let bytes = fs::read(&database_path)
                 .map_err(|e| format!("cannot read cached LE3 vanilla database: {e}"))?;
             if verify_le3_database_sha256(&bytes).is_ok() {
