@@ -248,7 +248,12 @@ fn dispatch(request: Request) -> Response {
                     "installed_version": metadata.mod_version,
                     "update_code": metadata.update_code,
                     "metadata_source": if metadata.moddesc_path.is_empty() { "ME3Tweaks _metacmm.txt" } else { "ModDesc.ini" },
-                    "explanation": "Installed LMP metadata was inspected locally. This reports the version declared by the installation; shared Ferrum installation tracking will be provided by FME Base."
+                    "fme_installation_queries": [{
+                        "component_id": "lmp",
+                        "installation_root": root.display().to_string(),
+                        "observed_version": metadata.mod_version
+                    }],
+                    "explanation": "Installed LMP metadata was inspected locally. Core verifies the installation against its shared FME receipt when one exists."
                 }))
                 Err(error) => failure(request.id, "installed_metadata_read_failed", format!("Could not read installed LMP version from {}: {error}", root.display())),
             }
@@ -297,7 +302,13 @@ fn dispatch(request: Request) -> Response {
                             Err(error) => return failure(request.id, "update_plan_state_failed", error),
                         }
                     }
-                    success(request.id, serde_json::to_value(result).unwrap_or(Value::Null))
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    response["fme_installation_queries"] = json!([{
+                        "component_id": "lmp",
+                        "installation_root": root.display().to_string(),
+                        "observed_version": result.installed_version
+                    }]);
+                    success(request.id, response)
                 }
                 Err(error) => failure(request.id, "update_check_failed", error),
             }
@@ -308,7 +319,15 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
             match ferrum_mass_effect_module::native_mods::check_milan_host_update(&root) {
-                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Ok(result) => {
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    response["fme_installation_queries"] = json!([{
+                        "component_id": "milanhost",
+                        "installation_root": root.display().to_string(),
+                        "observed_version": result.installed_version
+                    }]);
+                    success(request.id, response)
+                }
                 Err(error) => failure(request.id, "milanhost_update_check_failed", error),
             }
         }
@@ -318,7 +337,20 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
             match ferrum_mass_effect_module::native_mods::apply_milan_host_update(&root) {
-                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Ok(result) => {
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    if result.status == "updated" {
+                        if let Some(version) = result.installed_version.as_deref() {
+                            response["fme_installation_events"] = json!([{
+                                "component_id": "milanhost",
+                                "installation_root": root.display().to_string(),
+                                "version": version,
+                                "source": "ferrum_milanhost_updater"
+                            }]);
+                        }
+                    }
+                    success(request.id, response)
+                }
                 Err(error) => failure(request.id, "milanhost_update_failed", error),
             }
         }
@@ -349,7 +381,16 @@ fn dispatch(request: Request) -> Response {
                 &reviewed.plan_id,
                 true,
             ) {
-                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Ok(result) => {
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    response["fme_installation_events"] = json!([{
+                        "component_id": "lmp",
+                        "installation_root": root.display().to_string(),
+                        "version": result.target_version,
+                        "source": "ferrum_me3tweaks_classic_incremental_updater"
+                    }]);
+                    success(request.id, response)
+                }
                 Err(error) => failure(request.id, "update_apply_failed", error),
             }
         }
