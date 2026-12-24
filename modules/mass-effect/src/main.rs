@@ -331,12 +331,16 @@ fn dispatch(request: Request) -> Response {
             };
             match ferrum_mass_effect_module::native_mods::apply_milan_host_update(&root) {
                 Ok(result) => {
-                    let tracking = if let Some(version) = result.installed_version.as_deref() {
-                        match ferrum_mass_effect_module::install_registry::record_successful_install(&root, "milanhost", version, "ferrum_milanhost_updater") {
-                            Ok(status) => Some(status),
-                            Err(error) => return failure(request.id, "installation_registry_write_failed", format!("MilanHost operation completed, but Ferrum could not persist its installation record: {error}")),
-                        }
-                    } else { None };
+                    let tracking = if result.status == "updated" {
+                        if let Some(version) = result.installed_version.as_deref() {
+                            match ferrum_mass_effect_module::install_registry::record_successful_install(&root, "milanhost", version, "ferrum_milanhost_updater") {
+                                Ok(status) => Some(status),
+                                Err(error) => return failure(request.id, "installation_registry_write_failed", format!("MilanHost operation completed, but Ferrum could not persist its installation record: {error}")),
+                            }
+                        } else { None }
+                    } else {
+                        ferrum_mass_effect_module::install_registry::inspect_tracking(&root, "milanhost", result.installed_version.as_deref()).ok()
+                    };
                     let mut response = serde_json::to_value(result).unwrap_or(Value::Null);
                     if let Some(tracking) = tracking {
                         response["tracking"] = serde_json::to_value(tracking).unwrap_or(Value::Null);
