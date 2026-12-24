@@ -133,6 +133,29 @@ fn update_summary(result: &ferrum_mass_effect_module::update::UpdateCheck, appli
     value
 }
 
+
+/// Persist the classic updater code once it has been verified from a trusted
+/// source (installed ModDesc, selected source ModDesc, or explicit numeric
+/// override). Older ME3Tweaks deployments do not retain this value in
+/// _metacmm.txt, so without this sidecar users would have to select it again.
+fn persist_lmp_update_code(
+    root: &Path,
+    metadata: &ferrum_mass_effect_module::update::ClassicModMetadata,
+    existing: Option<&ferrum_mass_effect_module::update::FerrumLmpInstallMetadata>,
+    update_code: u32,
+) -> Option<String> {
+    let value = ferrum_mass_effect_module::update::FerrumLmpInstallMetadata {
+        schema_version: 1,
+        update_code: Some(update_code),
+        mod_name: existing.and_then(|value| value.mod_name.clone())
+            .or_else(|| metadata.mod_name.clone()),
+        mod_version: existing.and_then(|value| value.mod_version.clone())
+            .or_else(|| metadata.mod_version.clone()),
+        archive_sha256: existing.and_then(|value| value.archive_sha256.clone()),
+    };
+    ferrum_mass_effect_module::update::write_ferrum_lmp_install_metadata(root, &value).err()
+}
+
 fn lmp_cache_key(root: &Path) -> Result<String, String> {
     root.canonicalize()
         .map(|path| path.to_string_lossy().into_owned())
@@ -492,6 +515,12 @@ fn dispatch(request: Request) -> Response {
             if update_code == 0 {
                 return failure(request.id, "invalid_params", "The ME3Tweaks update code must be greater than zero");
             }
+            // Save the code before contacting the update service. This also
+            // repairs metadata for an older install even if the remote check
+            // later fails or reports that the installation is already current.
+            let update_metadata_warning = persist_lmp_update_code(
+                &root, &metadata, ferrum_metadata.as_ref(), update_code,
+            );
             let force = request.params.get("force").and_then(Value::as_bool).unwrap_or(false);
             let key = match lmp_cache_key(&root) {
                 Ok(key) => key,
@@ -520,6 +549,7 @@ fn dispatch(request: Request) -> Response {
                         }
                     }
                     let mut response = update_summary(&result, false);
+                    response["update_metadata_warning"] = json!(update_metadata_warning);
                     response["fme_installation_queries"] = json!([{
                         "component_id": "lmp",
                         "installation_root": root.display().to_string(),
@@ -798,6 +828,26 @@ mod tests {
         assert_eq!(take_reviewed_update(&dir, "/games/lmp").unwrap().unwrap().plan_id, "p");
         assert!(take_reviewed_update(&dir, "/games/lmp").unwrap().is_none());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recovered_classic_update_code_is_persisted_for_future_checks() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-code-test-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let metadata = ferrum_mass_effect_module::update::ClassicModMetadata {
+            mod_name: Some("Legendary Edition Multiplayer".into()),
+            mod_version: Some("1.0.36".into()),
+            update_code: None,
+            moddesc_path: "ME3Tweaks _metacmm.txt".into(),
+            referenced_files: None,
+            referenced_directories: None,
+        };
+        assert!(persist_lmp_update_code(&root, &metadata, None, 42001).is_none());
+        let stored = ferrum_mass_effect_module::update::read_ferrum_lmp_install_metadata(&root)
+            .unwrap().unwrap();
+        assert_eq!(stored.update_code, Some(42001));
+        assert_eq!(stored.mod_version.as_deref(), Some("1.0.36"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
