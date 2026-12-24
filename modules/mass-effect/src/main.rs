@@ -116,6 +116,8 @@ fn dispatch(request: Request) -> Response {
                     "mod_version": result.mod_version,
                     "project_milan_file_count": result.project_milan_file_count,
                     "mod_output_count": result.mod_output_count,
+                    "launcher_support_files": result.launcher_support_files,
+                    "launcher_support_warning": result.launcher_support_warning,
                     "proton_tool": result.proton_tool,
                     "proton_selection_source": result.proton_selection_source,
                     "ferrum_compat_data_path": result.ferrum_compat_data_path,
