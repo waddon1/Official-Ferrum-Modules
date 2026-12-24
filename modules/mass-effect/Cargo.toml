@@ -1,6 +1,6 @@
 [package]
 name = "ferrum-mass-effect-module"
-version = "0.1.11"
+version = "0.1.12"
 edition = "2024"
 rust-version = "1.85"
 description = "Ferrum module for Mass Effect Legendary Edition Multiplayer"
