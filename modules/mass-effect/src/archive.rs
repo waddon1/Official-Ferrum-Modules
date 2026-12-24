@@ -1124,6 +1124,268 @@ pub(crate) fn install_project_milan_mod(
     })
 }
 
+
+fn read_archive_descriptor(
+    archive_path: &Path,
+    format: ArchiveFormat,
+    entries: &[EntryInfo],
+    descriptor_path: &str,
+) -> Result<String, String> {
+    let descriptor = entries.iter().find(|entry| entry.path.eq_ignore_ascii_case(descriptor_path))
+        .ok_or_else(|| format!("ModDesc.ini entry is missing from archive: {descriptor_path}"))?;
+    if descriptor.is_directory || descriptor.is_symlink || descriptor.size > MAX_MODDESC_BYTES {
+        return Err(format!("ModDesc.ini is not a safe regular descriptor: {descriptor_path}"));
+    }
+    let bytes = match format {
+        ArchiveFormat::SevenZip => {
+            let mut archive = ArchiveReader::open(archive_path, Password::empty())
+                .map_err(|error| format!("cannot reopen 7z archive to read {descriptor_path}: {error}"))?;
+            archive.read_file(&descriptor.archive_name)
+                .map_err(|error| format!("cannot read {descriptor_path} from 7z archive: {error}"))?
+        }
+        ArchiveFormat::Zip => {
+            let file = File::open(archive_path)
+                .map_err(|error| format!("cannot reopen ZIP archive to read {descriptor_path}: {error}"))?;
+            let mut archive = ZipArchive::new(file)
+                .map_err(|error| format!("cannot read ZIP archive to read {descriptor_path}: {error}"))?;
+            let mut entry = archive.by_name(&descriptor.archive_name)
+                .map_err(|error| format!("cannot read {descriptor_path} from ZIP archive: {error}"))?;
+            let mut bytes = Vec::with_capacity(descriptor.size.min(MAX_MODDESC_BYTES) as usize);
+            entry.take(MAX_MODDESC_BYTES + 1).read_to_end(&mut bytes)
+                .map_err(|error| format!("cannot extract {descriptor_path}: {error}"))?;
+            if bytes.len() as u64 > MAX_MODDESC_BYTES {
+                return Err(format!("{descriptor_path} exceeds the 2 MiB descriptor limit"));
+            }
+            bytes
+        }
+    };
+    String::from_utf8(bytes).map_err(|_| format!("{descriptor_path} is not valid UTF-8"))
+}
+
+fn build_archive_launcher_mod_plan(
+    archive_path: &Path,
+    format: ArchiveFormat,
+    entries: &[EntryInfo],
+    components: &[PackageComponent],
+) -> Result<crate::mod_installer::LauncherModInstallPlan, String> {
+    let launcher_descriptors: Vec<_> = components.iter()
+        .filter(|component| component.kind == "launcher_mod")
+        .collect();
+    if launcher_descriptors.len() != 1 {
+        return Err(format!(
+            "official Project Milan package must contain exactly one companion LELAUNCHER ModDesc; found {}",
+            launcher_descriptors.len()
+        ));
+    }
+    let descriptor_path = &launcher_descriptors[0].descriptor_path;
+    let descriptor_text = read_archive_descriptor(archive_path, format, entries, descriptor_path)?;
+    let archive_files = entries.iter()
+        .filter(|entry| !entry.is_directory && !entry.is_symlink)
+        .map(|entry| (entry.path.clone(), entry.size))
+        .collect::<Vec<_>>();
+    crate::mod_installer::build_project_milan_launcher_install_plan(
+        descriptor_path, &descriptor_text, &archive_files,
+    )
+}
+
+/// Read-only preview of the companion Project Milan Launcher ModDesc mapping.
+pub fn inspect_project_milan_launcher_mod_archive(
+    archive_path: &Path,
+) -> Result<crate::mod_installer::LauncherModInstallPlan, String> {
+    let (canonical, _) = checked_source(archive_path)?;
+    let format = detect_format(&canonical)?;
+    let (entries, components, _, _) = scan_entries(&canonical, format)?;
+    build_archive_launcher_mod_plan(&canonical, format, &entries, &components)
+}
+
+fn create_real_relative_directories(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let safe = validate_entry_path(relative)?;
+    let mut current = root.to_path_buf();
+    for component in Path::new(&safe).components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+                return Err(format!("unsafe launcher directory component: {}", current.display())),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+                fs::create_dir(&current).map_err(|error| format!("cannot create launcher directory {}: {error}", current.display()))?,
+            Err(error) => return Err(format!("cannot inspect launcher directory {}: {error}", current.display())),
+        }
+    }
+    Ok(current)
+}
+
+/// Install only the LELAUNCHER Content files described by the companion
+/// ModDesc. Existing files are moved into a same-filesystem hidden backup;
+/// any partial failure rolls back published files and restores those backups.
+pub fn install_project_milan_launcher_mod_from_archive(
+    archive_path: &Path,
+    launcher_root: &Path,
+) -> Result<ProjectMilanLauncherInstallResult, String> {
+    let (canonical_archive, _) = checked_source(archive_path)?;
+    let launcher_root = launcher_root.canonicalize()
+        .map_err(|error| format!("cannot resolve Legendary Edition Launcher target: {error}"))?;
+    let root_meta = fs::symlink_metadata(&launcher_root)
+        .map_err(|error| format!("cannot inspect Legendary Edition Launcher target: {error}"))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err("Legendary Edition Launcher target must be a real directory, not a symlink".into());
+    }
+    let content_root = launcher_root.join("Content");
+    let content_meta = fs::symlink_metadata(&content_root)
+        .map_err(|error| format!("cannot inspect Launcher/Content: {error}"))?;
+    if content_meta.file_type().is_symlink() || !content_meta.is_dir() {
+        return Err("Launcher/Content must be an existing real directory".into());
+    }
+
+    let format = detect_format(&canonical_archive)?;
+    let (entries, components, _, _) = scan_entries(&canonical_archive, format)?;
+    let plan = build_archive_launcher_mod_plan(&canonical_archive, format, &entries, &components)?;
+    let by_path = entries.iter()
+        .filter(|entry| !entry.is_directory && !entry.is_symlink)
+        .map(|entry| (entry.path.to_ascii_lowercase(), entry))
+        .collect::<std::collections::HashMap<_, _>>();
+
+    let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+    let stage_name = format!(".ferrum-project-milan-launcher-stage-{}-{id}", std::process::id());
+    let stage_root = launcher_root.join(&stage_name);
+    fs::create_dir(&stage_root)
+        .map_err(|error| format!("cannot create launcher ModDesc staging directory: {error}"))?;
+    let stage_result = (|| -> Result<ProjectMilanLauncherInstallResult, String> {
+        match format {
+            ArchiveFormat::SevenZip => {
+                let mut archive = ArchiveReader::open(&canonical_archive, Password::empty())
+                    .map_err(|error| format!("cannot reopen combined LMP package: {error}"))?;
+                let wanted = plan.files.iter().map(|file| (
+                    file.source_path.to_ascii_lowercase(), file,
+                )).collect::<std::collections::HashMap<_, _>>();
+                let mut found = std::collections::HashSet::new();
+                let mut extraction_error = None;
+                archive.for_each_entries(|entry, reader| {
+                    let key = entry.name().replace('\\', "/").trim_end_matches('/').to_ascii_lowercase();
+                    if let Some(file_plan) = wanted.get(&key) {
+                        if extraction_error.is_none() {
+                            match write_mod_output_from_reader(
+                                &stage_root, &file_plan.destination_path, reader, file_plan.size, None,
+                            ) {
+                                Ok(()) => { found.insert(key); }
+                                Err(error) => extraction_error = Some(error),
+                            }
+                        } else {
+                            std::io::copy(reader, &mut std::io::sink())?;
+                        }
+                    } else {
+                        std::io::copy(reader, &mut std::io::sink())?;
+                    }
+                    Ok(true)
+                }).map_err(|error| format!("cannot extract Project Milan Launcher from 7z archive: {error}"))?;
+                if let Some(error) = extraction_error { return Err(error); }
+                if found.len() != plan.files.len() {
+                    return Err(format!("launcher archive extraction found {} of {} planned files", found.len(), plan.files.len()));
+                }
+            }
+            ArchiveFormat::Zip => {
+                let file = File::open(&canonical_archive)
+                    .map_err(|error| format!("cannot reopen combined LMP ZIP: {error}"))?;
+                let mut archive = ZipArchive::new(file)
+                    .map_err(|error| format!("cannot reopen combined LMP ZIP central directory: {error}"))?;
+                for planned in &plan.files {
+                    let entry = by_path.get(&planned.source_path.to_ascii_lowercase())
+                        .ok_or_else(|| format!("launcher ModInstaller source is missing: {}", planned.source_path))?;
+                    let mut source = archive.by_name(&entry.archive_name)
+                        .map_err(|error| format!("cannot open launcher source {}: {error}", planned.source_path))?;
+                    write_mod_output_from_reader(
+                        &stage_root, &planned.destination_path, &mut source, planned.size, None,
+                    )?;
+                }
+            }
+        }
+
+        for planned in &plan.files {
+            let relative = planned.destination_path.strip_prefix("Content/")
+                .ok_or("launcher ModDesc generated a path outside Content")?;
+            let staged = stage_root.join(&planned.destination_path);
+            let staged_meta = fs::symlink_metadata(&staged)
+                .map_err(|error| format!("staged launcher output is missing {}: {error}", planned.destination_path))?;
+            if staged_meta.file_type().is_symlink() || !staged_meta.is_file() || staged_meta.len() != planned.size {
+                return Err(format!("staged launcher output failed validation: {}", planned.destination_path));
+            }
+            let destination_relative = format!("Content/{relative}");
+            let destination = checked_install_destination(&launcher_root, &destination_relative)?;
+            match fs::symlink_metadata(&destination) {
+                Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() =>
+                    return Err(format!("launcher destination is not a regular file: {}", destination.display())),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("cannot inspect launcher destination {}: {error}", destination.display())),
+            }
+        }
+
+        let backup_name = format!(".ferrum-project-milan-launcher-backup-{}-{id}", std::process::id());
+        let backup_root = launcher_root.join(&backup_name);
+        fs::create_dir(&backup_root)
+            .map_err(|error| format!("cannot create launcher ModDesc rollback directory: {error}"))?;
+        let mut backed_up = Vec::<(PathBuf, PathBuf)>::new();
+        let mut published = Vec::<PathBuf>::new();
+        let publish_result = (|| -> Result<(), String> {
+            for planned in &plan.files {
+                let relative = planned.destination_path.strip_prefix("Content/")
+                    .ok_or("launcher ModDesc generated a path outside Content")?;
+                let destination_relative = format!("Content/{relative}");
+                let destination = checked_install_destination(&launcher_root, &destination_relative)?;
+                let staged = stage_root.join(&planned.destination_path);
+                match fs::symlink_metadata(&destination) {
+                    Ok(metadata) => {
+                        if metadata.file_type().is_symlink() || !metadata.is_file() {
+                            return Err(format!("launcher destination changed before publication: {}", destination.display()));
+                        }
+                        let backup_relative = destination_relative.clone();
+                        let backup_parent = Path::new(&backup_relative).parent()
+                            .ok_or("launcher backup file has no parent")?;
+                        create_real_relative_directories(&backup_root, &backup_parent.to_string_lossy())?;
+                        let backup_file = backup_root.join(&backup_relative);
+                        fs::rename(&destination, &backup_file)
+                            .map_err(|error| format!("cannot preserve previous launcher file {}: {error}", destination.display()))?;
+                        backed_up.push((backup_file, destination.clone()));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(format!("cannot inspect launcher destination {}: {error}", destination.display())),
+                }
+                fs::rename(&staged, &destination)
+                    .map_err(|error| format!("cannot publish launcher mod file {}: {error}", destination.display()))?;
+                published.push(destination);
+            }
+            Ok(())
+        })();
+        if let Err(error) = publish_result {
+            for path in published.iter().rev() { let _ = fs::remove_file(path); }
+            for (saved, original) in backed_up.iter().rev() {
+                if let Some(parent) = original.parent() { let _ = fs::create_dir_all(parent); }
+                let _ = fs::rename(saved, original);
+            }
+            let _ = fs::remove_dir_all(&backup_root);
+            return Err(error);
+        }
+        let retained_backup = if backed_up.is_empty() {
+            let _ = fs::remove_dir_all(&backup_root);
+            None
+        } else {
+            Some(backup_root.display().to_string())
+        };
+        let _ = fs::remove_dir_all(&stage_root);
+        Ok(ProjectMilanLauncherInstallResult {
+            mod_name: plan.mod_name,
+            mod_version: plan.mod_version,
+            installed_file_count: plan.files.len(),
+            installed_files: plan.files.into_iter().map(|file| file.destination_path).collect(),
+            retained_backup,
+        })
+    })();
+    if stage_result.is_err() {
+        let _ = fs::remove_dir_all(&stage_root);
+    }
+    stage_result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
