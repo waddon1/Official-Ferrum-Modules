@@ -61,16 +61,19 @@ internal static class LinkerPatchMerger
         public string SourcePackagePath { get; init; } = "";
     }
 
-    public static void Run(string targetRoot, string oodleCache)
+    public static void Run(string targetRoot, string gameRoot, string oodleCache)
     {
         var root = Path.GetFullPath(targetRoot);
         if (!Directory.Exists(root) || (File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
             throw new InvalidDataException("LMP target root must be an existing, non-linked directory.");
 
         EnsureNoReparsePoints(root);
+        var game = Path.GetFullPath(gameRoot);
+        if (!Directory.Exists(game) || (File.GetAttributes(game) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Original LE3 source root must be an existing, non-linked directory.");
         Directory.CreateDirectory(oodleCache);
-        if (!OodleHelper.EnsureOodleDll(root, oodleCache))
-            throw new InvalidOperationException("LEC could not locate oo2core_8_win64.dll. Check the selected LMP installation.");
+        if (!OodleHelper.EnsureOodleDll(game, oodleCache))
+            throw new InvalidOperationException("LEC could not locate oo2core_8_win64.dll. Check the selected original LE3 installation.");
 
         MEPackageHandler.Initialize();
         var outputRoot = Path.Combine(root, "BioGame", OutputDirectory);
