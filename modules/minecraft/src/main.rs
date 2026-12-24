@@ -727,7 +727,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.account.status".into(),
                 "minecraft.account.launch_session".into(),
                 "minecraft.account.begin_login".into(),
-                "minecraft.account.complete_login".into(),
+                "minecraft.account.finish_login".into(),
                 "minecraft.account.logout".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
@@ -817,6 +817,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let outcome = match request.method.as_str() {
+            "minecraft.account.status" => match runtime.block_on(auth::theseus_status(&root)) {
+                Ok(value) => Outcome::Success(value),
+                Err(message) => Outcome::Error(ProtocolError { code: "minecraft_account_status_failed".into(), message }),
+            },
+            "minecraft.account.begin_login" => match runtime.block_on(auth::theseus_begin_login(&root)) {
+                Ok(value) => Outcome::Success(value),
+                Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_begin_failed".into(), message }),
+            },
+            "minecraft.account.finish_login" => {
+                let code = request.params.get("code").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(auth::theseus_finish_login(&root, code)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_finish_failed".into(), message }),
+                }
+            },
+            "minecraft.account.logout" => match runtime.block_on(auth::theseus_logout(&root)) {
+                Ok(value) => Outcome::Success(value),
+                Err(message) => Outcome::Error(ProtocolError { code: "minecraft_logout_failed".into(), message }),
+            },
+            "minecraft.account.launch_session" => match runtime.block_on(auth::theseus_launch_session(&root)) {
+                Ok(value) => Outcome::Success(value),
+                Err(message) => Outcome::Error(ProtocolError { code: "minecraft_auth_required".into(), message }),
+            },
             "minecraft.theseus.health" => match runtime.block_on(theseus_bridge::request(&root, "runtime.health", json!({}))) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "theseus_runtime_unavailable".into(), message }),
@@ -826,9 +849,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if instance_id.is_empty() {
                     Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "instance_id is required".into() })
                 } else {
-                    match runtime.block_on(theseus_bridge::request(&root, "instances.launch", json!({"instance_id": instance_id}))) {
-                        Ok(value) => Outcome::Success(value),
-                        Err(message) => Outcome::Error(ProtocolError { code: "theseus_launch_failed".into(), message }),
+                    match runtime.block_on(auth::require_theseus_signed_in(&root)) {
+                        Err(message) => Outcome::Error(ProtocolError { code: "minecraft_auth_required".into(), message }),
+                        Ok(()) => match runtime.block_on(theseus_bridge::request(&root, "instances.launch", json!({"instance_id": instance_id}))) {
+                            Ok(value) => Outcome::Success(value),
+                            Err(message) => Outcome::Error(ProtocolError { code: "theseus_launch_failed".into(), message }),
+                        }
                     }
                 }
             },
@@ -1774,7 +1800,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "minecraft.account.status",
                     "minecraft.account.launch_session",
                     "minecraft.account.begin_login",
-                    "minecraft.account.complete_login",
+                    "minecraft.account.finish_login",
                     "minecraft.account.logout",
                     "minecraft.skin.profile",
                     "minecraft.skin.upload",

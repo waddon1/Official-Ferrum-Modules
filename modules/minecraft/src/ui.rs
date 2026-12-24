@@ -9,7 +9,6 @@ pub const NO_INSTANCE: &str = "Choose an instance";
 pub const NO_MOD: &str = "Choose a mod";
 
 pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
-    let status = |id: &str, key: &str| json!({"type": "status", "id": id, "key": key});
     let input = |id: &str, label: &str, placeholder: &str| json!({"type": "text_input", "id": id, "label": label, "placeholder": placeholder});
 
     let browse = json!({"id": "browse", "title": "Browse modpacks", "nodes": [
@@ -102,11 +101,12 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
                                 { "type": "text", "id": "account-intro", "text": "Connect your Microsoft account to manage your Minecraft: Java Edition profile and skin." },
                                 { "type": "action", "id": "account-status", "label": "Refresh account status", "action": { "method": "minecraft.account.status", "params": {} } },
                                 { "type": "dialog", "id": "microsoft-sign-in-dialog", "label": "Sign in with Microsoft", "children": [
-                                    { "type": "text", "id": "microsoft-sign-in-intro", "text": "Scan the QR code to open Microsoft's verification page with your code included. Your code is also shown below if you need to enter it manually. Keep Ferrum open; sign-in will finish automatically after approval." },
+                                    { "type": "text", "id": "microsoft-sign-in-intro", "text": "Scan the QR code or open the Microsoft sign-in link. After Microsoft redirects you, paste the full redirect address or authorization code below. Ferrum keeps the PKCE session securely and completes authentication through Theseus, the same account store used to launch modpacks." },
                                     { "type": "action", "id": "microsoft-sign-in", "label": "Start Microsoft sign-in", "action": { "method": "minecraft.account.begin_login", "params": {} } },
                                     { "type": "status", "id": "account-sign-in-result", "key": "microsoft-sign-in" },
-                                    { "type": "action", "id": "microsoft-sign-in-complete", "label": "Complete Microsoft sign-in", "action": { "method": "minecraft.account.complete_login", "params": {} } },
-                                    { "type": "status", "id": "account-complete-result", "key": "microsoft-sign-in-complete" }
+                                    { "type": "text_input", "id": "microsoft-auth-code", "label": "Microsoft authorization code or redirect address", "placeholder": "Paste the code or full Microsoft redirect URL" },
+                                    { "type": "action", "id": "microsoft-sign-in-finish", "label": "Complete sign-in", "action": { "method": "minecraft.account.finish_login", "params": { "code": { "$input": "microsoft-auth-code" } } } },
+                                    { "type": "status", "id": "account-finish-result", "key": "microsoft-sign-in-finish" }
                                 ] },
                                 { "type": "action", "id": "microsoft-sign-out", "label": "Sign out", "action": { "method": "minecraft.account.logout", "params": {} } },
                                 { "type": "status", "id": "account-status-result", "key": "account-status" },

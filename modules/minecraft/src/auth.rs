@@ -278,3 +278,241 @@ pub async fn launch_session() -> Result<Value, String> {
     if account["signed_in"] != true { return Err("Sign in with Microsoft in Minecraft Settings before launching.".into()); }
     Ok(json!({"access_token":token,"username":account["username"],"uuid":account["uuid"]}))
 }
+
+
+// The Minecraft module exposes a single account flow backed by Theseus. This is
+// the same credential database used when Theseus launches installed modpacks.
+fn theseus_pending_path() -> PathBuf {
+    root().join(".theseus-microsoft-login.json")
+}
+
+fn trusted_microsoft_url(value: &str) -> bool {
+    reqwest::Url::parse(value)
+        .ok()
+        .filter(|url| url.scheme() == "https")
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .is_some_and(|host| {
+            ["microsoft.com", "microsoftonline.com", "live.com"]
+                .iter()
+                .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+        })
+}
+
+fn clear_legacy_microsoft_auth() {
+    // The former module-owned OAuth store is no longer authoritative. Remove
+    // its stale Microsoft-only entries while preserving the separate CurseForge
+    // API key stored under the same operating-system keyring service.
+    if let Ok(entry) = credential() {
+        match entry.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => {}
+            Err(_error) => {}
+        }
+    }
+    for path in [account_path(), pending_path()] {
+        if let Err(error) = fs::remove_file(&path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                let _ = error;
+            }
+        }
+    }
+}
+
+fn active_theseus_user(snapshot: &Value) -> Option<(String, String)> {
+    snapshot.get("users")?.as_array()?.iter()
+        .find(|user| user.get("active").and_then(Value::as_bool) == Some(true))
+        .and_then(|user| Some((
+            user.get("name")?.as_str()?.to_owned(),
+            user.get("uuid")?.as_str()?.to_owned(),
+        )))
+}
+
+pub async fn theseus_status(host_root: &Path) -> Result<Value, String> {
+    clear_legacy_microsoft_auth();
+    let snapshot = crate::theseus_bridge::request(host_root, "auth.users", json!({})).await?;
+    let users = snapshot.get("users").and_then(Value::as_array)
+        .ok_or("Theseus returned an invalid Minecraft account list")?;
+    if let Some((username, uuid)) = active_theseus_user(&snapshot) {
+        Ok(json!({
+            "signed_in": true,
+            "username": username,
+            "uuid": uuid,
+            "account_count": users.len()
+        }))
+    } else {
+        Ok(json!({"signed_in": false, "account_count": users.len()}))
+    }
+}
+
+pub async fn theseus_begin_login(host_root: &Path) -> Result<Value, String> {
+    let current = theseus_status(host_root).await?;
+    if current.get("signed_in").and_then(Value::as_bool) == Some(true) {
+        return Err("A Minecraft account is already connected. Sign out first to switch accounts.".into());
+    }
+
+    let flow = crate::theseus_bridge::request(host_root, "auth.begin_login", json!({})).await?;
+    let auth_url = flow.get("auth_request_uri").and_then(Value::as_str)
+        .ok_or("Theseus did not return a Microsoft sign-in URL")?;
+    if !trusted_microsoft_url(auth_url) {
+        return Err("Theseus returned an unexpected Microsoft sign-in URL; refusing to display it.".into());
+    }
+
+    // The PKCE verifier and Sisu session ID are sensitive. Keep them in the
+    // module's private data directory and never include them in UI output.
+    let state = json!({
+        "flow": flow,
+        "expires_at": now().saturating_add(600)
+    });
+    let encoded = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
+    save_private(&theseus_pending_path(), &encoded)?;
+
+    Ok(json!({
+        "qr_url": auth_url,
+        "auth_request_uri": auth_url,
+        "expires_in": 600,
+        "instructions": "Scan the QR code or open the Microsoft sign-in link. After Microsoft redirects you, paste the full address or authorization code below."
+    }))
+}
+
+fn authorization_code(input: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.is_empty() || input.len() > 8192 || input.chars().any(char::is_control) {
+        return Err("Enter the Microsoft authorization code or the full redirect address.".into());
+    }
+    if input.starts_with("https://") {
+        let url = reqwest::Url::parse(input)
+            .map_err(|_| "The Microsoft redirect address is invalid.".to_owned())?;
+        if !url.host_str().is_some_and(|host| {
+            ["microsoft.com", "microsoftonline.com", "live.com"]
+                .iter()
+                .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
+        }) {
+            return Err("The pasted redirect address is not a Microsoft sign-in address.".into());
+        }
+        if let Some(error) = url.query_pairs().find(|(key, _)| key == "error").map(|(_, value)| value.into_owned()) {
+            return Err(format!("Microsoft sign-in returned an error: {error}"));
+        }
+        return url.query_pairs().find(|(key, _)| key == "code")
+            .map(|(_, value)| value.into_owned())
+            .filter(|code| !code.is_empty())
+            .ok_or_else(|| "The Microsoft redirect address does not contain an authorization code.".into());
+    }
+    Ok(input.to_owned())
+}
+
+fn read_theseus_pending_flow() -> Result<Value, String> {
+    let path = theseus_pending_path();
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|_| "No Microsoft sign-in is pending. Start sign-in again.".to_owned())?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 65536 {
+        return Err("The pending Microsoft sign-in file is invalid.".into());
+    }
+    let bytes = fs::read(&path).map_err(|error| format!("Could not read pending Microsoft sign-in: {error}"))?;
+    let state: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Pending Microsoft sign-in data is invalid: {error}"))?;
+    let expires_at = state.get("expires_at").and_then(Value::as_u64)
+        .ok_or("Pending Microsoft sign-in has no expiry")?;
+    if now() >= expires_at {
+        let _ = fs::remove_file(path);
+        return Err("The Microsoft sign-in session expired. Start sign-in again.".into());
+    }
+    state.get("flow").cloned().ok_or_else(|| "Pending Microsoft sign-in has no PKCE flow.".into())
+}
+
+pub async fn theseus_finish_login(host_root: &Path, raw_code: &str) -> Result<Value, String> {
+    let code = authorization_code(raw_code)?;
+    let flow = read_theseus_pending_flow()?;
+    let result = crate::theseus_bridge::request(host_root, "auth.finish_login", json!({
+        "code": code,
+        "flow": flow
+    })).await?;
+
+    let _ = fs::remove_file(theseus_pending_path());
+    let status = theseus_status(host_root).await?;
+    if status.get("signed_in").and_then(Value::as_bool) != Some(true) {
+        return Err("Microsoft completed the sign-in flow, but Theseus did not save an active Minecraft account.".into());
+    }
+    Ok(json!({
+        "signed_in": true,
+        "username": status["username"],
+        "uuid": status["uuid"],
+        "account": result
+    }))
+}
+
+pub async fn theseus_logout(host_root: &Path) -> Result<Value, String> {
+    let snapshot = crate::theseus_bridge::request(host_root, "auth.users", json!({})).await?;
+    // This module intentionally exposes one Microsoft account, not an account
+    // switcher. Remove any accounts left by the former duplicate login screens
+    // so signing out cannot silently activate a second stored account.
+    if let Some(users) = snapshot.get("users").and_then(Value::as_array) {
+        for user in users {
+            if let Some(uuid) = user.get("uuid").and_then(Value::as_str) {
+                crate::theseus_bridge::request(host_root, "auth.remove_user", json!({"uuid": uuid})).await?;
+            }
+        }
+    }
+    let _ = fs::remove_file(theseus_pending_path());
+    let mut status = theseus_status(host_root).await?;
+    if let Some(object) = status.as_object_mut() {
+        object.insert("signed_out".into(), json!(true));
+    }
+    Ok(status)
+}
+
+pub async fn require_theseus_signed_in(host_root: &Path) -> Result<(), String> {
+    let status = theseus_status(host_root).await?;
+    if status.get("signed_in").and_then(Value::as_bool) == Some(true) {
+        Ok(())
+    } else {
+        Err("Sign in with Microsoft in Minecraft > Account & Skins before opening a modpack.".into())
+    }
+}
+
+pub async fn theseus_launch_session(host_root: &Path) -> Result<Value, String> {
+    let session = crate::theseus_bridge::request(host_root, "auth.launch_session", json!({})).await?;
+    let username = session.get("username").and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("Theseus returned a launch session without a Minecraft username")?;
+    let uuid = session.get("uuid").and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("Theseus returned a launch session without a Minecraft UUID")?;
+    let access_token = session.get("access_token").and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or("Theseus returned a launch session without a Minecraft access token")?;
+    Ok(json!({
+        "signed_in": true,
+        "username": username,
+        "uuid": uuid,
+        "access_token": access_token
+    }))
+}
+
+
+#[cfg(test)]
+mod theseus_account_tests {
+    use super::*;
+
+    #[test]
+    fn microsoft_auth_urls_must_be_https_and_owned_by_microsoft() {
+        assert!(trusted_microsoft_url("https://login.live.com/oauth20_authorize.srf"));
+        assert!(trusted_microsoft_url("https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize"));
+        assert!(!trusted_microsoft_url("http://login.live.com/authorize"));
+        assert!(!trusted_microsoft_url("https://example.com/authorize"));
+    }
+
+    #[test]
+    fn authorization_code_accepts_a_code_or_microsoft_redirect_url() {
+        assert_eq!(authorization_code("code-value-123").unwrap(), "code-value-123");
+        assert_eq!(
+            authorization_code("https://login.live.com/oauth20_desktop.srf?code=abc.123&lc=1033").unwrap(),
+            "abc.123"
+        );
+    }
+
+    #[test]
+    fn authorization_code_rejects_errors_and_non_microsoft_redirects() {
+        assert!(authorization_code("https://login.live.com/callback?error=access_denied").is_err());
+        assert!(authorization_code("https://example.com/callback?code=abc").is_err());
+        assert!(authorization_code("").is_err());
+    }
+}

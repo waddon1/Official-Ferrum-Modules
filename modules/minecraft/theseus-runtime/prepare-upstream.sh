@@ -155,6 +155,45 @@ PY
 grep -Fq 'Previously configured Theseus directory' "$DIRS_SOURCE"
 grep -Fq 'Falling back to the current Theseus app directory' "$DIRS_SOURCE"
 
+python3 - "$API_SOURCE/minecraft_auth.rs" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+needle = "pub async fn users() -> crate::Result<Vec<Credentials>> {"
+wrapper = """/// Return a short-lived Minecraft launch session from the same account
+/// database Theseus uses for instances. Never expose the refresh token.
+pub async fn launch_session() -> crate::Result<Option<serde_json::Value>> {
+    let state = State::get().await?;
+    let Some(credentials) =
+        Credentials::get_default_credential(&state.pool).await?
+    else {
+        return Ok(None);
+    };
+
+    Ok(Some(serde_json::json!({
+        "username": credentials.offline_profile.name,
+        "uuid": credentials.offline_profile.id,
+        "access_token": credentials.access_token
+    })))
+}
+
+"""
+if "pub async fn launch_session()" not in source:
+    if source.count(needle) != 1:
+        raise SystemExit("Could not uniquely locate the Theseus Minecraft users API")
+    start = source.index(needle)
+    newline = chr(10)
+    end_marker = newline + "}" + newline
+    end = source.find(end_marker, start)
+    if end < 0:
+        raise SystemExit("Could not find the end of the Theseus Minecraft users API")
+    end += len(end_marker)
+    source = source[:end] + newline + wrapper + source[end:]
+path.write_text(source)
+PY
+
 python3 "$SCRIPT_DIR/remove-telemetry.py" "$UPSTREAM_DIR"
 
 STATE_SOURCE="$UPSTREAM_DIR/packages/app-lib/src/state/mod.rs"
@@ -168,6 +207,7 @@ grep -Fq 'preview_install_project_with_dependencies,' "$API_SOURCE/instance.rs"
 grep -Fq 'pub async fn rename(' "$API_SOURCE/instance/lifecycle.rs"
 grep -Fq 'pub async fn edit_settings(' "$API_SOURCE/instance/lifecycle.rs"
 grep -Fq 'edit_settings, remove, rename' "$API_SOURCE/instance.rs"
+grep -Fq 'pub async fn launch_session()' "$API_SOURCE/minecraft_auth.rs"
 grep -Fq 'settings.telemetry = false;' "$API_SOURCE/settings.rs"
 grep -Fq 'settings.discord_rpc = false;' "$API_SOURCE/settings.rs"
 grep -Fq 'settings.personalized_ads = false;' "$API_SOURCE/settings.rs"
