@@ -305,13 +305,13 @@ fn clear_legacy_microsoft_auth() {
     if let Ok(entry) = credential() {
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(error) => tracing::warn!("Could not remove legacy Microsoft credential: {error}"),
+            Err(_error) => {}
         }
     }
     for path in [account_path(), pending_path()] {
         if let Err(error) = fs::remove_file(&path) {
             if error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!("Could not remove legacy Microsoft auth file {}: {error}", path.display());
+                let _ = error;
             }
         }
     }
