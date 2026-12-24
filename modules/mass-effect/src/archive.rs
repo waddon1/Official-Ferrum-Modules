@@ -520,7 +520,7 @@ fn extract_milan_delta_7z(
     let selected_names: BTreeSet<String> = selected.iter().map(|entry| entry.archive_name.clone()).collect();
     archive.for_each_entries(|entry, reader| {
         let safe = validate_entry_path(entry.name())
-            .map_err(sevenz_rust2::Error::other)?;
+            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
         if !safe.to_ascii_lowercase().starts_with(prefix_lower)
             || !selected_names.contains(entry.name())
         {
@@ -528,22 +528,22 @@ fn extract_milan_delta_7z(
         }
         let is_directory = entry.is_directory();
         validate_7z_attributes(entry.windows_attributes(), is_directory, entry.name())
-            .map_err(sevenz_rust2::Error::other)?;
+            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
         let relative = safe[prefix_lower.len()..].to_owned();
         if relative.is_empty() { return Ok(true); }
         if is_directory {
             ensure_milan_delta_directory(root, &relative)
-                .map_err(sevenz_rust2::Error::other)?;
+                .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
             return Ok(true);
         }
         let size = entry.size();
         let (destination, temp, mut output) = prepare_milan_delta_file(root, &relative)
-            .map_err(sevenz_rust2::Error::other)?;
+            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
         let mut limited = reader.take(size.saturating_add(1));
         let written = std::io::copy(&mut limited, &mut output)
-            .map_err(sevenz_rust2::Error::other)?;
+            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
         finish_milan_delta_file(&destination, &temp, output, written, size)
-            .map_err(sevenz_rust2::Error::other)?;
+            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
         Ok(true)
     }).map_err(|e| format!("cannot extract MilanDelta subtree from 7z archive: {e}"))?;
     Ok(())
