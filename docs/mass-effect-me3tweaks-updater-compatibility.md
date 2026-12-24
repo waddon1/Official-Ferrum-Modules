@@ -4,7 +4,7 @@
 
 The Mass Effect Legendary Edition module must reproduce the ME3Tweaks Mod Manager classic mod updater's incremental update behaviour in Rust. This is a compatibility implementation, not a new Ferrum manifest format.
 
-The reference implementation is on the `M3Core` branch of `ME3Tweaks/ME3TweaksModManager`, principally:
+The reference implementation is on the `ModManager-Next` branch of `ME3Tweaks/ME3TweaksModManager`, principally. This branch is the updater reference for Ferrum; do not substitute the `M3Core` default branch or the separate `Milan` installer branch:
 
 - `MassEffectModManagerCore/modmanager/me3tweaks/services/UpdaterService.cs`
 - `MassEffectModManagerCore/modmanager/loaders/ModUpdater.cs`
