@@ -20,12 +20,6 @@ internal static class LinkerPatchMerger
     private const int RequiredFeatureLevel = 10;
     private const string IndexAssetSource = @"..\..\biogame\config\bioengine.ini";
 
-    private sealed record ManifestSource(
-        string Dlc,
-        string ManifestPath,
-        string ManifestRelativePath,
-        string ModName);
-
     private sealed record PendingOriginalValidation(
         string OriginalObject,
         string PatchClassName,
@@ -130,7 +124,9 @@ internal static class LinkerPatchMerger
                 {
                     sourceManifestCount++;
                     var manifestFile = Path.GetFileName(manifestPath);
-                    var manifestRelativePath = ManifestDirectory + "/" + manifestFile;
+                    // Store the same platform-native relative path format as ME3Tweaks'
+                    // LinkerPatchBuildRecord so existing staleness readers compare it correctly.
+                    var manifestRelativePath = Path.Combine(ManifestDirectory, manifestFile);
                     sourceRecords.Add(new
                     {
                         dlc,
