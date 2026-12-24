@@ -102,7 +102,7 @@ fn dispatch(request: Request) -> Response {
                         {"type":"action","id":"check-milanhost-updates","label":"Check MilanHost updates","action":{"method":"mass_effect.milanhost.update.check","params":{"path":{"$input":"milanhost-game-path"}}}},
                         {"type":"action","id":"apply-milanhost-update","label":"Install latest MilanHost","action":{"method":"mass_effect.milanhost.update.apply","params":{"path":{"$input":"milanhost-game-path"}}}}
                     ]
-                }
+                },
             ]
         })),
         "mass_effect.lmp.package.inspect" => {
