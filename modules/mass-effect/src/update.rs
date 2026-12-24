@@ -1450,8 +1450,13 @@ pub fn apply_reviewed_classic_lmp_update(root: &Path) -> Result<serde_json::Valu
         &pending.plan_id,
         true,
     )?;
-    remove_pending_classic_update(root)?;
-    Ok(compact_update_check(&result))
+    let mut response = compact_update_check(&result);
+    if let Err(error) = remove_pending_classic_update(root) {
+        response["cleanup_warning"] = serde_json::Value::String(format!(
+            "The LMP update was applied and verified, but its temporary review record could not be removed: {error}"
+        ));
+    }
+    Ok(response)
 }
 
     #[test]
