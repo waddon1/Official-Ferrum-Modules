@@ -53,6 +53,8 @@ pub struct LmpInstallExecutionResult {
     pub status: String,
     pub installation_root: String,
     pub archive_sha256: String,
+    pub update_code: Option<u32>,
+    pub update_metadata_warning: Option<String>,
     pub mod_name: String,
     pub mod_version: Option<String>,
     pub project_milan_file_count: usize,
@@ -283,6 +285,19 @@ pub fn execute_project_milan_install(
             |_staging_root, _plan| Ok(Vec::new()),
         )?;
 
+    // _metacmm.txt deliberately stores a Nexus update ID, not the ME3Tweaks
+    // classic updater-service code. Persist the real code parsed from the
+    // imported source ModDesc so later updates can use the classic protocol.
+    let update_metadata = crate::update::FerrumLmpInstallMetadata {
+        schema_version: 1,
+        update_code: mod_plan.update_code,
+        mod_name: Some(mod_result.mod_name.clone()),
+        mod_version: mod_result.mod_version.clone().or_else(|| mod_plan.mod_version.clone()),
+        archive_sha256: Some(checked.archive_sha256.clone()),
+    };
+    let update_metadata_warning =
+        crate::update::write_ferrum_lmp_install_metadata(&commit.target, &update_metadata).err();
+
     let mut lmp_tracked_paths = plan.final_files.iter()
         .map(|file| file.filename.replace('\\', "/"))
         .chain(mod_result.mod_outputs.iter().map(|path| path.replace('\\', "/")))
@@ -306,6 +321,8 @@ pub fn execute_project_milan_install(
         status: "installed".into(),
         installation_root: commit.target.display().to_string(),
         archive_sha256: checked.archive_sha256,
+        update_code: mod_plan.update_code,
+        update_metadata_warning,
         mod_name: mod_result.mod_name,
         mod_version: mod_result.mod_version,
         project_milan_file_count: mod_result.installed_file_count,
