@@ -247,7 +247,19 @@ jobs:
             module["versions"].append(entry)
           else:
             existing.update(entry)
-          module["versions"].sort(key=lambda item: tuple(int(part) if part.isdigit() else part for part in item["version"].replace("-", ".").split(".")), reverse=True)
+          def version_key(value):
+              # Keep numeric and textual identifiers comparable, and place a
+              # stable release above its prereleases (for example 1.2.0 > 1.2.0-rc.1).
+              main, _, prerelease = value.partition("-")
+              main = main.split("+", 1)[0]
+              core = tuple(int(part) for part in main.split(".") if part.isdigit())
+              prerelease_key = tuple(
+                  (0, int(part)) if part.isdigit() else (1, part.lower())
+                  for part in prerelease.split(".")
+              ) if prerelease else ()
+              return (core, 1 if not prerelease else 0, prerelease_key)
+
+          module["versions"].sort(key=lambda item: version_key(item["version"]), reverse=True)
           pathlib.Path(path).write_text(json.dumps(catalogue, indent=2) + "\n")
           PY
           cd "$RUNNER_TEMP/catalogue"
