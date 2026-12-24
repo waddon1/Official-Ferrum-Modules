@@ -89,7 +89,7 @@ fn dispatch(request: Request) -> Response {
                     "title": "LMP Updates",
                     "nodes": [
                         {"type":"text","id":"update-intro","text":"Check the classic ME3Tweaks incremental updater. Review the proposed file changes before approving an update."},
-                        {"type":"folder_picker","id":"update-path","label":"LMP mod directory","placeholder":"Select the installed mod directory containing ModDesc.ini"},
+                        {"type":"folder_picker","id":"update-path","label":"LMP mod directory","placeholder":"Select the installed LMP root (ModDesc.ini or ME3Tweaks _metacmm.txt metadata)"},
                         {"type":"action","id":"check-updates","label":"Check for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}}
                     ]
                 },
