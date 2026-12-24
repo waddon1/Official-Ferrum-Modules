@@ -106,13 +106,20 @@ The public [Legendary Edition Multiplayer Nexus page](https://www.nexusmods.com/
 
 ## Current Ferrum implementation status
 
-The existing `modules/mass-effect/src/update.rs` implementation has been replaced with the upstream XML/MD5/LZMA workflow. The current reference extractor handles straightforward job file lists, custom-DLC source directories, additional deployment files/folders and banner images. Unsupported alternate, texture, headmorph and other complex ModDesc constructs deliberately fall back to a full directory inventory; those cases still need parity fixtures and may require additional reference extraction.
+The Rust implementation is wired into the Mass Effect module RPC and its LMP Updates UI. It implements the classic update-check request, XML manifest parsing, MD5 inventory, local-content reuse, four concurrent compressed downloads, LZMA decoding, compressed and decompressed hash/size verification, .NET file timestamps, reviewed-plan fingerprints, staged writes, obsolete-file handling, post-apply manifest verification and rollback. A completed update also returns the manifest's full managed path set to Ferrum Core for the LMP installation receipt.
 
-The next implementation milestone is a Rust compatibility layer with fixture-based tests for:
+The installed LMP version and classic update code are read from the deployed `_metacmm.txt` metadata when the original ModDesc is not present at the root. MilanHost is updated through a separate official GitHub release check and versioned ASI path; it is not coupled to the LMP manifest update operation.
 
-1. The exact update-check request and XML response parsing.
-2. MD5 inventory and local file reuse.
-3. Upstream LZMA payload decoding and both MD5/size checks.
-4. Four-way incremental downloads and byte-accurate progress.
-5. Staged application, obsolete-file handling and rollback.
-6. End-to-end parity against real, redistributable LMP updater fixtures.
+The reference extractor handles straightforward job file lists, custom-DLC source directories, additional deployment files/folders and banner images. Unsupported alternate, texture, headmorph and other complex ModDesc constructs deliberately fall back to a full directory inventory rather than guessing at ownership.
+
+## Remaining production verification
+
+The implementation has deterministic unit coverage for XML parsing, MD5, LZMA-alone payload decoding, local reuse, version comparison, reviewed-plan invalidation inputs, rollback, and tracking-path output. The following require external fixtures or a real installation and cannot be established from synthetic tests alone:
+
+1. Compare a captured, redistributable ME3Tweaks LMP manifest and payload set against the reference client, including renamed files and blacklisted-file deletion.
+2. Run a complete LMP version transition (the 1.0.36-to-1.1 delta is the documented first target) and verify the resulting file set in-game.
+3. Exercise a failed download and failed file replacement against a disposable LMP copy, confirming rollback leaves the original tree intact.
+4. Verify that the live ME3Tweaks update service still serves the required update code and payloads.
+5. Verify the independent MilanHost update against the current official release metadata and a real ASI installation.
+
+Do not describe the updater as end-to-end tested until those external checks pass.
