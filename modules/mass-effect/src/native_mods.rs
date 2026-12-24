@@ -76,6 +76,203 @@ pub fn install_milan_host_asi_and_vc145(staging_root: &Path) -> Result<Vec<Strin
     Ok(installed)
 }
 
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MilanHostUpdateCheck {
+    pub status: String,
+    pub installed_version: Option<String>,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub installed_sha256: Option<String>,
+    pub latest_sha256: String,
+    pub release_url: String,
+    pub asset_name: String,
+    pub explanation: String,
+}
+
+struct MilanHostReleaseAsset {
+    version: String,
+    release_url: String,
+    asset_name: String,
+    download_url: String,
+    sha256: String,
+}
+
+const MILAN_HOST_LATEST_API: &str =
+    "https://api.github.com/repos/ME3Tweaks/MilanClientServer/releases/latest";
+const MILAN_HOST_ASI_DIR: &str = "Binaries/Win64/ASI";
+const MILAN_HOST_PREFIX: &str = "LMPMilanHost-v";
+
+fn fetch_latest_milan_host(client: &Client) -> Result<MilanHostReleaseAsset, String> {
+    let response = client.get(MILAN_HOST_LATEST_API)
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .map_err(|e| format!("cannot query the official MilanHost release: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("official MilanHost release query failed: {e}"))?;
+    let body = response.text()
+        .map_err(|e| format!("cannot read official MilanHost release metadata: {e}"))?;
+    let release: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|e| format!("official MilanHost release metadata is invalid JSON: {e}"))?;
+    if release.get("draft").and_then(serde_json::Value::as_bool).unwrap_or(true)
+        || release.get("prerelease").and_then(serde_json::Value::as_bool).unwrap_or(true) {
+        return Err("the latest MilanHost release is a draft or prerelease".into());
+    }
+    let tag = release.get("tag_name").and_then(serde_json::Value::as_str)
+        .ok_or("official MilanHost release has no tag name")?;
+    let version = tag.strip_prefix("MilanHost-v")
+        .ok_or_else(|| format!("unexpected official MilanHost release tag: {tag}"))?;
+    if version.is_empty() || !version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())) {
+        return Err(format!("invalid MilanHost version in release tag: {tag}"));
+    }
+    let release_url = release.get("html_url").and_then(serde_json::Value::as_str)
+        .ok_or("official MilanHost release has no web URL")?.to_owned();
+    let assets = release.get("assets").and_then(serde_json::Value::as_array)
+        .ok_or("official MilanHost release has no asset list")?;
+    let asset = assets.iter().find(|asset| {
+        asset.get("name").and_then(serde_json::Value::as_str)
+            .is_some_and(|name| name == format!("{MILAN_HOST_PREFIX}{version}.asi"))
+    }).ok_or_else(|| format!("official MilanHost release {tag} has no matching ASI asset"))?;
+    let asset_name = asset.get("name").and_then(serde_json::Value::as_str)
+        .ok_or("official MilanHost ASI asset has no name")?.to_owned();
+    let download_url = asset.get("browser_download_url").and_then(serde_json::Value::as_str)
+        .ok_or("official MilanHost ASI asset has no download URL")?.to_owned();
+    let digest = asset.get("digest").and_then(serde_json::Value::as_str)
+        .ok_or("official MilanHost ASI asset has no published digest")?;
+    let sha256 = digest.strip_prefix("sha256:")
+        .ok_or("official MilanHost asset digest is not SHA-256")?.to_ascii_lowercase();
+    if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("official MilanHost asset contains an invalid SHA-256 digest".into());
+    }
+    Ok(MilanHostReleaseAsset { version: version.to_owned(), release_url, asset_name, download_url, sha256 })
+}
+
+fn compare_numeric_versions(left: &str, right: &str) -> std::cmp::Ordering {
+    let mut a = left.split('.').map(|part| part.parse::<u64>().unwrap_or(0));
+    let mut b = right.split('.').map(|part| part.parse::<u64>().unwrap_or(0));
+    loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) if x != y => return x.cmp(&y),
+            (Some(_), Some(_)) => continue,
+            (Some(x), None) if x != 0 => return x.cmp(&0),
+            (None, Some(y)) if y != 0 => return 0u64.cmp(&y),
+            (None, None) => return std::cmp::Ordering::Equal,
+            _ => continue,
+        }
+    }
+}
+
+fn inspect_installed_milan_host(root: &Path) -> Result<(Option<String>, Option<String>), String> {
+    let asi_dir = root.join(MILAN_HOST_ASI_DIR);
+    let metadata = match fs::symlink_metadata(&asi_dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
+        Err(error) => return Err(format!("cannot inspect MilanHost ASI directory: {error}")),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("MilanHost ASI directory must be a real directory, not a symlink".into());
+    }
+    let mut installed: Option<(String, PathBuf)> = None;
+    for entry in fs::read_dir(&asi_dir).map_err(|e| format!("cannot enumerate MilanHost ASI directory: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = name.strip_prefix(MILAN_HOST_PREFIX).and_then(|v| v.strip_suffix(".asi")) else { continue; };
+        if version.is_empty() || !version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())) { continue; }
+        let metadata = entry.file_type().map_err(|e| e.to_string())?;
+        if metadata.is_symlink() || !metadata.is_file() {
+            return Err(format!("refusing to inspect a non-regular managed MilanHost file: {name}"));
+        }
+        if installed.as_ref().is_none_or(|(current, _)| compare_numeric_versions(version, current).is_gt()) {
+            installed = Some((version.to_owned(), entry.path()));
+        }
+    }
+    if let Some((version, path)) = installed {
+        let bytes = fs::read(&path).map_err(|e| format!("cannot read installed MilanHost {}: {e}", path.display()))?;
+        Ok((Some(version), Some(format!("{:x}", Sha256::digest(&bytes)))))
+    } else {
+        Ok((None, None))
+    }
+}
+
+/// Read-only check against the official ME3Tweaks GitHub release and the
+/// versioned MilanHost ASI installed in the selected LMP game root.
+pub fn check_milan_host_update(game_root: &Path) -> Result<MilanHostUpdateCheck, String> {
+    let root = game_root.canonicalize()
+        .map_err(|e| format!("cannot resolve selected LMP game directory: {e}"))?;
+    if !root.is_dir() { return Err("selected LMP game path is not a directory".into()); }
+    let (installed_version, installed_sha256) = inspect_installed_milan_host(&root)?;
+    let client = download_client()?;
+    let latest = fetch_latest_milan_host(&client)?;
+    let same_version_hash_changed = installed_version.as_deref() == Some(latest.version.as_str())
+        && installed_sha256.as_deref() != Some(latest.sha256.as_str());
+    let update_available = installed_version.as_deref().is_none_or(|version| {
+        compare_numeric_versions(version, &latest.version).is_lt()
+    }) || same_version_hash_changed;
+    let status = if installed_version.is_none() { "missing" }
+        else if update_available { "update_available" } else { "up_to_date" };
+    let explanation = if installed_version.is_none() {
+        "No managed versioned MilanHost ASI was found. The official release can be installed.".into()
+    } else if same_version_hash_changed {
+        "The installed MilanHost version matches the latest tag but its SHA-256 differs. A verified replacement is available.".into()
+    } else if update_available {
+        "A newer official MilanHost release is available.".into()
+    } else {
+        "The installed MilanHost version matches the latest official release.".into()
+    };
+    Ok(MilanHostUpdateCheck {
+        status: status.into(), installed_version, latest_version: latest.version,
+        update_available, installed_sha256, latest_sha256: latest.sha256,
+        release_url: latest.release_url, asset_name: latest.asset_name, explanation,
+    })
+}
+
+/// Install the latest official MilanHost ASI into an existing LMP game root.
+/// The new file is downloaded and hash-verified before any older Ferrum-managed
+/// version is removed. Other ASI files and the VC runtime are left untouched.
+pub fn apply_milan_host_update(game_root: &Path) -> Result<MilanHostUpdateCheck, String> {
+    let root = game_root.canonicalize()
+        .map_err(|e| format!("cannot resolve selected LMP game directory: {e}"))?;
+    if !root.is_dir() { return Err("selected LMP game path is not a directory".into()); }
+    let client = download_client()?;
+    let latest = fetch_latest_milan_host(&client)?;
+    let (installed_version, installed_sha256) = inspect_installed_milan_host(&root)?;
+    let needs_update = installed_version.as_deref().is_none_or(|version| {
+        compare_numeric_versions(version, &latest.version).is_lt()
+    }) || (installed_version.as_deref() == Some(latest.version.as_str())
+        && installed_sha256.as_deref() != Some(latest.sha256.as_str()));
+    if !needs_update {
+        return Ok(MilanHostUpdateCheck {
+            status: "up_to_date".into(), installed_version, latest_version: latest.version,
+            update_available: false, installed_sha256, latest_sha256: latest.sha256,
+            release_url: latest.release_url, asset_name: latest.asset_name,
+            explanation: "MilanHost is already at the latest verified official version.".into(),
+        });
+    }
+    let bytes = download_verified(&client, &latest.download_url, &latest.sha256, MAX_ASSET_BYTES)?;
+    let asi_dir = ensure_directory(&root, MILAN_HOST_ASI_DIR)?;
+    write_asset(&root, &format!("{MILAN_HOST_ASI_DIR}/{}", latest.asset_name), &bytes)?;
+    for entry in fs::read_dir(&asi_dir).map_err(|e| format!("cannot enumerate MilanHost ASI directory after update: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name == latest.asset_name { continue; }
+        if name.starts_with(MILAN_HOST_PREFIX) && name.ends_with(".asi") {
+            let metadata = entry.file_type().map_err(|e| e.to_string())?;
+            if metadata.is_symlink() || !metadata.is_file() {
+                return Err(format!("refusing to remove a non-regular managed MilanHost file: {name}"));
+            }
+            fs::remove_file(entry.path()).map_err(|e| format!("updated MilanHost, but could not remove old managed version {name}: {e}"))?;
+        }
+    }
+    Ok(MilanHostUpdateCheck {
+        status: "updated".into(), installed_version: Some(latest.version.clone()),
+        latest_version: latest.version, update_available: false,
+        installed_sha256: Some(format!("{:x}", Sha256::digest(&bytes))),
+        latest_sha256: latest.sha256, release_url: latest.release_url,
+        asset_name: latest.asset_name,
+        explanation: "The latest official MilanHost ASI was SHA-256 verified and installed. Other ASI plugins and VC runtime files were not changed.".into(),
+    })
+}
+
 fn canonical_staging_root(staging_root: &Path) -> Result<PathBuf, String> {
     let root = staging_root.canonicalize()
         .map_err(|e| format!("cannot resolve staged LMP target for native support: {e}"))?;
