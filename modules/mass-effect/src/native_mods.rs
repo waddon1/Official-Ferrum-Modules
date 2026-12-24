@@ -542,7 +542,7 @@ fn remove_old_milan_launcher_asis(asi_dir: &Path, keep_name: &str) -> Result<Vec
 /// Legendary Edition Launcher target. The ASI manager installs these items
 /// into Launcher/, not into the LMP game's Binaries/Win64 directory:
 /// Bink proxy + original DLL, VC145 runtime, and Launcher/ASI/*.asi.
-pub fn install_milan_launcher_support(launcher_root: &Path) -> Result<Vec<String>, String> {
+pub fn validate_milan_launcher_target(launcher_root: &Path) -> Result<PathBuf, String> {
     let root = launcher_root.canonicalize()
         .map_err(|e| format!("cannot resolve Legendary Edition Launcher directory: {e}"))?;
     let metadata = fs::symlink_metadata(&root)
@@ -565,6 +565,11 @@ pub fn install_milan_launcher_support(launcher_root: &Path) -> Result<Vec<String
             return Err(format!("Legendary Edition Launcher requirement is not a regular file: {relative}"));
         }
     }
+    Ok(root)
+}
+
+pub fn install_milan_launcher_support(launcher_root: &Path) -> Result<Vec<String>, String> {
+    let root = validate_milan_launcher_target(launcher_root)?;
     ensure_directory(&root, "ASI")?;
     let client = download_client()?;
     let launcher_asi = fetch_latest_milan_launcher(&client)?;
