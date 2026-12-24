@@ -74,7 +74,7 @@ pub fn needs_merge(staging_root: &Path) -> Result<bool, String> {
                 return Err(format!("linker patch manifest tree contains a symbolic link: {}", path.display()));
             }
             if metadata.is_file()
-                && path.extension().is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("m3lp"))
+                && path.extension().is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case(LINKER_PATCH_MANIFEST_EXTENSION.trim_start_matches('.')))
             {
                 return Ok(true);
             }
