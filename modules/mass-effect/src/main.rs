@@ -324,7 +324,8 @@ fn dispatch(request: Request) -> Response {
                     response["fme_installation_queries"] = json!([{
                         "component_id": "milanhost",
                         "installation_root": root.display().to_string(),
-                        "observed_version": result.installed_version
+                        "observed_version": result.installed_version,
+                        "tracked_paths": [format!("Binaries/Win64/ASI/LMPMilanHost-v{}.asi", result.installed_version.as_deref().unwrap_or(""))]
                     }]);
                     success(request.id, response)
                 }
@@ -345,7 +346,8 @@ fn dispatch(request: Request) -> Response {
                                 "component_id": "milanhost",
                                 "installation_root": root.display().to_string(),
                                 "version": version,
-                                "source": "ferrum_milanhost_updater"
+                                "source": "ferrum_milanhost_updater",
+                                "tracked_paths": [format!("Binaries/Win64/ASI/LMPMilanHost-v{version}.asi")]
                             }]);
                         }
                     }
