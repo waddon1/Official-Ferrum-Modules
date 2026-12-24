@@ -182,8 +182,8 @@ pub fn preflight_project_milan_install(
         return Err("combined LMP archive contains no supported Project Milan Launcher Content files".into());
     }
 
-    let launcher_root = game_root.parent()
-        .ok_or("selected LE3 game root has no sibling Legendary Edition Launcher directory")?
+    let launcher_root = target_root.parent()
+        .ok_or("selected LMP target has no sibling Legendary Edition Launcher directory")?
         .join("Launcher");
     crate::native_mods::validate_milan_launcher_target(&launcher_root)?;
 
