@@ -109,8 +109,9 @@ jobs:
         shell: bash
         run: |
           curl --fail --location --retry 3 "https://codeload.github.com/waddon1/Official-Ferrum-Modules/tar.gz/${GITHUB_SHA}" --output "${RUNNER_TEMP}/ferrum-modules.tar.gz"
+          RUNNER_TEMP_UNIX="$(cygpath -u "$RUNNER_TEMP")"
           mkdir source
-          tar -xzf "${RUNNER_TEMP}/ferrum-modules.tar.gz" -C source --strip-components=1
+          tar -xzf "$RUNNER_TEMP_UNIX/ferrum-modules.tar.gz" -C source --strip-components=1
           cp -a source/. .
       - uses: actions/setup-dotnet@v4
         with:
