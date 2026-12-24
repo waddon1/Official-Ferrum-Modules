@@ -393,8 +393,13 @@ fn extract_vc145_runtime_into(
     destination_directory: &str,
     archive_bytes: &[u8],
 ) -> Result<Vec<String>, String> {
-    let destination_directory = crate::validate_relative_path(destination_directory)?;
-    ensure_directory(root, &destination_directory.to_string_lossy())?;
+    let destination_directory = if destination_directory.trim().is_empty() || destination_directory == "." {
+        None
+    } else {
+        let relative = crate::validate_relative_path(destination_directory)?;
+        ensure_directory(root, &relative.to_string_lossy())?;
+        Some(relative)
+    };
     let mut archive = ZipArchive::new(Cursor::new(archive_bytes))
         .map_err(|e| format!("cannot open verified VC145 runtime ZIP: {e}"))?;
     if archive.len() > MAX_VC145_ENTRIES {
@@ -426,7 +431,9 @@ fn extract_vc145_runtime_into(
         if bytes.len() as u64 != entry.size() {
             return Err(format!("VC145 runtime file size mismatch: {}", entry.name()));
         }
-        let destination = format!("{}/{}", destination_directory.to_string_lossy(), safe.to_string_lossy());
+        let destination = destination_directory.as_ref()
+            .map(|directory| format!("{}/{}", directory.to_string_lossy(), safe.to_string_lossy()))
+            .unwrap_or_else(|| safe.to_string_lossy().into_owned());
         write_asset(root, &destination, &bytes)?;
         installed.push(destination);
     }
@@ -546,6 +553,26 @@ pub fn install_milan_launcher_support(launcher_root: &Path) -> Result<Vec<String
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn extracts_vc145_runtime_into_launcher_root() {
+        let root = std::env::temp_dir().join(format!("ferrum-vc145-launcher-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let mut archive_bytes = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut archive_bytes);
+            writer.start_file("vcruntime140.dll", zip::write::FileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut writer, b"vc-runtime").unwrap();
+            writer.finish().unwrap();
+        }
+
+        let installed = extract_vc145_runtime_into(&root, ".", archive_bytes.get_ref()).unwrap();
+        assert_eq!(installed, vec!["vcruntime140.dll"]);
+        assert_eq!(fs::read(root.join("vcruntime140.dll")).unwrap(), b"vc-runtime");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     use super::*;
 
     #[test]
