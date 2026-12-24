@@ -27,6 +27,9 @@ pub struct LmpInstallPreflight {
     pub archive_sha256: String,
     pub mod_name: String,
     pub mod_version: Option<String>,
+    pub launcher_mod_name: String,
+    pub launcher_mod_version: Option<String>,
+    pub launcher_mod_file_count: usize,
     pub copied_file_count: usize,
     pub retained_source_file_count: usize,
     pub delta_file_count: usize,
@@ -174,6 +177,15 @@ pub fn preflight_project_milan_install(
     if mod_plan.files.is_empty() || mod_plan.mod_outputs.is_empty() {
         return Err("selected archive contains no supported Project Milan ModInstaller outputs".into());
     }
+    let launcher_mod_plan = crate::archive::inspect_project_milan_launcher_mod_archive(&archive_path)?;
+    if launcher_mod_plan.files.is_empty() {
+        return Err("combined LMP archive contains no supported Project Milan Launcher Content files".into());
+    }
+
+    let launcher_root = game_root.parent()
+        .ok_or("selected LE3 game root has no sibling Legendary Edition Launcher directory")?
+        .join("Launcher");
+    crate::native_mods::validate_milan_launcher_target(&launcher_root)?;
 
     let workspace = std::env::temp_dir().join(format!(
         "ferrum-lmp-preflight-{}-{}",
@@ -251,6 +263,9 @@ pub fn preflight_project_milan_install(
             archive_sha256: archive_sha256.clone(),
             mod_name: mod_plan.mod_name,
             mod_version: mod_plan.mod_version,
+            launcher_mod_name: launcher_mod_plan.mod_name,
+            launcher_mod_version: launcher_mod_plan.mod_version,
+            launcher_mod_file_count: launcher_mod_plan.files.len(),
             copied_file_count: resolved.copies.len(),
             retained_source_file_count: resolved.left_in_source.len(),
             delta_file_count: plan.delta_operations.len(),
@@ -262,7 +277,7 @@ pub fn preflight_project_milan_install(
             unavailable_languages: resolved.unavailable_languages,
             missing_optional_localizations: copy_plan.missing_optional_localizations,
             skipped_drm_files: copy_plan.skipped_drm_files,
-            explanation: "All required inputs, upstream manifests, vanilla source files, ModInstaller outputs and slash dependencies passed read-only preflight. The Install LMP action is available and repeats these checks before staging. Runtime availability is checked at execution time; discovered linker-patch manifests are validated and merged through the bundled LEC bridge before final verification. No game files were changed.".into(),
+            explanation: "All required inputs, upstream manifests, vanilla source files, the LMP ModInstaller outputs, the companion LELAUNCHER ModDesc outputs, the six required launcher files and slash dependencies passed read-only preflight. Install LMP will deploy the LMP game and launcher mod to separate targets, then install MilanHost and Milan Launcher native support. No game files were changed.".into(),
         })
     })();
 
