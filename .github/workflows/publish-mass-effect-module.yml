@@ -121,7 +121,7 @@ jobs:
           CURRENT="$RUNNER_TEMP/catalogue-current.json"
           UPDATED="$RUNNER_TEMP/catalogue-updated.json"
           PAYLOAD="$RUNNER_TEMP/catalogue-payload.json"
-          gh api "$API" -f ref=Mass-Effect-Module > "$CURRENT"
+          gh api -X GET "$API" -f ref=Mass-Effect-Module > "$CURRENT"
           python3 - "$CURRENT" "$UPDATED" "$MODULE_VERSION" "$GITHUB_REPOSITORY" "$TAG" <<'PY'
           import base64, json, pathlib, sys
           current_path, output_path, version, repository, tag = sys.argv[1:]
