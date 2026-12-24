@@ -104,6 +104,18 @@ The reference code is a compatibility specification, not proof that every legacy
 
 The public [Legendary Edition Multiplayer Nexus page](https://www.nexusmods.com/masseffectlegendaryedition/mods/2009?tab=files) currently lists LMP 1.1 and a separate 1.0.36-to-1.1 delta update intended for ME3Tweaks Mod Manager 10.0.5 or newer. Use that version transition as the first real-world parity test. The public listing does not expose the installed ModDesc update code or the live updater XML/payload fixtures, so a local LMP ModDesc and a real update response are still required before claiming end-to-end compatibility.
 
+## Deployed game-root ownership safety
+
+A deployed LMP installation is a standalone LE3 game root, not the isolated source-mod folder used by the classic ModManager updater. The root is detected through `BioGame/DLC/*/_metacmm.txt`; its `SOURCEMODDESC` points to an external source descriptor that is not present at the game root. In this layout, Ferrum cannot safely infer ownership of every file in the tree.
+
+For that deployment layout, Ferrum therefore:
+- Updates and verifies only paths explicitly present in the upstream source-file manifest.
+- Applies explicit `blacklistedfile` removals after showing them in the reviewed plan.
+- Preserves all other game files, including vanilla LE3 content, Bink loader/runtime files and unrelated ASI plugins.
+- Does not infer that every file absent from the server manifest is obsolete.
+
+The classic full-directory obsolete-file calculation is retained only when the selected root is a self-contained mod directory with its own root-level `ModDesc.ini`. A full `force=true` check is available in the UI to hash manifest paths and generate a repair plan even when the version number is already current.
+
 ## Current Ferrum implementation status
 
 The Rust implementation is wired into the Mass Effect module RPC and its LMP Updates UI. It implements the classic update-check request, XML manifest parsing, MD5 inventory, local-content reuse, four concurrent compressed downloads, LZMA decoding, compressed and decompressed hash/size verification, .NET file timestamps, reviewed-plan fingerprints, staged writes, obsolete-file handling, post-apply manifest verification and rollback. A completed update also returns the manifest's full managed path set to Ferrum Core for the LMP installation receipt.
