@@ -470,6 +470,7 @@ fn main() {
             "mass_effect.install.discover_steam".into(),
             "mass_effect.lmp.inspect".into(),
             "mass_effect.lmp.discover".into(),
+            "mass_effect.update.inspect".into(),
             "mass_effect.lmp.package.inspect".into(),
             "mass_effect.lmp.package.import".into(),
             "mass_effect.lmp.package.list".into(),
