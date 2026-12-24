@@ -43,7 +43,7 @@ This is not yet a user-accessible fresh installer. The module protocol does not 
 
 ## Independent MilanHost updater
 
-MilanHost is a required component of a fresh LMP installation, but its lifecycle is independent from the LMP installation and updater. The fresh-install pipeline stages the official, SHA-256-verified MilanHost ASI and its required ASI-loading dependencies. That initial installation does not constitute an updater.
+MilanHost is a required component of a fresh LMP installation and must also have an updater that can operate independently of LMP updates. The fresh-install pipeline stages the official, SHA-256-verified MilanHost ASI and its required ASI-loading dependencies. That initial installation does not constitute an updater.
 
 A dedicated MilanHost updater is required alongside the ME3Tweaks-compatible LMP updater:
 
@@ -51,10 +51,10 @@ A dedicated MilanHost updater is required alongside the ME3Tweaks-compatible LMP
 - Track the installed MilanHost version separately from the installed LMP version.
 - Download and SHA-256 verify the correct official release asset before staging it.
 - Update or roll back the MilanHost ASI without reinstalling, modifying, or changing the version of LMP.
-- Never silently downgrade, replace, or update MilanHost as a side effect of an LMP update.
+- An LMP update is allowed to update or replace the installed MilanHost version as part of the LMP update. This is intentional and must not be treated as a conflict with MilanHost's independent updater.
 - Keep separate update status, release information, and user-triggered update actions in the LMP management interface.
 
-The initial LMP installation installs the required MilanHost version. Subsequent MilanHost updates are independently selectable and must not require an LMP update. Likewise, an LMP update must preserve the currently installed MilanHost version unless the user explicitly chooses to update MilanHost separately.
+The initial LMP installation installs the required MilanHost version. After installation, users must be able to update MilanHost separately without updating or modifying LMP. LMP updates may also update or overwrite MilanHost as part of the LMP update process; the independent updater exists so MilanHost can receive updates between LMP releases, not to prevent LMP updates from replacing it.
 
 This updater is planned; it is not implemented by the current LMP updater.
 
