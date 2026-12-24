@@ -627,6 +627,14 @@ mod tests {
             && node["action"]["params"]["path"]["$input"] == "update-path"));
         assert!(update_nodes.iter().any(|node| node["type"] == "status"
             && node["id"] == "ordered-updates-result" && node["key"] == "check-updates"));
+        assert!(update_nodes.iter().any(|node| node["type"] == "text_input"
+            && node["id"] == "nexus-api-key" && node["secret"] == true));
+        assert!(update_nodes.iter().any(|node| node["id"] == "download-updates"
+            && node["action"]["method"] == "mass_effect.update.chain.download"
+            && node["action"]["params"]["path"]["$input"] == "update-path"
+            && node["action"]["params"]["api_key"]["$input"] == "nexus-api-key"));
+        assert!(update_nodes.iter().any(|node| node["type"] == "status"
+            && node["id"] == "download-updates-result" && node["key"] == "download-updates"));
         let install_nodes = contribution["screens"][1]["nodes"][0]["children"].as_array().unwrap();
         assert_eq!(contribution["screens"][1]["nodes"][0]["type"], "group");
         assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));
