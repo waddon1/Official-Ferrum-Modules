@@ -814,6 +814,16 @@ fn verify_installed_manifest(
 ) -> Result<(), String> {
     for server in &manifest.files {
         let target = checked_target(root, &server.path)?;
+        match fs::symlink_metadata(&target) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("post-update verification failed: expected file is missing: {}", server.path));
+            }
+            Err(error) => return Err(format!("post-update verification failed for {}: {error}", server.path)),
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(format!("post-update verification failed: expected a regular file: {}", server.path));
+            }
+            Ok(_) => {}
+        }
         let (actual_md5, actual_size) = md5_file(&target)
             .map_err(|error| format!("post-update verification failed for {}: {error}", server.path))?;
         if actual_size != server.size {
@@ -1056,7 +1066,7 @@ mod tests {
         assert!(verify_installed_manifest(&root, &manifest, &["BioGame/unowned-vanilla-file.pcc".into()])
             .unwrap_err().contains("obsolete managed file remains"));
         fs::remove_file(root.join("BioGame/unowned-vanilla-file.pcc")).unwrap();
-        fs::write(root.join("BioGame/test.bin"), b"wrong").unwrap();
+        fs::write(root.join("BioGame/test.bin"), b"xyz").unwrap();
         assert!(verify_installed_manifest(&root, &manifest, &[]).unwrap_err().contains("MD5 mismatch"));
         fs::remove_file(root.join("BioGame/test.bin")).unwrap();
         assert!(verify_installed_manifest(&root, &manifest, &[]).unwrap_err().contains("missing"));
