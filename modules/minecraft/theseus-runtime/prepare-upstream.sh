@@ -155,6 +155,38 @@ PY
 grep -Fq 'Previously configured Theseus directory' "$DIRS_SOURCE"
 grep -Fq 'Falling back to the current Theseus app directory' "$DIRS_SOURCE"
 
+python3 - "$API_SOURCE/minecraft_auth.rs" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+needle = """/// Classifies why signing in to Microsoft failed"""
+wrapper = """/// Return a short-lived Minecraft launch session from the same account
+/// database Theseus uses for instances. Never expose the refresh token.
+pub async fn launch_session() -> crate::Result<Option<serde_json::Value>> {
+    let state = State::get().await?;
+    let Some(credentials) =
+        Credentials::get_default_credential(&state.pool).await?
+    else {
+        return Ok(None);
+    };
+
+    Ok(Some(serde_json::json!({
+        "username": credentials.offline_profile.name,
+        "uuid": credentials.offline_profile.id,
+        "access_token": credentials.access_token
+    })))
+}
+
+"""
+if source.count(needle) != 1:
+    raise SystemExit("Could not uniquely locate the Theseus Minecraft auth API insertion point")
+if "pub async fn launch_session()" not in source:
+    source = source.replace(needle, wrapper + needle, 1)
+path.write_text(source)
+PY
+
 python3 "$SCRIPT_DIR/remove-telemetry.py" "$UPSTREAM_DIR"
 
 STATE_SOURCE="$UPSTREAM_DIR/packages/app-lib/src/state/mod.rs"
