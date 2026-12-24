@@ -618,7 +618,7 @@ mod tests {
         fs::create_dir_all(&dlc).unwrap();
         fs::write(root.join("Binaries/Win64/MassEffectMultiplayer.exe"), b"test executable").unwrap();
         fs::write(dlc.join("_metacmm.txt"),
-            "Legendary Edition Multiplayer\\n1.0.36\\n143\\n\\n[MDFEATURELEVEL]10\\n[SOURCEMODDESC]LMP\\\\Legendary Edition Multiplayer\\\\moddesc.ini\\n[NEXUSUPDATECODE]2009\\n").unwrap();
+            "Legendary Edition Multiplayer\n1.0.36\n143\n\n[MDFEATURELEVEL]10\n[SOURCEMODDESC]LMP\\\\Legendary Edition Multiplayer\\\\moddesc.ini\n[NEXUSUPDATECODE]2009\n").unwrap();
 
         let result = inspect_lmp_install(&root).unwrap();
         assert_eq!(result.status, "recognized");
