@@ -6,7 +6,7 @@ on:
       version:
         description: Must match modules/mass-effect/Cargo.toml and module.json
         required: true
-        default: "0.1.5"
+        default: ""
 
 permissions:
   contents: write
@@ -63,6 +63,9 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          if [[ -z "$MODULE_VERSION" ]]; then
+            MODULE_VERSION="$(python3 -c 'import pathlib,tomllib; print(tomllib.loads(pathlib.Path("modules/mass-effect/Cargo.toml").read_text())["package"]["version"])')"
+          fi
           if [[ ! "$MODULE_VERSION" =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}$ ]]; then
             echo "Invalid module version: $MODULE_VERSION" >&2
             exit 1
@@ -109,6 +112,7 @@ jobs:
           pathlib.Path(path).write_text(json.dumps(release, indent=2) + "\n")
           PY
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$MODULE_VERSION" >> "$GITHUB_OUTPUT"
           echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
 
       - name: Create immutable GitHub release assets
@@ -127,7 +131,7 @@ jobs:
       - name: Publish the build in the official module catalogue
         env:
           GH_TOKEN: ${{ github.token }}
-          MODULE_VERSION: ${{ inputs.version }}
+          MODULE_VERSION: ${{ steps.package.outputs.version }}
           TAG: ${{ steps.package.outputs.tag }}
         run: |
           set -euo pipefail
