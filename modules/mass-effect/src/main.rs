@@ -116,6 +116,10 @@ fn dispatch(request: Request) -> Response {
                     "mod_version": result.mod_version,
                     "project_milan_file_count": result.project_milan_file_count,
                     "mod_output_count": result.mod_output_count,
+                    "launcher_mod_version": result.launcher_mod_version,
+                    "launcher_mod_tracked_paths": result.launcher_mod_tracked_paths,
+                    "launcher_mod_backup": result.launcher_mod_backup,
+                    "launcher_mod_warning": result.launcher_mod_warning,
                     "launcher_support_files": result.launcher_support_files,
                     "launcher_support_warning": result.launcher_support_warning,
                     "proton_tool": result.proton_tool,
@@ -136,6 +140,13 @@ fn dispatch(request: Request) -> Response {
                             "version": result.milanhost_version,
                             "source": "ferrum_project_milan_fresh_installer",
                             "tracked_paths": result.milanhost_tracked_paths
+                        },
+                        {
+                            "component_id": "milan-launcher",
+                            "installation_root": result.installation_root,
+                            "version": result.launcher_mod_version,
+                            "source": "ferrum_project_milan_launcher_mod",
+                            "tracked_paths": result.launcher_mod_tracked_paths
                         }
                     ]
                 })),
@@ -171,7 +182,7 @@ fn dispatch(request: Request) -> Response {
                     "title": "Install LMP",
                     "nodes": [
                         {"type":"group","id":"lmp-installation-workflow","label":"LMP package installation","children":[
-                        {"type":"text","id":"lmp-install-intro","text":"Select the full main LMP archive (not a delta update), your original LE3 game directory, and a separate empty LMP destination. Ferrum can inspect and import the archive, then run a read-only install preflight that verifies upstream manifests, vanilla source files, ModInstaller mappings and slash dependencies. Preflight does not modify the game. Choose Install LMP to repeat all checks and run the transactional installer. The original LE3 source is never modified; the optional Project Milan Launcher is separate from the LMP base package."},
+                        {"type":"text","id":"lmp-install-intro","text":"Select the full main LMP archive (not a delta update), your original LE3 game directory, and a separate empty LMP destination. Ferrum can inspect and import the archive, then run a read-only install preflight that verifies upstream manifests, vanilla source files, ModInstaller mappings and slash dependencies. Preflight does not modify the game. Choose Install LMP to repeat all checks and run the transactional installer. The current official download contains both the LMP game mod and the companion Project Milan Launcher mod. Ferrum installs the LMP game into the new LMP target, installs launcher Content into the existing sibling Launcher target with a retained rollback backup, and installs MilanHost plus Milan Launcher ASI support. The original LE3 source game files are not modified."},
                         {"type":"file_picker","id":"lmp-archive","label":"LMP package archive","placeholder":"Select the downloaded .7z or .zip package"},
                         {"type":"folder_picker","id":"lmp-game-root","label":"Original LE3 game directory","placeholder":"Select Game/ME3 or the directory containing Binaries/Win64"},
                         {"type":"folder_picker","id":"lmp-target-root","label":"New LMP installation destination","placeholder":"Select a new or empty sibling directory, e.g. Game/LMP"},
