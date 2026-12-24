@@ -101,12 +101,11 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
                                 { "type": "text", "id": "account-intro", "text": "Connect your Microsoft account to manage your Minecraft: Java Edition profile and skin." },
                                 { "type": "action", "id": "account-status", "label": "Refresh account status", "action": { "method": "minecraft.account.status", "params": {} } },
                                 { "type": "dialog", "id": "microsoft-sign-in-dialog", "label": "Sign in with Microsoft", "children": [
-                                    { "type": "text", "id": "microsoft-sign-in-intro", "text": "Scan the QR code or open the Microsoft sign-in link. After Microsoft redirects you, paste the full redirect address or authorization code below. Ferrum keeps the PKCE session securely and completes authentication through Theseus, the same account store used to launch modpacks." },
+                                    { "type": "text", "id": "microsoft-sign-in-intro", "text": "Press Start, then scan the QR code with your phone and approve the sign-in. Ferrum finishes by itself." },
                                     { "type": "action", "id": "microsoft-sign-in", "label": "Start Microsoft sign-in", "action": { "method": "minecraft.account.begin_login", "params": {} } },
                                     { "type": "status", "id": "account-sign-in-result", "key": "microsoft-sign-in" },
-                                    { "type": "text_input", "id": "microsoft-auth-code", "label": "Microsoft authorization code or redirect address", "placeholder": "Paste the code or full Microsoft redirect URL" },
-                                    { "type": "action", "id": "microsoft-sign-in-finish", "label": "Complete sign-in", "action": { "method": "minecraft.account.finish_login", "params": { "code": { "$input": "microsoft-auth-code" } } } },
-                                    { "type": "status", "id": "account-finish-result", "key": "microsoft-sign-in-finish" }
+                                    { "type": "action", "id": "microsoft-sign-in-complete", "label": "Complete sign-in", "action": { "method": "minecraft.account.complete_login", "params": {} } },
+                                    { "type": "status", "id": "account-complete-result", "key": "microsoft-sign-in-auto-complete" }
                                 ] },
                                 { "type": "action", "id": "microsoft-sign-out", "label": "Sign out", "action": { "method": "minecraft.account.logout", "params": {} } },
                                 { "type": "status", "id": "account-status-result", "key": "account-status" },

@@ -226,7 +226,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: modules/minecraft/theseus-runtime/vendor/theseus
-          key: theseus-source-${{ runner.os }}-40db6f53103793ff08b8b725e09094a7091bba91-${{ hashFiles('modules/minecraft/theseus-runtime/patches/*.patch', 'modules/minecraft/theseus-runtime/remove-telemetry.py') }}
+          key: theseus-source-${{ runner.os }}-40db6f53103793ff08b8b725e09094a7091bba91-${{ hashFiles('modules/minecraft/theseus-runtime/patches/*.patch', 'modules/minecraft/theseus-runtime/remove-telemetry.py', 'modules/minecraft/theseus-runtime/add-device-login.py') }}
 
       - name: Prepare and verify no-telemetry, no-Discord, no-social Theseus source
         run: bash modules/minecraft/theseus-runtime/prepare-upstream.sh

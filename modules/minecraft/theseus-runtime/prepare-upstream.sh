@@ -195,6 +195,9 @@ path.write_text(source)
 PY
 
 python3 "$SCRIPT_DIR/remove-telemetry.py" "$UPSTREAM_DIR"
+python3 "$SCRIPT_DIR/add-device-login.py" \
+    "$UPSTREAM_DIR/packages/app-lib/src/state/minecraft_auth.rs" \
+    "$API_SOURCE/minecraft_auth.rs"
 
 STATE_SOURCE="$UPSTREAM_DIR/packages/app-lib/src/state/mod.rs"
 RUN_SOURCE="$UPSTREAM_DIR/packages/app-lib/src/api/instance/run.rs"

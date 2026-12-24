@@ -343,100 +343,87 @@ pub async fn theseus_status(host_root: &Path) -> Result<Value, String> {
     }
 }
 
+/// Start a sign-in the user approves on any device by scanning the QR code.
 pub async fn theseus_begin_login(host_root: &Path) -> Result<Value, String> {
     let current = theseus_status(host_root).await?;
     if current.get("signed_in").and_then(Value::as_bool) == Some(true) {
         return Err("A Minecraft account is already connected. Sign out first to switch accounts.".into());
     }
 
-    let flow = crate::theseus_bridge::request(host_root, "auth.begin_login", json!({})).await?;
-    let auth_url = flow.get("auth_request_uri").and_then(Value::as_str)
-        .ok_or("Theseus did not return a Microsoft sign-in URL")?;
-    if !trusted_microsoft_url(auth_url) {
-        return Err("Theseus returned an unexpected Microsoft sign-in URL; refusing to display it.".into());
-    }
-
-    // The PKCE verifier and Sisu session ID are sensitive. Keep them in the
-    // module's private data directory and never include them in UI output.
-    let state = json!({
-        "flow": flow,
-        "expires_at": now().saturating_add(600)
-    });
+    let device = crate::theseus_bridge::request(host_root, "auth.device_begin", json!({})).await?;
+    let (state, shown) = device_login_session(&device, now())?;
+    // The device code is a secret: it stays in a private file, never in the UI.
     let encoded = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
     save_private(&theseus_pending_path(), &encoded)?;
-
-    Ok(json!({
-        "qr_url": auth_url,
-        "auth_request_uri": auth_url,
-        "expires_in": 600,
-        "instructions": "Scan the QR code or open the Microsoft sign-in link. After Microsoft redirects you, paste the full address or authorization code below."
-    }))
+    Ok(shown)
 }
 
-fn authorization_code(input: &str) -> Result<String, String> {
-    let input = input.trim();
-    if input.is_empty() || input.len() > 8192 || input.chars().any(char::is_control) {
-        return Err("Enter the Microsoft authorization code or the full redirect address.".into());
+/// Split Microsoft's response into private polling state and what the UI shows.
+fn device_login_session(device: &Value, started: u64) -> Result<(Value, Value), String> {
+    let text = |key: &str| device.get(key).and_then(Value::as_str).filter(|value| !value.is_empty())
+        .ok_or_else(|| format!("Microsoft did not return {key}"));
+    let device_code = text("device_code")?;
+    let user_code = text("user_code")?;
+    let page = text("verification_uri")?;
+    if !trusted_microsoft_url(page) {
+        return Err("Microsoft returned an unexpected sign-in address; refusing to display it.".into());
     }
-    if input.starts_with("https://") {
-        let url = reqwest::Url::parse(input)
-            .map_err(|_| "The Microsoft redirect address is invalid.".to_owned())?;
-        if !url.host_str().is_some_and(|host| {
-            ["microsoft.com", "microsoftonline.com", "live.com"]
-                .iter()
-                .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
-        }) {
-            return Err("The pasted redirect address is not a Microsoft sign-in address.".into());
-        }
-        if let Some(error) = url.query_pairs().find(|(key, _)| key == "error").map(|(_, value)| value.into_owned()) {
-            return Err(format!("Microsoft sign-in returned an error: {error}"));
-        }
-        return url.query_pairs().find(|(key, _)| key == "code")
-            .map(|(_, value)| value.into_owned())
-            .filter(|code| !code.is_empty())
-            .ok_or_else(|| "The Microsoft redirect address does not contain an authorization code.".into());
-    }
-    Ok(input.to_owned())
+    let mut link = reqwest::Url::parse(page).map_err(|error| error.to_string())?;
+    link.query_pairs_mut().append_pair("otc", user_code);
+    let expires_in = device.get("expires_in").and_then(Value::as_u64).unwrap_or(900).min(1800);
+    let interval = device.get("interval").and_then(Value::as_u64).unwrap_or(5).clamp(1, 30);
+    Ok((
+        json!({"device_code": device_code, "expires_at": started.saturating_add(expires_in), "interval": interval}),
+        json!({
+            "qr_url": link.as_str(),
+            "verification_uri": page,
+            "user_code": user_code,
+            "expires_in": expires_in,
+            "message": "Scan the QR code with your phone and approve the sign-in. Ferrum signs in by itself; leave it open."
+        }),
+    ))
 }
 
-fn read_theseus_pending_flow() -> Result<Value, String> {
+/// Poll until the user approves, declines or the code expires.
+pub async fn theseus_complete_login(host_root: &Path) -> Result<Value, String> {
     let path = theseus_pending_path();
-    let metadata = fs::symlink_metadata(&path)
-        .map_err(|_| "No Microsoft sign-in is pending. Start sign-in again.".to_owned())?;
-    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 65536 {
-        return Err("The pending Microsoft sign-in file is invalid.".into());
-    }
-    let bytes = fs::read(&path).map_err(|error| format!("Could not read pending Microsoft sign-in: {error}"))?;
-    let state: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Pending Microsoft sign-in data is invalid: {error}"))?;
-    let expires_at = state.get("expires_at").and_then(Value::as_u64)
-        .ok_or("Pending Microsoft sign-in has no expiry")?;
-    if now() >= expires_at {
-        let _ = fs::remove_file(path);
-        return Err("The Microsoft sign-in session expired. Start sign-in again.".into());
-    }
-    state.get("flow").cloned().ok_or_else(|| "Pending Microsoft sign-in has no PKCE flow.".into())
-}
+    let read = || -> Option<Value> {
+        let metadata = fs::symlink_metadata(&path).ok()?;
+        if !metadata.is_file() || metadata.len() > 65536 { return None; }
+        serde_json::from_slice(&fs::read(&path).ok()?).ok()
+    };
+    let state = read().ok_or("No Microsoft sign-in is pending. Start sign-in again.")?;
+    let code = state["device_code"].as_str().ok_or("Pending sign-in has no code. Start again.")?.to_owned();
+    let deadline = state["expires_at"].as_u64().unwrap_or(0);
+    let mut interval = state["interval"].as_u64().unwrap_or(5);
 
-pub async fn theseus_finish_login(host_root: &Path, raw_code: &str) -> Result<Value, String> {
-    let code = authorization_code(raw_code)?;
-    let flow = read_theseus_pending_flow()?;
-    let result = crate::theseus_bridge::request(host_root, "auth.finish_login", json!({
-        "code": code,
-        "flow": flow
-    })).await?;
-
-    let _ = fs::remove_file(theseus_pending_path());
-    let status = theseus_status(host_root).await?;
-    if status.get("signed_in").and_then(Value::as_bool) != Some(true) {
-        return Err("Microsoft completed the sign-in flow, but Theseus did not save an active Minecraft account.".into());
+    while now() < deadline {
+        tokio::time::sleep(Duration::from_secs(interval)).await;
+        // Sign out or a newer attempt replaces the file; stop polling the old code.
+        if read().is_none_or(|current| current["device_code"] != code.as_str()) {
+            return Err("This sign-in attempt was cancelled.".into());
+        }
+        let result = crate::theseus_bridge::request(host_root, "auth.device_poll", json!({"device_code": code})).await?;
+        if result["signed_in"] == true {
+            let _ = fs::remove_file(&path);
+            return Ok(json!({
+                "signed_in": true,
+                "username": result["name"],
+                "uuid": result["uuid"],
+                "message": format!("Signed in as {}.", result["name"].as_str().unwrap_or("your Minecraft account"))
+            }));
+        }
+        match result["error"].as_str() {
+            Some("authorization_pending") => {}
+            Some("slow_down") => interval += 5,
+            other => {
+                let _ = fs::remove_file(&path);
+                return Err(format!("Microsoft sign-in did not finish ({}). Start again.", other.unwrap_or("unknown error")));
+            }
+        }
     }
-    Ok(json!({
-        "signed_in": true,
-        "username": status["username"],
-        "uuid": status["uuid"],
-        "account": result
-    }))
+    let _ = fs::remove_file(&path);
+    Err("The sign-in code expired. Start again.".into())
 }
 
 pub async fn theseus_logout(host_root: &Path) -> Result<Value, String> {
@@ -501,18 +488,14 @@ mod theseus_account_tests {
     }
 
     #[test]
-    fn authorization_code_accepts_a_code_or_microsoft_redirect_url() {
-        assert_eq!(authorization_code("code-value-123").unwrap(), "code-value-123");
-        assert_eq!(
-            authorization_code("https://login.live.com/oauth20_desktop.srf?code=abc.123&lc=1033").unwrap(),
-            "abc.123"
-        );
-    }
-
-    #[test]
-    fn authorization_code_rejects_errors_and_non_microsoft_redirects() {
-        assert!(authorization_code("https://login.live.com/callback?error=access_denied").is_err());
-        assert!(authorization_code("https://example.com/callback?code=abc").is_err());
-        assert!(authorization_code("").is_err());
+    fn device_login_shows_a_prefilled_link_and_hides_the_device_code() {
+        let device = json!({"device_code":"secret","user_code":"ABCD1234",
+            "verification_uri":"https://www.microsoft.com/link","expires_in":900,"interval":5});
+        let (state, shown) = device_login_session(&device, 100).unwrap();
+        assert_eq!(shown["qr_url"], "https://www.microsoft.com/link?otc=ABCD1234");
+        assert!(!shown.to_string().contains("secret"));
+        assert_eq!(state["expires_at"], 1000);
+        let bad = json!({"device_code":"s","user_code":"u","verification_uri":"https://example.com/link"});
+        assert!(device_login_session(&bad, 0).is_err());
     }
 }

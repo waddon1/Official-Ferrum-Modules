@@ -410,6 +410,7 @@ async fn dispatch(request: Request) -> Result<Value> {
             | "jobs.retry"
             | "auth.finish_login"
             | "auth.launch_session"
+            | "auth.device_poll"
             | "auth.set_default_user"
             | "auth.remove_user"
     );
@@ -607,6 +608,19 @@ async fn dispatch_inner(request: Request) -> Result<Value> {
                 "name": credentials.offline_profile.name,
                 "active": credentials.active
             }))
+        }
+        "auth.device_begin" => Ok(theseus::minecraft_auth::device_login_begin().await?),
+        "auth.device_poll" => {
+            let code = request.params.get("device_code").and_then(Value::as_str)
+                .context("device_code is required")?;
+            Ok(match theseus::minecraft_auth::device_login_poll(code).await? {
+                Ok(credentials) => json!({
+                    "signed_in": true,
+                    "uuid": credentials.offline_profile.id,
+                    "name": credentials.offline_profile.name
+                }),
+                Err(error) => json!({"signed_in": false, "error": error}),
+            })
         }
         "auth.launch_session" => {
             theseus::minecraft_auth::launch_session().await?

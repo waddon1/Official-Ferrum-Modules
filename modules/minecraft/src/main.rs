@@ -727,7 +727,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.account.status".into(),
                 "minecraft.account.launch_session".into(),
                 "minecraft.account.begin_login".into(),
-                "minecraft.account.finish_login".into(),
+                "minecraft.account.complete_login".into(),
                 "minecraft.account.logout".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
@@ -825,12 +825,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_begin_failed".into(), message }),
             },
-            "minecraft.account.finish_login" => {
-                let code = request.params.get("code").and_then(Value::as_str).unwrap_or("");
-                match runtime.block_on(auth::theseus_finish_login(&root, code)) {
-                    Ok(value) => Outcome::Success(value),
-                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_finish_failed".into(), message }),
-                }
+            "minecraft.account.complete_login" => match runtime.block_on(auth::theseus_complete_login(&root)) {
+                Ok(value) => Outcome::Success(value),
+                Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_finish_failed".into(), message }),
             },
             "minecraft.account.logout" => match runtime.block_on(auth::theseus_logout(&root)) {
                 Ok(value) => Outcome::Success(value),
@@ -1800,7 +1797,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "minecraft.account.status",
                     "minecraft.account.launch_session",
                     "minecraft.account.begin_login",
-                    "minecraft.account.finish_login",
+                    "minecraft.account.complete_login",
                     "minecraft.account.logout",
                     "minecraft.skin.profile",
                     "minecraft.skin.upload",
