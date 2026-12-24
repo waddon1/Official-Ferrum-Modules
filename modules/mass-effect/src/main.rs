@@ -204,9 +204,16 @@ fn dispatch(request: Request) -> Response {
                     "id": "updates",
                     "title": "LMP Updates",
                     "nodes": [
-                        {"type":"group","id":"lmp-update-workflow","label":"LMP incremental updates","children":[
-                            {"type":"text","id":"update-intro","text":"Ferrum detects the installed LMP release and lists the required incremental updates in Nexus order. Connect your Nexus Mods account in Ferrum Core Settings first. Use the Download archive action on each listed step from top to bottom; Core resolves the Nexus download and streams the archive into private staging. Archives are not extracted or applied automatically."},
+                        {"type":"group","id":"lmp-update-workflow","label":"LMP mod updates","children":[
+                            {"type":"text","id":"update-intro","text":"Check for LMP mod updates using the ME3Tweaks classic incremental updater. Ferrum verifies the update manifest and current files, reuses matching files, downloads and verifies changed payloads, stages replacements, and keeps rollback copies. Review the file plan first, then explicitly apply it. Newer dedicated LMP Delta bundles are not yet supported."},
                             {"type":"folder_picker","id":"update-path","label":"LMP installation folder (optional)","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
+                            {"type":"file_picker","id":"classic-update-source-moddesc","label":"Original LMP ModDesc.ini (only needed for older installs without a stored update code)"},
+                            {"type":"action","id":"classic-update-check","label":"Check for LMP mod updates","action":{"method":"mass_effect.update.classic.check","params":{"path":{"$input":"update-path"},"source_moddesc_path":{"$input":"classic-update-source-moddesc"}}}},
+                            {"type":"status","id":"classic-update-check-result","key":"classic-update-check"},
+                            {"type":"data_list","id":"classic-update-file-plan","key":"classic-update-check","collection":"files","primary_field":"path","secondary_fields":["state","expected_size"]},
+                            {"type":"action","id":"classic-update-apply","label":"Apply reviewed LMP mod update","action":{"method":"mass_effect.update.classic.apply","params":{"path":{"$input":"update-path"}}}},
+                            {"type":"status","id":"classic-update-apply-result","key":"classic-update-apply"},
+                            {"type":"text","id":"nexus-chain-fallback-intro","text":"Nexus incremental file-chain reference only. These links can be downloaded for manual recovery, but their archives are not applied by Ferrum."},
                             {"type":"action","id":"inspect-installed-version","label":"Detect installed LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
                             {"type":"action","id":"check-updates","label":"Find ordered incremental updates","action":{"method":"mass_effect.update.chain.check","params":{"path":{"$input":"update-path"}}}},
                             {"type":"text_input","id":"nxm-link","label":"Optional Nexus Download with Manager link (free accounts)","placeholder":"Paste the complete nxm:// link for the selected file; Premium users can leave this blank","secret":true},
