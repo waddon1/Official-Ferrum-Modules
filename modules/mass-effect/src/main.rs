@@ -2,8 +2,12 @@ use ferrum_mass_effect_module::archive;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::{
+    collections::BTreeMap,
+    io::{self, BufRead, Write},
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
 const MODULE_ID: &str = "io.github.waddon1.mass-effect";
 const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -50,11 +54,61 @@ fn success(id: u64, value: Value) -> Response {
 fn failure(id: u64, code: &str, message: impl Into<String>) -> Response {
     Response { protocol: PROTOCOL, id, outcome: Outcome::Error(ProtocolError { code: code.into(), message: message.into() }) }
 }
+fn resolve_lmp_root(params: &Value) -> Result<std::path::PathBuf, String> {
+    if let Some(path) = params.get("path").and_then(Value::as_str).filter(|path| !path.trim().is_empty()) {
+        return Ok(std::path::PathBuf::from(path));
+    }
+    let candidates = ferrum_mass_effect_module::discover_lmp_installs();
+    match candidates.as_slice() {
+        [candidate] => Ok(std::path::PathBuf::from(&candidate.lmp_root)),
+        [] => Err("Ferrum could not automatically find an LMP installation in the detected Steam libraries. Select the LMP root manually.".into()),
+        many => Err(format!("Ferrum found {} LMP installations. Select the intended LMP root manually.", many.len())),
+    }
+}
+
+#[derive(Clone)]
+struct ReviewedUpdate {
+    installed_version: String,
+    manifest_xml: String,
+    plan_id: String,
+}
+
+static REVIEWED_UPDATES: OnceLock<Mutex<BTreeMap<String, ReviewedUpdate>>> = OnceLock::new();
+
+fn reviewed_updates() -> &'static Mutex<BTreeMap<String, ReviewedUpdate>> {
+    REVIEWED_UPDATES.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn lmp_cache_key(root: &Path) -> Result<String, String> {
+    root.canonicalize()
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| format!("cannot resolve LMP installation for update approval: {error}"))
+}
+
 fn dispatch(request: Request) -> Response {
     if request.protocol.major != PROTOCOL.major {
         return failure(request.id, "protocol_mismatch", "Unsupported protocol major version");
     }
     match request.method.as_str() {
+        "mass_effect.lmp.install.preflight" => {
+            let Some(archive_path) = request.params.get("archive_path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select the full LMP package archive first");
+            };
+            let Some(game_root) = request.params.get("game_root").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select the original LE3 game directory first");
+            };
+            let Some(target_root) = request.params.get("target_root").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select a separate LMP installation destination first");
+            };
+            let backup_root = request.params.get("backup_root").and_then(Value::as_str)
+                .filter(|path| !path.trim().is_empty()).map(Path::new);
+            match ferrum_mass_effect_module::install_preflight::preflight_project_milan_install(
+                Path::new(archive_path), Path::new(game_root), backup_root, Path::new(target_root),
+            ) {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "lmp_install_preflight_failed", error),
+            }
+        }
         "module.ui.describe" => success(request.id, json!({
             "schema_version": 1,
             "module_id": MODULE_ID,
@@ -76,8 +130,12 @@ fn dispatch(request: Request) -> Response {
                     "id": "lmp-install",
                     "title": "Install LMP",
                     "nodes": [
-                        {"type":"text","id":"lmp-install-intro","text":"Download the full main Legendary Edition Multiplayer 1.1 archive from Nexus Mods, not the smaller 1.0.36-to-1.1 update (which requires an existing 1.0.36 installation), then select the original archive here. Ferrum will inspect the package and import an immutable copy into its module library. The Project Milan Launcher mod is optional and separate from the LMP base package. MilanHost is a separate required ASI dependency for multiplayer functionality; Ferrum downloads it from its pinned official release and verifies its SHA-256 during installation rather than trusting arbitrary native code inside this archive. This stage does not modify your Steam game installation."},
+                        {"type":"text","id":"lmp-install-intro","text":"Select the full main LMP archive (not a delta update), your original LE3 game directory, and a separate empty LMP destination. Ferrum can inspect and import the archive, then run a read-only install preflight that verifies upstream manifests, vanilla source files, ModInstaller mappings and slash dependencies. Preflight does not modify the game. Transactional installation execution will be exposed in a subsequent step. The optional Project Milan Launcher is separate from the LMP base package."},
                         {"type":"file_picker","id":"lmp-archive","label":"LMP package archive","placeholder":"Select the downloaded .7z or .zip package"},
+                        {"type":"folder_picker","id":"lmp-game-root","label":"Original LE3 game directory","placeholder":"Select Game/ME3 or the directory containing Binaries/Win64"},
+                        {"type":"folder_picker","id":"lmp-target-root","label":"New LMP installation destination","placeholder":"Select a new or empty sibling directory, e.g. Game/LMP"},
+                        {"type":"folder_picker","id":"lmp-backup-root","label":"Optional LE3 backup directory","placeholder":"Select your ME3Tweaks backup if available"},
+                        {"type":"action","id":"preflight-lmp-install","label":"Prepare installation and check requirements","action":{"method":"mass_effect.lmp.install.preflight","params":{"archive_path":{"$input":"lmp-archive"},"game_root":{"$input":"lmp-game-root"},"target_root":{"$input":"lmp-target-root"},"backup_root":{"$input":"lmp-backup-root"}}}},
                         {"type":"action","id":"inspect-lmp-package","label":"Inspect LMP archive","action":{"method":"mass_effect.lmp.package.inspect","params":{"path":{"$input":"lmp-archive"}}}},
                         {"type":"action","id":"import-lmp-package","label":"Import archive into Ferrum","action":{"method":"mass_effect.lmp.package.import","params":{"path":{"$input":"lmp-archive"}}}},
                         {"type":"action","id":"plan-lmp-mod","label":"Preview Project Milan file mapping","action":{"method":"mass_effect.lmp.package.plan_mod","params":{"path":{"$input":"lmp-archive"}}}},
@@ -88,19 +146,26 @@ fn dispatch(request: Request) -> Response {
                     "id": "updates",
                     "title": "LMP Updates",
                     "nodes": [
-                        {"type":"text","id":"update-intro","text":"Check the classic ME3Tweaks incremental updater. Review the proposed file changes before approving an update."},
-                        {"type":"folder_picker","id":"update-path","label":"LMP mod directory","placeholder":"Select the installed LMP root (ModDesc.ini or ME3Tweaks _metacmm.txt metadata)"},
-                        {"type":"action","id":"check-updates","label":"Check for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}}
+                        {"type":"text","id":"update-intro","text":"Ferrum searches your Steam libraries automatically. Detect the installed version first; the result includes the LMP root, installed release and ME3Tweaks update code. Then check for incremental updates. Use the manual folder picker only if automatic discovery cannot find your installation or multiple LMP installations are present."},
+                        {"type":"action","id":"inspect-installed-version-auto","label":"Detect installed LMP version automatically","action":{"method":"mass_effect.update.inspect","params":{}}},
+                        {"type":"action","id":"check-updates-auto","label":"Check for updates automatically","action":{"method":"mass_effect.update.check","params":{"force":false}}},
+                        {"type":"action","id":"apply-updates-auto","label":"Apply reviewed update","action":{"method":"mass_effect.update.apply","params":{"approved":true}}},
+                        {"type":"folder_picker","id":"update-path","label":"Manual LMP directory fallback","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
+                        {"type":"action","id":"inspect-installed-version-manual","label":"Inspect selected LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
+                        {"type":"action","id":"check-updates-manual","label":"Check selected installation for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}},
+                        {"type":"action","id":"apply-updates-manual","label":"Apply reviewed update to selected installation","action":{"method":"mass_effect.update.apply","params":{"path":{"$input":"update-path"},"approved":true}}}
                     ]
                 },
                 {
                     "id": "milanhost-updates",
                     "title": "MilanHost Updates",
                     "nodes": [
-                        {"type":"text","id":"milanhost-update-intro","text":"MilanHost has its own independent update cycle. Select the root of your installed LMP game (the folder containing Binaries), check the official ME3Tweaks release, then apply the verified update. This does not update LMP or change other ASI plugins."},
-                        {"type":"folder_picker","id":"milanhost-game-path","label":"Installed LMP game directory","placeholder":"Select the LMP root containing Binaries/Win64/ASI"},
-                        {"type":"action","id":"check-milanhost-updates","label":"Check MilanHost updates","action":{"method":"mass_effect.milanhost.update.check","params":{"path":{"$input":"milanhost-game-path"}}}},
-                        {"type":"action","id":"apply-milanhost-update","label":"Install latest MilanHost","action":{"method":"mass_effect.milanhost.update.apply","params":{"path":{"$input":"milanhost-game-path"}}}}
+                        {"type":"text","id":"milanhost-update-intro","text":"MilanHost has its own independent update cycle. Ferrum automatically resolves the LMP root from Steam discovery when there is exactly one installation. Use the manual folder picker only when automatic discovery cannot resolve a unique installation. This does not update LMP or change other ASI plugins."},
+                        {"type":"action","id":"check-milanhost-updates-auto","label":"Check MilanHost updates automatically","action":{"method":"mass_effect.milanhost.update.check","params":{}}},
+                        {"type":"action","id":"apply-milanhost-update-auto","label":"Install latest MilanHost automatically","action":{"method":"mass_effect.milanhost.update.apply","params":{}}},
+                        {"type":"folder_picker","id":"milanhost-game-path","label":"Manual LMP game directory fallback","placeholder":"Select the LMP root containing Binaries/Win64/ASI"},
+                        {"type":"action","id":"check-milanhost-updates-manual","label":"Check selected installation for MilanHost updates","action":{"method":"mass_effect.milanhost.update.check","params":{"path":{"$input":"milanhost-game-path"}}}},
+                        {"type":"action","id":"apply-milanhost-update-manual","label":"Install latest MilanHost in selected installation","action":{"method":"mass_effect.milanhost.update.apply","params":{"path":{"$input":"milanhost-game-path"}}}}
                     ]
                 },
             ]
@@ -171,15 +236,41 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => failure(request.id, "inspection_failed", error),
             }
         }
-        "mass_effect.update.check" => {
-            let Some(root) = request.params.get("path").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "An LMP mod installation path is required");
+        "mass_effect.update.inspect" => {
+            let root = match resolve_lmp_root(&request.params) {
+                Ok(root) => root,
+                Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
-            let metadata = ferrum_mass_effect_module::update::read_classic_mod_metadata(Path::new(root)).ok();
+            match ferrum_mass_effect_module::update::read_classic_mod_metadata(&root) {
+                Ok(metadata) => success(request.id, json!({
+                    "root": root.display().to_string(),
+                    "mod_name": metadata.mod_name,
+                    "installed_version": metadata.mod_version,
+                    "update_code": metadata.update_code,
+                    "metadata_source": if metadata.moddesc_path.is_empty() { "ME3Tweaks _metacmm.txt" } else { "ModDesc.ini" },
+                    "fme_installation_queries": [{
+                        "component_id": "lmp",
+                        "installation_root": root.display().to_string(),
+                        "observed_version": metadata.mod_version
+                    }],
+                    "explanation": "Installed LMP metadata was inspected locally. Core verifies the installation against its shared FME receipt when one exists."
+                })),
+                Err(error) => failure(request.id, "installed_metadata_read_failed", format!("Could not read installed LMP version from {}: {error}", root.display())),
+            }
+        }
+        "mass_effect.update.check" => {
+            let root = match resolve_lmp_root(&request.params) {
+                Ok(root) => root,
+                Err(error) => return failure(request.id, "lmp_discovery_failed", error),
+            };
+            let metadata = match ferrum_mass_effect_module::update::read_classic_mod_metadata(&root) {
+                Ok(metadata) => Some(metadata),
+                Err(error) => return failure(request.id, "installed_metadata_read_failed", format!("Could not read installed LMP metadata from {}: {error}", root.display())),
+            };
             let version = request.params.get("installed_version").and_then(Value::as_str).map(str::to_owned)
                 .or_else(|| metadata.as_ref().and_then(|value| value.mod_version.clone()));
             let Some(version) = version else {
-                return failure(request.id, "invalid_params", "The installed mod version is required; supply it or provide ModDesc.ini with modver");
+                return failure(request.id, "invalid_params", "Installed LMP metadata was found, but it contains no release version");
             };
             let update_code = request.params.get("update_code").and_then(Value::as_u64)
                 .or_else(|| metadata.as_ref().and_then(|value| value.update_code).map(u64::from));
@@ -193,45 +284,117 @@ fn dispatch(request: Request) -> Response {
                 return failure(request.id, "invalid_params", "The ME3Tweaks update code must be greater than zero");
             }
             let force = request.params.get("force").and_then(Value::as_bool).unwrap_or(false);
-            match ferrum_mass_effect_module::update::check_update(Path::new(root), &version, update_code, force) {
-                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+            match ferrum_mass_effect_module::update::check_update(&root, &version, update_code, force) {
+                Ok(result) => {
+                    if result.status == "update_available" {
+                        match lmp_cache_key(&root) {
+                            Ok(key) => {
+                                let reviewed = ReviewedUpdate {
+                                    installed_version: result.installed_version.clone(),
+                                    manifest_xml: result.manifest_xml.clone(),
+                                    plan_id: result.plan_id.clone(),
+                                };
+                                match reviewed_updates().lock() {
+                                    Ok(mut plans) => { plans.insert(key, reviewed); }
+                                    Err(_) => return failure(request.id, "update_plan_state_failed", "The reviewed update plan could not be retained safely"),
+                                }
+                            }
+                            Err(error) => return failure(request.id, "update_plan_state_failed", error),
+                        }
+                    }
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    response["fme_installation_queries"] = json!([{
+                        "component_id": "lmp",
+                        "installation_root": root.display().to_string(),
+                        "observed_version": result.installed_version
+                    }]);
+                    success(request.id, response)
+                }
                 Err(error) => failure(request.id, "update_check_failed", error),
             }
         }
         "mass_effect.milanhost.update.check" => {
-            let Some(root) = request.params.get("path").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "Select the root of the installed LMP game first");
+            let root = match resolve_lmp_root(&request.params) {
+                Ok(root) => root,
+                Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
-            match ferrum_mass_effect_module::native_mods::check_milan_host_update(Path::new(root)) {
-                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+            match ferrum_mass_effect_module::native_mods::check_milan_host_update(&root) {
+                Ok(result) => {
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    if let Some(version) = result.installed_version.as_deref() {
+                        response["fme_installation_queries"] = json!([{
+                            "component_id": "milanhost",
+                            "installation_root": root.display().to_string(),
+                            "observed_version": version
+                        }]);
+                    }
+                    success(request.id, response)
+                }
                 Err(error) => failure(request.id, "milanhost_update_check_failed", error),
             }
         }
         "mass_effect.milanhost.update.apply" => {
-            let Some(root) = request.params.get("path").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "Select the root of the installed LMP game first");
+            let root = match resolve_lmp_root(&request.params) {
+                Ok(root) => root,
+                Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
-            match ferrum_mass_effect_module::native_mods::apply_milan_host_update(Path::new(root)) {
-                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+            match ferrum_mass_effect_module::native_mods::apply_milan_host_update(&root) {
+                Ok(result) => {
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    if result.status == "updated" {
+                        if let Some(version) = result.installed_version.as_deref() {
+                            response["fme_installation_events"] = json!([{
+                                "component_id": "milanhost",
+                                "installation_root": root.display().to_string(),
+                                "version": version,
+                                "source": "ferrum_milanhost_updater",
+                                "tracked_paths": [format!("Binaries/Win64/ASI/LMPMilanHost-v{version}.asi")]
+                            }]);
+                        }
+                    }
+                    success(request.id, response)
+                }
                 Err(error) => failure(request.id, "milanhost_update_failed", error),
             }
         }
         "mass_effect.update.apply" => {
-            let Some(root) = request.params.get("path").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "An LMP mod installation path is required");
-            };
-            let Some(version) = request.params.get("installed_version").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "The installed mod version is required");
-            };
-            let Some(manifest) = request.params.get("manifest_xml").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "The reviewed ME3Tweaks XML manifest is required");
-            };
-            let Some(plan_id) = request.params.get("plan_id").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "The reviewed update plan identifier is required");
+            let root = match resolve_lmp_root(&request.params) {
+                Ok(root) => root,
+                Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
             let approved = request.params.get("approved").and_then(Value::as_bool).unwrap_or(false);
-            match ferrum_mass_effect_module::update::apply_update(Path::new(root), version, manifest, plan_id, approved) {
-                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+            if !approved {
+                return failure(request.id, "approval_required", "Press Apply reviewed update to explicitly approve the currently reviewed plan");
+            }
+            let key = match lmp_cache_key(&root) {
+                Ok(key) => key,
+                Err(error) => return failure(request.id, "lmp_discovery_failed", error),
+            };
+            let reviewed = match reviewed_updates().lock() {
+                Ok(mut plans) => plans.remove(&key),
+                Err(_) => return failure(request.id, "update_plan_state_failed", "The reviewed update plan state is unavailable"),
+            };
+            let Some(reviewed) = reviewed else {
+                return failure(request.id, "no_reviewed_update", "Check for updates and review the proposed file changes before applying an update");
+            };
+            match ferrum_mass_effect_module::update::apply_update(
+                &root,
+                &reviewed.installed_version,
+                &reviewed.manifest_xml,
+                &reviewed.plan_id,
+                true,
+            ) {
+                Ok(result) => {
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    response["fme_installation_events"] = json!([{
+                        "component_id": "lmp",
+                        "installation_root": root.display().to_string(),
+                        "version": result.target_version,
+                        "source": "ferrum_me3tweaks_classic_incremental_updater",
+                        "tracked_paths": result.files.iter().map(|file| file.path.clone()).collect::<Vec<_>>()
+                    }]);
+                    success(request.id, response)
+                }
                 Err(error) => failure(request.id, "update_apply_failed", error),
             }
         }
@@ -277,6 +440,7 @@ fn main() {
             "mass_effect.lmp.package.inspect".into(),
             "mass_effect.lmp.package.import".into(),
             "mass_effect.lmp.package.list".into(),
+            "mass_effect.lmp.install.preflight".into(),
             "mass_effect.update.check".into(),
             "mass_effect.update.apply".into(),
             "mass_effect.milanhost.update.check".into(),

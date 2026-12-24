@@ -761,6 +761,34 @@ fn timestamp_from_ticks(ticks: i64) -> Option<SystemTime> {
     UNIX_EPOCH.checked_add(Duration::new(seconds as u64, nanos))
 }
 
+/// Verifies the complete deployed file set against the reviewed upstream
+/// manifest while the transaction backups still exist. This deliberately does
+/// not rely on the version-only fast path in build_plan().
+fn verify_installed_manifest(root: &Path, manifest: &ServerManifest) -> Result<(), String> {
+    let local = collect_local_files(root)?;
+    let mut actual = BTreeMap::new();
+    for file in local {
+        actual.insert(file.path.to_ascii_lowercase(), file);
+    }
+    let mut expected_paths = BTreeSet::new();
+    for server in &manifest.files {
+        let key = server.path.to_ascii_lowercase();
+        expected_paths.insert(key.clone());
+        let Some(installed) = actual.get(&key) else {
+            return Err(format!("post-update verification failed: expected file is missing: {}", server.path));
+        };
+        if !installed.md5.eq_ignore_ascii_case(&server.md5) {
+            return Err(format!("post-update verification failed: MD5 mismatch for {}", server.path));
+        }
+    }
+    for (key, file) in &actual {
+        if !expected_paths.contains(key) {
+            return Err(format!("post-update verification failed: unexpected file remains: {}", file.path));
+        }
+    }
+    Ok(())
+}
+
 fn remove_empty_directories(root: &Path) {
     fn visit(path: &Path) {
         let Ok(entries) = fs::read_dir(path) else { return; };
@@ -940,6 +968,10 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
             }
             changes.push((target, Some(backup)));
         }
+        // Verify every final file and reject leftovers before discarding the
+        // rollback copies. A successful version comparison alone is not enough:
+        // build_plan() intentionally has a version-current fast path.
+        verify_installed_manifest(&root, &manifest)?;
         Ok(())
     })();
 
@@ -966,6 +998,24 @@ mod tests {
       <sourcefile hash="900150983cd24fb0d6963f7d28e17f72" lzmahash="d41d8cd98f00b204e9800998ecf8427e" size="3" lzmasize="0" timestamp="0">BioGame/test.bin</sourcefile>
       <blacklistedfile>BioGame/old.bin</blacklistedfile>
     </mod></mods>"#;
+    #[test]
+    fn verifies_complete_installed_manifest_and_rejects_missing_or_extra_files() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-verify-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(root.join("BioGame")).unwrap();
+        fs::write(root.join("BioGame/test.bin"), b"abc").unwrap();
+        let manifest = parse_manifest(XML, 42).unwrap();
+        verify_installed_manifest(&root, &manifest).unwrap();
+
+        fs::write(root.join("BioGame/extra.bin"), b"extra").unwrap();
+        assert!(verify_installed_manifest(&root, &manifest).unwrap_err().contains("unexpected file remains"));
+        fs::remove_file(root.join("BioGame/extra.bin")).unwrap();
+        fs::write(root.join("BioGame/test.bin"), b"wrong").unwrap();
+        assert!(verify_installed_manifest(&root, &manifest).unwrap_err().contains("MD5 mismatch"));
+        fs::remove_file(root.join("BioGame/test.bin")).unwrap();
+        assert!(verify_installed_manifest(&root, &manifest).unwrap_err().contains("missing"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn rollback_restores_replaced_files_and_removes_new_files() {
         let root = std::env::temp_dir().join(format!("ferrum-rollback-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));

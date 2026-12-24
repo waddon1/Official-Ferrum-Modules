@@ -1,0 +1,298 @@
+//! Read-only preflight for a fresh Project Milan/LMP installation.
+//!
+//! This composes the already-ported upstream manifest, MD5T source resolver,
+//! CopyManifest planner, ModInstaller archive inspection and slash scheduler.
+//! It deliberately does not create or modify the selected install target.
+
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static PREFLIGHT_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LmpInstallPreflight {
+    /// Result of validation only; this is not a completed installation.
+    pub status: String,
+    /// False until the module exposes and validates the transactional install action.
+    pub execution_available: bool,
+    pub game_root: String,
+    pub target_root: String,
+    pub archive_path: String,
+    pub archive_sha256: String,
+    pub mod_name: String,
+    pub mod_version: Option<String>,
+    pub copied_file_count: usize,
+    pub retained_source_file_count: usize,
+    pub delta_file_count: usize,
+    pub slash_build_count: usize,
+    pub slash_patch_count: usize,
+    pub slash_deletion_count: usize,
+    pub final_file_count: usize,
+    pub mod_output_count: usize,
+    pub unavailable_languages: Vec<String>,
+    pub missing_optional_localizations: Vec<String>,
+    pub skipped_drm_files: Vec<String>,
+    pub explanation: String,
+}
+
+fn reject_symlink_components(path: &Path, label: &str) -> Result<(), String> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| format!("cannot determine current directory: {error}"))?
+            .join(path)
+    };
+    let mut current = PathBuf::new();
+    for component in absolute.components() {
+        current.push(component.as_os_str());
+        let metadata = fs::symlink_metadata(&current)
+            .map_err(|error| format!("cannot inspect {label} path component {}: {error}", current.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("{label} path traverses a symbolic link: {}", current.display()));
+        }
+    }
+    Ok(())
+}
+
+fn canonical_real_directory(path: &Path, label: &str) -> Result<PathBuf, String> {
+    reject_symlink_components(path, label)?;
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("cannot inspect {label} {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("{label} must be a real directory, not a symlink"));
+    }
+    path.canonicalize()
+        .map_err(|error| format!("cannot resolve {label} {}: {error}", path.display()))
+}
+
+fn validate_target(target: &Path, game_root: &Path, backup_root: Option<&Path>) -> Result<PathBuf, String> {
+    let name = target.file_name()
+        .ok_or("LMP installation target must have a final directory name")?;
+    let parent = target.parent().filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let parent = canonical_real_directory(parent, "installation target parent")?;
+    let target = parent.join(name);
+
+    for (label, protected) in std::iter::once(("LE3 source", game_root))
+        .chain(backup_root.map(|backup| ("LE3 backup", backup)))
+    {
+        let protected = protected.canonicalize()
+            .map_err(|error| format!("cannot resolve protected {label}: {error}"))?;
+        if target.starts_with(&protected) || protected.starts_with(&target) {
+            return Err(format!(
+                "LMP target {} overlaps the protected {label} directory {}",
+                target.display(), protected.display()
+            ));
+        }
+    }
+
+    match fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err("existing LMP target must be a real directory".into());
+        }
+        Ok(_) => {
+            let mut entries = fs::read_dir(&target)
+                .map_err(|error| format!("cannot inspect existing LMP target: {error}"))?;
+            if entries.next().is_some() {
+                return Err("fresh LMP installation target must be empty; existing non-empty directories are not overwritten".into());
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect LMP target: {error}")),
+    }
+    Ok(target)
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    let mut file = File::open(path)
+        .map_err(|error| format!("cannot open LMP archive for SHA-256: {error}"))?;
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        let count = file.read(&mut buffer)
+            .map_err(|error| format!("cannot hash LMP archive: {error}"))?;
+        if count == 0 { break; }
+        digest.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+/// Inspect all inputs and resolve the complete vanilla source inventory before
+/// allowing a later install action to create a transaction or write game files.
+pub fn preflight_project_milan_install(
+    archive_path: &Path,
+    game_root: &Path,
+    backup_root: Option<&Path>,
+    target_root: &Path,
+) -> Result<LmpInstallPreflight, String> {
+    let game_root = canonical_real_directory(game_root, "LE3 source root")?;
+    let backup_root = backup_root
+        .map(|path| canonical_real_directory(path, "LE3 backup root"))
+        .transpose()?;
+    let target_root = validate_target(&target_root, &game_root, backup_root.as_deref())?;
+
+    let archive_inspection = crate::archive::inspect(archive_path)?;
+    let archive_path = PathBuf::from(&archive_inspection.source_path);
+    let archive_sha256 = sha256_file(&archive_path)?;
+
+    let mod_plan = crate::archive::inspect_project_milan_mod_archive(&archive_path)?;
+    if mod_plan.files.is_empty() || mod_plan.mod_outputs.is_empty() {
+        return Err("selected archive contains no supported Project Milan ModInstaller outputs".into());
+    }
+
+    let workspace = std::env::temp_dir().join(format!(
+        "ferrum-lmp-preflight-{}-{}",
+        std::process::id(),
+        PREFLIGHT_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&workspace)
+        .map_err(|error| format!("cannot create temporary LMP preflight workspace: {error}"))?;
+
+    let result = (|| -> Result<LmpInstallPreflight, String> {
+        let assets = crate::archive::extract_milan_delta_assets(
+            &archive_path,
+            &workspace.join("MilanDelta"),
+        )?;
+        let plan = crate::install_plan::load_milan_install_plan(&assets.root)?;
+        let database = crate::source::load_pinned_le3_database()?;
+
+        let delta_filenames = plan.delta_operations.iter()
+            .map(|operation| operation.filename.clone())
+            .collect::<Vec<_>>();
+        let mod_outputs = mod_plan.mod_outputs.iter().cloned().collect::<Vec<_>>();
+        let options = crate::copy_manifest::CopyPlanOptions {
+            localizations: vec!["INT".into()],
+            mod_outputs,
+            delta_filenames,
+            leave_basegame_tfcs_in_source: true,
+        };
+        let manifests = crate::upstream_manifest::project_milan_base_copy_manifests();
+        let copy_plan = crate::copy_manifest::CopyPlan::build_with_options(
+            &game_root,
+            &manifests,
+            &options,
+            |candidate| {
+                let Ok(relative) = candidate.strip_prefix(&game_root) else { return false; };
+                let relative = relative.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+                crate::source::resolve_vanilla_source(
+                    &game_root,
+                    backup_root.as_deref(),
+                    &relative,
+                    &database,
+                    &[],
+                    b"MEM!",
+                ).is_ok()
+            },
+        )?;
+        if !copy_plan.missing_required.is_empty() {
+            let preview = copy_plan.missing_required.iter().take(8)
+                .cloned().collect::<Vec<_>>().join(", ");
+            return Err(format!(
+                "{} required LE3 source file(s) are missing or cannot be verified. First missing files: {}",
+                copy_plan.missing_required.len(), preview
+            ));
+        }
+
+        let resolved = crate::copy_manifest::resolve_copy_sources(
+            &copy_plan,
+            &game_root,
+            backup_root.as_deref(),
+            &database,
+            &[],
+            b"MEM!",
+        )?;
+        let (_, schedule) = crate::install_pipeline::prepare_project_milan_install_schedule_for_plan(
+            &archive_path,
+            &plan,
+            &resolved,
+        )?;
+
+        Ok(LmpInstallPreflight {
+            status: "preflight_passed".into(),
+            execution_available: false,
+            game_root: game_root.display().to_string(),
+            target_root: target_root.display().to_string(),
+            archive_path: archive_path.display().to_string(),
+            archive_sha256,
+            mod_name: mod_plan.mod_name,
+            mod_version: mod_plan.mod_version,
+            copied_file_count: resolved.copies.len(),
+            retained_source_file_count: resolved.left_in_source.len(),
+            delta_file_count: plan.delta_operations.len(),
+            slash_build_count: schedule.inline_builds.len() + schedule.post_install_builds.len(),
+            slash_patch_count: schedule.base_file_patches.len() + schedule.mod_file_patches.len(),
+            slash_deletion_count: schedule.post_install_deletions.len(),
+            final_file_count: plan.final_files.len(),
+            mod_output_count: schedule.mod_output_paths.len(),
+            unavailable_languages: resolved.unavailable_languages,
+            missing_optional_localizations: copy_plan.missing_optional_localizations,
+            skipped_drm_files: copy_plan.skipped_drm_files,
+            explanation: "All required inputs, upstream manifests, vanilla source files, ModInstaller outputs and slash dependencies passed read-only preflight. No game files were changed. Transactional install execution is not yet exposed; this result must not be treated as an installed or installable LMP target.".into(),
+        })
+    })();
+
+    let _ = fs::remove_dir_all(&workspace);
+    result
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_root(label: &str) -> PathBuf {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!(
+            "ferrum-lmp-preflight-{label}-{}-{nonce}",
+            std::process::id()
+        ))
+    }
+
+    #[test]
+    fn rejects_target_inside_original_game_directory() {
+        let root = temp_root("overlap");
+        fs::create_dir_all(&root).unwrap();
+        let target = root.join("LMP");
+        let error = validate_target(&target, &root, None).unwrap_err();
+        assert!(error.contains("overlaps the protected LE3 source"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_non_empty_existing_target() {
+        let root = temp_root("non-empty");
+        let game = root.join("Game");
+        let target = root.join("LMP");
+        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("user-data.txt"), b"preserve").unwrap();
+
+        let error = validate_target(&target, &game, None).unwrap_err();
+        assert!(error.contains("must be empty"));
+        assert_eq!(fs::read(target.join("user-data.txt")).unwrap(), b"preserve");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_game_root_components() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("symlink");
+        let real = root.join("real");
+        let link = root.join("link");
+        fs::create_dir_all(&real).unwrap();
+        symlink(&real, &link).unwrap();
+
+        let error = canonical_real_directory(&link, "LE3 source root").unwrap_err();
+        assert!(error.contains("symbolic link"));
+        fs::remove_dir_all(root).unwrap();
+    }
+}

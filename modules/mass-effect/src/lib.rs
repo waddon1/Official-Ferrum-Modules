@@ -19,6 +19,7 @@ pub mod copy_manifest;
 pub mod upstream_manifest;
 pub mod mod_installer;
 pub mod archive;
+pub mod install_preflight;
 pub mod native_mods;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -302,6 +303,9 @@ pub fn discover_lmp_installs() -> Vec<LmpInstallCandidate> {
         let game_root = PathBuf::from(&game.game_root);
         let candidates = [
             game_root.clone(),
+            game_root.join("Game/LMP"),
+            game_root.join("Game/ME3/LMP"),
+            game_root.join("Game/ME3"),
             game_root.join("LMP"),
             game_root.join("LMP/ME3"),
             game_root.join("Mass Effect Legendary Edition Multiplayer"),
@@ -390,6 +394,28 @@ fn find_lmp_dlc_descriptor(dlc_root: &Path) -> Option<(String, Option<String>)> 
     for entry in entries.flatten() {
         let directory = entry.path();
         if !real_directory(&directory) { continue; }
+
+        // A deployed ME3Tweaks mod may not retain its source ModDesc.ini.
+        // _metacmm.txt is written into the deployed DLC directory and carries
+        // the mod name/version plus its update metadata.
+        let metacmm = directory.join("_metacmm.txt");
+        if regular_file(&metacmm) {
+            if let Ok(contents) = fs::read_to_string(&metacmm) {
+                let mut lines = contents.lines();
+                let name = lines.next().unwrap_or_default().trim().to_owned();
+                let version = lines.next().unwrap_or_default().trim().to_owned();
+                let lower = name.to_ascii_lowercase();
+                let is_lmp = lower.contains("legendary edition multiplayer")
+                    || lower.contains("project milan")
+                    || lower == "lmp"
+                    || lower.starts_with("lmp ");
+                if is_lmp && !version.is_empty() {
+                    let relative = directory.strip_prefix(dlc_root.parent()?.parent()?).ok()?;
+                    return Some((relative.to_string_lossy().replace('\\', "/"), Some(version)));
+                }
+            }
+        }
+
         let mut descriptor = None;
         if let Ok(files) = fs::read_dir(&directory) {
             for file in files.flatten() {
@@ -559,6 +585,23 @@ mod tests {
         assert_eq!(result.version.as_deref(), Some("1.1"));
         assert_eq!(result.version_source.as_deref(), Some("BioGame/DLC/DLC_MOD_LMP/ModDesc.ini"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recognizes_deployed_lmp_from_me3tweaks_metacmm_without_moddesc() {
+        let root = env::temp_dir().join(format!("ferrum-me-lmp-metacmm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dlc = root.join("BioGame/DLC/DLC_MOD_ProjectMilan");
+        fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
+        fs::create_dir_all(&dlc).unwrap();
+        fs::write(root.join("Binaries/Win64/MassEffect3.exe"), b"test executable").unwrap();
+        fs::write(dlc.join("_metacmm.txt"),
+            "Legendary Edition Multiplayer\n1.0.36\n143\n\n[MDFEATURELEVEL]10\n[SOURCEMODDESC]LMP\\Legendary Edition Multiplayer\\moddesc.ini\n[NEXUSUPDATECODE]2009\n").unwrap();
+        let result = inspect_lmp_install(&root).unwrap();
+        assert_eq!(result.status, "recognized");
+        assert_eq!(result.version.as_deref(), Some("1.0.36"));
+        assert_eq!(result.version_source.as_deref(), Some("BioGame/DLC/DLC_MOD_ProjectMilan"));
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
