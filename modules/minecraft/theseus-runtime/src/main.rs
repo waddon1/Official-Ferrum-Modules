@@ -409,6 +409,7 @@ async fn dispatch(request: Request) -> Result<Value> {
             | "jobs.resume"
             | "jobs.retry"
             | "auth.finish_login"
+            | "auth.launch_session"
             | "auth.set_default_user"
             | "auth.remove_user"
     );
@@ -606,6 +607,10 @@ async fn dispatch_inner(request: Request) -> Result<Value> {
                 "name": credentials.offline_profile.name,
                 "active": credentials.active
             }))
+        }
+        "auth.launch_session" => {
+            theseus::minecraft_auth::launch_session().await?
+                .context("no active Microsoft Minecraft account; sign in first")
         }
         "auth.users" => {
             let users = theseus::minecraft_auth::users().await?;
