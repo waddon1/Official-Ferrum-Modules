@@ -24,7 +24,7 @@ Planned delivery order:
 
 1. Detect and adopt existing Linux Steam/Proton installations without changing their files.
 2. Import and inspect manually downloaded LMP archives, identifying the LMP ModDesc and its installer manifests.
-3. Port the Project Milan base-installer plan: validate the LE3 source/backup, resolve required source files, apply MilanDelta patches, convert package licensee versions, apply the signed slash manifest, and build a separate LMP target.
+3. Port the Project Milan base-installer plan: validate the LE3 source/backup, resolve required source files, apply MilanDelta patches, convert package licensee versions, apply the upstream slash manifest, and build a separate LMP target.
 4. Verify, register, launch and manage LMP installations.
 5. Complete the ME3Tweaks incremental updater compatibility work, including real LMP fixtures and live service validation.
 6. Add Nexus integration through Ferrum Core's shared provider service when public-app access is approved.
@@ -32,6 +32,31 @@ Planned delivery order:
 Manual downloads and local archive imports are intended to work independently of Nexus account/API access.
 
 The fresh-install port requirements are tracked in [the Project Milan installer compatibility specification](../../docs/mass-effect-project-milan-installer-compatibility.md). This is a separate base-game build workflow, not a normal archive extraction.
+
+## Project Milan fresh-install foundation
+
+The module now contains a staged fresh-install execution pipeline for the upstream Project Milan sequence: resolved LE3 CopyManifest sources, MilanDelta, licensee conversion, slash operations, ModInstaller output callbacks, final-state verification and transactional publication. The LEC bridge also exposes the pinned upstream AutoTOC implementation for a staged LMP target through Wine/Proton.
+
+Native runtime dependencies are fetched at install time from the official ME3Tweaks GitHub sources/releases, pinned to exact revisions and SHA-256 verified. Ferrum does not bundle or redistribute the Bink proxy, MilanHost ASI, or VC145 runtime archive in its module package.
+
+This is not yet a user-accessible fresh installer. The module protocol does not currently expose the execution pipeline, and the pipeline now stages the hash-verified official Bink ASI loader, MilanHost v25.0 ASI, and VC145 runtime; writes the exact ME3Tweaks VDB2 target database; and detects linker-patch merge requirements. Managed-reinstall GamerSettings preservation, the linker-patch merge executor (if needed by a supported package), module protocol/UI wiring, and real-archive/LEC validation remain outstanding. Non-empty target directories are refused; managed reinstall is not yet supported.
+
+## Independent MilanHost updater
+
+MilanHost is a required component of a fresh LMP installation and must also have an updater that can operate independently of LMP updates. The fresh-install pipeline stages the official, SHA-256-verified MilanHost ASI and its required ASI-loading dependencies. That initial installation does not constitute an updater.
+
+A dedicated MilanHost updater is required alongside the ME3Tweaks-compatible LMP updater:
+
+- Discover and check official MilanHost releases independently of LMP update checks.
+- Track the installed MilanHost version separately from the installed LMP version.
+- Download and SHA-256 verify the correct official release asset before staging it.
+- Update or roll back the MilanHost ASI without reinstalling, modifying, or changing the version of LMP.
+- An LMP update is allowed to update or replace the installed MilanHost version as part of the LMP update. This is intentional and must not be treated as a conflict with MilanHost's independent updater.
+- Keep separate update status, release information, and user-triggered update actions in the LMP management interface.
+
+The initial LMP installation installs the required MilanHost version. After installation, users must be able to update MilanHost separately without updating or modifying LMP. LMP updates may also update or overwrite MilanHost as part of the LMP update process; the independent updater exists so MilanHost can receive updates between LMP releases, not to prevent LMP updates from replacing it.
+
+This updater is planned; it is not implemented by the current LMP updater.
 
 ## ME3Tweaks incremental updater
 

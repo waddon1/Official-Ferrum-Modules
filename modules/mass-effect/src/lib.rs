@@ -1,5 +1,25 @@
 //! Linux-first discovery and management for Mass Effect Legendary Edition.
+pub mod installer;
+pub mod lec_bridge;
+pub mod proton;
+pub mod jpatch;
+pub mod source;
+pub mod slash;
 pub mod update;
+pub mod tlk;
+pub mod transaction;
+pub mod target_database;
+pub mod final_validation;
+pub mod install_plan;
+pub mod install_pipeline;
+pub mod licensee;
+pub mod linker_patches;
+pub mod delta_executor;
+pub mod copy_manifest;
+pub mod upstream_manifest;
+pub mod mod_installer;
+pub mod archive;
+pub mod native_mods;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -7,7 +27,7 @@ use std::{
     env,
     fs::{self, File},
     io::Read,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 pub const STEAM_APP_ID: &str = "1328670";
@@ -53,16 +73,38 @@ pub struct SteamInstallCandidate {
 }
 
 pub fn validate_relative_path(value: &str) -> Result<PathBuf, String> {
-    if value.is_empty() || value.contains('\\') || value.contains('\0') {
-        return Err("path must be a non-empty relative path using forward slashes".into());
-    }
-    let path = Path::new(value);
-    if path.is_absolute()
-        || path.components().any(|component| !matches!(component, Component::Normal(_)))
+    // Manifest paths are a portable wire format, not native OS paths. Validate
+    // Windows drive/UNC/ADS and reserved-name rules even when running on Linux.
+    if value.is_empty()
+        || value.starts_with('/')
+        || value.contains('\\')
+        || value.contains('\0')
+        || value.contains(':')
     {
-        return Err("path contains an absolute or non-normal component".into());
+        return Err("path must be a portable relative path using forward slashes".into());
     }
-    Ok(path.to_path_buf())
+    let components = value.split('/').collect::<Vec<_>>();
+    if components.iter().any(|part| {
+        part.is_empty()
+            || *part == "."
+            || *part == ".."
+            || part.ends_with('.')
+            || part.ends_with(' ')
+            || part.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+            || is_windows_reserved_component(part)
+    }) {
+        return Err("path contains an unsafe or non-portable component".into());
+    }
+    Ok(components.iter().collect())
+}
+
+fn is_windows_reserved_component(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or(component).trim_end_matches([' ', '.']);
+    let upper = stem.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        || (upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && matches!(upper.as_bytes()[3], b'1'..=b'9'))
 }
 
 fn reject_symlink_components(path: &Path) -> Result<(), String> {

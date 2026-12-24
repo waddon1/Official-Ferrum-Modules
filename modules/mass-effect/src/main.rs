@@ -1,4 +1,4 @@
-mod archive;
+use ferrum_mass_effect_module::archive;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -76,10 +76,11 @@ fn dispatch(request: Request) -> Response {
                     "id": "lmp-install",
                     "title": "Install LMP",
                     "nodes": [
-                        {"type":"text","id":"lmp-install-intro","text":"Download the full main Legendary Edition Multiplayer 1.1 archive from Nexus Mods, not the smaller 1.0.36-to-1.1 update (which requires an existing 1.0.36 installation), then select the original archive here. Ferrum will inspect the package and import an immutable copy into its module library. The Project Milan Launcher is a separate optional mod, not part of this archive. This stage does not modify your Steam game installation."},
+                        {"type":"text","id":"lmp-install-intro","text":"Download the full main Legendary Edition Multiplayer 1.1 archive from Nexus Mods, not the smaller 1.0.36-to-1.1 update (which requires an existing 1.0.36 installation), then select the original archive here. Ferrum will inspect the package and import an immutable copy into its module library. The Project Milan Launcher mod is optional and separate from the LMP base package. MilanHost is a separate required ASI dependency for multiplayer functionality; Ferrum downloads it from its pinned official release and verifies its SHA-256 during installation rather than trusting arbitrary native code inside this archive. This stage does not modify your Steam game installation."},
                         {"type":"file_picker","id":"lmp-archive","label":"LMP package archive","placeholder":"Select the downloaded .7z or .zip package"},
                         {"type":"action","id":"inspect-lmp-package","label":"Inspect LMP archive","action":{"method":"mass_effect.lmp.package.inspect","params":{"path":{"$input":"lmp-archive"}}}},
                         {"type":"action","id":"import-lmp-package","label":"Import archive into Ferrum","action":{"method":"mass_effect.lmp.package.import","params":{"path":{"$input":"lmp-archive"}}}},
+                        {"type":"action","id":"plan-lmp-mod","label":"Preview Project Milan file mapping","action":{"method":"mass_effect.lmp.package.plan_mod","params":{"path":{"$input":"lmp-archive"}}}},
                         {"type":"action","id":"list-lmp-packages","label":"Show imported LMP packages","action":{"method":"mass_effect.lmp.package.list","params":{}}}
                     ]
                 },
@@ -101,6 +102,15 @@ fn dispatch(request: Request) -> Response {
             match archive::inspect(Path::new(path)) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "lmp_package_inspection_failed", error),
+            }
+        }
+        "mass_effect.lmp.package.plan_mod" => {
+            let Some(path) = request.params.get("path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select an LMP package archive first");
+            };
+            match archive::inspect_project_milan_mod_archive(Path::new(path)) {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "lmp_mod_plan_failed", error),
             }
         }
         "mass_effect.lmp.package.list" => {

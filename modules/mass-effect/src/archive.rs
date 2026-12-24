@@ -137,11 +137,13 @@ fn validate_entry_path(raw: &str) -> Result<String, String> {
         return Err("archive contains an empty or NUL-containing entry path".into());
     }
     let normalized = raw.replace('\\', "/");
-    if normalized.starts_with('/') || normalized.starts_with("//")
-        || normalized.split('/').any(|part| part == ".." || part.contains(':'))
+    let trimmed = normalized.trim_end_matches('/');
+    if trimmed.is_empty() || trimmed.starts_with('/')
+        || trimmed.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part.contains(':'))
     {
         return Err(format!("archive contains an unsafe entry path: {raw}"));
     }
+    let normalized = trimmed.to_owned();
     let path = Path::new(&normalized);
     if path.components().any(|part| !matches!(part, Component::Normal(_))) {
         return Err(format!("archive contains a non-relative entry path: {raw}"));
@@ -184,6 +186,28 @@ fn parse_descriptor(text: &str, descriptor_path: &str) -> PackageComponent {
     PackageComponent { kind: kind.into(), name, version, descriptor_path: descriptor_path.into() }
 }
 
+fn validate_7z_attributes(attributes: u32, is_directory: bool, name: &str) -> Result<bool, String> {
+    // 7-Zip stores Unix mode in the high 16 bits and marks it with bit 15.
+    // Windows reparse points are rejected as well; they can represent links.
+    if attributes & 0x0000_0400 != 0 {
+        return Err(format!("7z archive contains a reparse-point entry: {name}"));
+    }
+    if attributes & 0x0000_8000 != 0 {
+        let unix_mode = attributes >> 16;
+        let file_type = unix_mode & 0o170000;
+        if file_type == 0o120000 {
+            return Err(format!("7z archive contains a symbolic link: {name}"));
+        }
+        if file_type != 0 && file_type != 0o100000 && file_type != 0o040000 {
+            return Err(format!("7z archive contains an unsupported special file: {name}"));
+        }
+        if is_directory && file_type == 0o100000 {
+            return Err(format!("7z archive has inconsistent directory attributes: {name}"));
+        }
+    }
+    Ok(false)
+}
+
 fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, Vec<PackageComponent>, bool, bool), String> {
     let mut entries = Vec::new();
     let mut seen_paths = BTreeSet::new();
@@ -203,7 +227,7 @@ fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, V
                 if entry.is_anti_item() {
                     return Err(format!("archive contains an unsupported anti-item entry: {}", entry.name()));
                 }
-                let is_symlink = false;
+                let is_symlink = validate_7z_attributes(entry.windows_attributes(), entry.is_directory(), entry.name())?;
                 entries.push(EntryInfo {
                     path: safe.clone(),
                     archive_name: entry.name().to_owned(),
@@ -279,6 +303,294 @@ fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, V
     Ok((entries, components, milan_delta, slash_manifest))
 }
 
+const MAX_MILAN_DELTA_ENTRIES: usize = 100_000;
+const MAX_MILAN_DELTA_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_MILAN_DELTA_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct MilanDeltaAssets {
+    /// Root containing manifest.json and all MilanDelta payload subdirectories.
+    pub root: PathBuf,
+    pub manifest_path: PathBuf,
+    pub slash_manifest_path: PathBuf,
+    pub file_count: usize,
+    pub total_uncompressed_bytes: u64,
+}
+
+/// Safely extract only the MilanDelta subtree from an imported LMP package.
+/// The rest of the package is left untouched; the ModInstaller payload is
+/// consumed separately by install_project_milan_mod_with_slash_callback.
+pub fn extract_milan_delta_assets(
+    archive_path: &Path,
+    destination_root: &Path,
+) -> Result<MilanDeltaAssets, String> {
+    let format = detect_format(archive_path)?;
+    let (entries, _, has_delta_manifest, has_slash_manifest) = scan_entries(archive_path, format)?;
+    if !has_delta_manifest || !has_slash_manifest {
+        return Err("LMP package is missing its MilanDelta or slash manifest".into());
+    }
+
+    let manifest_entries: Vec<&EntryInfo> = entries.iter().filter(|entry| {
+        !entry.is_directory && entry.path.to_ascii_lowercase().ends_with("milandelta/manifest.json")
+    }).collect();
+    if manifest_entries.len() != 1 {
+        return Err(format!("expected exactly one MilanDelta/manifest.json, found {}", manifest_entries.len()));
+    }
+    let manifest_entry = manifest_entries[0];
+    let lower_manifest = manifest_entry.path.to_ascii_lowercase();
+    let marker = "milandelta/manifest.json";
+    let marker_start = lower_manifest.rfind(marker)
+        .ok_or("cannot determine MilanDelta archive prefix")?;
+    if marker_start > 0 && !lower_manifest[..marker_start].ends_with('/') {
+        return Err("MilanDelta manifest path has no directory boundary".into());
+    }
+    let prefix_end = marker_start + "milandelta/".len();
+    let prefix = manifest_entry.path[..prefix_end].to_owned();
+    let prefix_lower = prefix.to_ascii_lowercase();
+
+    let slash_entries: Vec<&EntryInfo> = entries.iter().filter(|entry| {
+        if entry.is_directory { return false; }
+        let lower = entry.path.to_ascii_lowercase();
+        lower == format!("{prefix_lower}slash/slash.json")
+            || lower == format!("{prefix_lower}slash.json")
+    }).collect();
+    if slash_entries.len() != 1 {
+        return Err(format!("expected exactly one slash manifest in MilanDelta, found {}", slash_entries.len()));
+    }
+    let slash_entry = slash_entries[0];
+
+    let selected: Vec<&EntryInfo> = entries.iter()
+        .filter(|entry| entry.path.to_ascii_lowercase().starts_with(&prefix_lower))
+        .filter(|entry| entry.path.len() > prefix.len())
+        .collect();
+    let file_count = selected.iter().filter(|entry| !entry.is_directory).count();
+    if file_count > MAX_MILAN_DELTA_ENTRIES {
+        return Err(format!("MilanDelta contains too many files: {file_count}"));
+    }
+    let mut total_bytes = 0u64;
+    for entry in selected.iter().filter(|entry| !entry.is_directory) {
+        if entry.is_symlink {
+            return Err(format!("MilanDelta contains a symbolic link: {}", entry.path));
+        }
+        if entry.size > MAX_MILAN_DELTA_FILE_BYTES {
+            return Err(format!("MilanDelta file exceeds the extraction limit: {}", entry.path));
+        }
+        total_bytes = total_bytes.checked_add(entry.size)
+            .ok_or("MilanDelta total uncompressed size overflow")?;
+        if total_bytes > MAX_MILAN_DELTA_TOTAL_BYTES {
+            return Err("MilanDelta subtree exceeds the total extraction size limit".into());
+        }
+    }
+
+    // The destination must be new. This prevents extraction into an existing
+    // game directory or mixing payloads from different package versions.
+    match fs::symlink_metadata(destination_root) {
+        Ok(_) => return Err(format!("MilanDelta extraction destination already exists: {}", destination_root.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect MilanDelta extraction destination: {error}")),
+    }
+    ensure_real_directory_tree(destination_root.parent().ok_or("MilanDelta destination has no parent")?)?;
+    fs::create_dir(destination_root)
+        .map_err(|e| format!("cannot create MilanDelta extraction destination: {e}"))?;
+    let root = destination_root.canonicalize()
+        .map_err(|e| format!("cannot resolve MilanDelta extraction destination: {e}"))?;
+
+    let extraction = match format {
+        ArchiveFormat::SevenZip => extract_milan_delta_7z(archive_path, &root, &prefix_lower, &selected),
+        ArchiveFormat::Zip => extract_milan_delta_zip(archive_path, &root, &prefix_lower, &selected),
+    };
+    if let Err(error) = extraction {
+        let _ = fs::remove_dir_all(&root);
+        return Err(error);
+    }
+
+    let manifest_relative = manifest_entry.path[prefix.len()..].to_owned();
+    let slash_relative = slash_entry.path[prefix.len()..].to_owned();
+    let manifest_path = root.join(validate_entry_path(&manifest_relative)?);
+    let slash_manifest_path = root.join(validate_entry_path(&slash_relative)?);
+    for (label, path) in [("MilanDelta manifest", &manifest_path), ("slash manifest", &slash_manifest_path)] {
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|e| format!("extracted {label} is missing: {e}"))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            let _ = fs::remove_dir_all(&root);
+            return Err(format!("extracted {label} is not a regular file"));
+        }
+    }
+
+    Ok(MilanDeltaAssets {
+        root,
+        manifest_path,
+        slash_manifest_path,
+        file_count,
+        total_uncompressed_bytes: total_bytes,
+    })
+}
+
+fn ensure_real_directory_tree(path: &Path) -> Result<(), String> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(format!("MilanDelta extraction path traverses a symlink or non-directory: {}", current.display()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current)
+                    .map_err(|e| format!("cannot create MilanDelta extraction directory {}: {e}", current.display()))?;
+            }
+            Err(error) => return Err(format!("cannot inspect MilanDelta extraction directory {}: {error}", current.display())),
+        }
+    }
+    Ok(())
+}
+
+fn ensure_milan_delta_directory(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let safe = validate_entry_path(relative)?;
+    let mut current = root.to_path_buf();
+    for component in Path::new(&safe).components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(format!("MilanDelta directory traverses a symlink or non-directory: {}", current.display()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current)
+                    .map_err(|e| format!("cannot create MilanDelta directory {}: {e}", current.display()))?;
+            }
+            Err(error) => return Err(format!("cannot inspect MilanDelta directory {}: {error}", current.display())),
+        }
+    }
+    Ok(current)
+}
+
+fn prepare_milan_delta_file(root: &Path, relative: &str) -> Result<(PathBuf, PathBuf, File), String> {
+    let safe = validate_entry_path(relative)?;
+    let relative_path = Path::new(&safe);
+    let parent_relative = relative_path.parent().unwrap_or_else(|| Path::new(""));
+    let parent = if parent_relative.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        ensure_milan_delta_directory(root, &parent_relative.to_string_lossy())?
+    };
+    let filename = relative_path.file_name().ok_or("MilanDelta file has no filename")?;
+    let destination = parent.join(filename);
+    match fs::symlink_metadata(&destination) {
+        Ok(_) => return Err(format!("duplicate extracted MilanDelta destination: {}", destination.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect MilanDelta destination: {error}")),
+    }
+    let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".{}.ferrum-{id}.tmp", filename.to_string_lossy()));
+    let file = OpenOptions::new().write(true).create_new(true).open(&temp)
+        .map_err(|e| format!("cannot create temporary MilanDelta file {}: {e}", temp.display()))?;
+    Ok((destination, temp, file))
+}
+
+fn finish_milan_delta_file(
+    destination: &Path,
+    temp: &Path,
+    mut file: File,
+    written: u64,
+    expected_size: u64,
+) -> Result<(), String> {
+    if written != expected_size {
+        let _ = fs::remove_file(temp);
+        return Err(format!("MilanDelta extraction size mismatch for {}: expected {expected_size}, got {written}", destination.display()));
+    }
+    if let Err(error) = file.sync_all() {
+        let _ = fs::remove_file(temp);
+        return Err(format!("cannot sync extracted MilanDelta file: {error}"));
+    }
+    drop(file);
+    if let Err(error) = fs::rename(temp, destination) {
+        let _ = fs::remove_file(temp);
+        return Err(format!("cannot publish extracted MilanDelta file: {error}"));
+    }
+    Ok(())
+}
+
+fn extract_milan_delta_7z(
+    archive_path: &Path,
+    root: &Path,
+    prefix_lower: &str,
+    selected: &[&EntryInfo],
+) -> Result<(), String> {
+    let mut archive = ArchiveReader::open(archive_path, Password::empty())
+        .map_err(|e| format!("cannot reopen 7z LMP package for MilanDelta extraction: {e}"))?;
+    let selected_names: BTreeSet<String> = selected.iter().map(|entry| entry.archive_name.clone()).collect();
+    archive.for_each_entries(|entry, reader| {
+        let safe = validate_entry_path(entry.name())
+            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
+        if !safe.to_ascii_lowercase().starts_with(prefix_lower)
+            || !selected_names.contains(entry.name())
+        {
+            return Ok(true);
+        }
+        let is_directory = entry.is_directory();
+        validate_7z_attributes(entry.windows_attributes(), is_directory, entry.name())
+            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
+        let relative = safe[prefix_lower.len()..].to_owned();
+        if relative.is_empty() { return Ok(true); }
+        if is_directory {
+            ensure_milan_delta_directory(root, &relative)
+                .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
+            return Ok(true);
+        }
+        let size = entry.size();
+        let (destination, temp, mut output) = prepare_milan_delta_file(root, &relative)
+            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
+        let mut limited = reader.take(size.saturating_add(1));
+        let written = std::io::copy(&mut limited, &mut output)
+            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error.to_string())))?;
+        finish_milan_delta_file(&destination, &temp, output, written, size)
+            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
+        Ok(true)
+    }).map_err(|e| format!("cannot extract MilanDelta subtree from 7z archive: {e}"))?;
+    Ok(())
+}
+
+fn extract_milan_delta_zip(
+    archive_path: &Path,
+    root: &Path,
+    prefix_lower: &str,
+    selected: &[&EntryInfo],
+) -> Result<(), String> {
+    let file = File::open(archive_path)
+        .map_err(|e| format!("cannot reopen ZIP LMP package for MilanDelta extraction: {e}"))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| format!("cannot read ZIP archive for MilanDelta extraction: {e}"))?;
+    let selected_names: BTreeSet<String> = selected.iter().map(|entry| entry.archive_name.clone()).collect();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)
+            .map_err(|e| format!("cannot read ZIP entry {index} during MilanDelta extraction: {e}"))?;
+        let safe = validate_entry_path(entry.name())?;
+        if !safe.to_ascii_lowercase().starts_with(prefix_lower)
+            || !selected_names.contains(entry.name())
+        {
+            continue;
+        }
+        if entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+            return Err(format!("ZIP MilanDelta subtree contains a symbolic link: {}", entry.name()));
+        }
+        let relative = safe[prefix_lower.len()..].to_owned();
+        if relative.is_empty() { continue; }
+        if entry.is_dir() {
+            ensure_milan_delta_directory(root, &relative)?;
+            continue;
+        }
+        let size = entry.size();
+        let entry_name = entry.name().to_owned();
+        let (destination, temp, mut output) = prepare_milan_delta_file(root, &relative)?;
+        let mut limited = entry.take(size.saturating_add(1));
+        let written = std::io::copy(&mut limited, &mut output)
+            .map_err(|e| format!("cannot extract {entry_name} from ZIP: {e}"))?;
+        finish_milan_delta_file(&destination, &temp, output, written, size)?;
+    }
+    Ok(())
+}
+
 fn build_inspection(path: &Path) -> Result<(PackageInspection, ArchiveFormat), String> {
     let (canonical, size) = checked_source(path)?;
     let format = detect_format(&canonical)?;
@@ -315,7 +627,7 @@ pub fn inspect(path: &Path) -> Result<PackageInspection, String> {
     build_inspection(path).map(|(inspection, _)| inspection)
 }
 
-fn data_root() -> Result<PathBuf, String> {
+pub(crate) fn data_root() -> Result<PathBuf, String> {
     let base = if let Some(value) = env::var_os("XDG_DATA_HOME") {
         PathBuf::from(value)
     } else {
@@ -487,9 +799,468 @@ pub fn list_imports() -> Result<Vec<PackageImport>, String> {
     Ok(imports)
 }
 
+/// Result of installing the Project Milan custom-DLC component into an
+/// unpublished LMP staging tree.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectMilanInstallResult {
+    pub mod_name: String,
+    pub mod_version: Option<String>,
+    pub installed_file_count: usize,
+    pub splash_installed: bool,
+    pub mod_outputs: Vec<String>,
+}
+
+fn checked_install_destination(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    reject_symlink_components(root)?;
+    let relative = crate::installer::validate_manifest_path(relative)?;
+    let root_meta = fs::symlink_metadata(root)
+        .map_err(|e| format!("cannot inspect LMP staging root: {e}"))?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err("LMP staging root must be an existing real directory".into());
+    }
+    let components: Vec<_> = relative.components().collect();
+    let mut current = root.to_path_buf();
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        let last = index + 1 == components.len();
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!("ModInstaller output traverses a symbolic link: {}", current.display()));
+            }
+            Ok(metadata) if !last && !metadata.is_dir() => {
+                return Err(format!("ModInstaller output parent is not a directory: {}", current.display()));
+            }
+            Ok(metadata) if last && !metadata.is_file() => {
+                return Err(format!("ModInstaller output is not a regular file: {}", current.display()));
+            }
+            Ok(_) => {}
+            Err(error) if !last && error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current).map_err(|e| format!("cannot create ModInstaller output directory {}: {e}", current.display()))?;
+            }
+            Err(error) if last && error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot inspect ModInstaller output {}: {error}", current.display())),
+        }
+    }
+    Ok(current)
+}
+
+fn write_mod_output_from_reader<R: Read + ?Sized>(
+    staging_root: &Path,
+    relative: &str,
+    reader: &mut R,
+    expected_size: u64,
+    mut post_file_installed: Option<&mut dyn FnMut(&str, &Path) -> Result<(), String>>,
+) -> Result<(), String> {
+    let destination = checked_install_destination(staging_root, relative)?;
+    let parent = destination.parent().ok_or("ModInstaller output has no parent directory")?;
+    let mut temporary = None;
+    for _ in 0..128 {
+        let sequence = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".ferrum-modinstall-{}-{sequence}.tmp", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(mut file) => {
+                let mut limited = reader.take(expected_size.saturating_add(1));
+                let copied = match std::io::copy(&mut limited, &mut file) {
+                    Ok(size) => size,
+                    Err(error) => {
+                        let _ = fs::remove_file(&candidate);
+                        return Err(format!("cannot stream ModInstaller output {relative}: {error}"));
+                    }
+                };
+                if copied != expected_size {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(format!(
+                        "ModInstaller output {relative} has {} bytes; archive metadata expected {}",
+                        copied, expected_size
+                    ));
+                }
+                if let Err(error) = file.sync_all() {
+                    let _ = fs::remove_file(&candidate);
+                    return Err(format!("cannot flush ModInstaller output {relative}: {error}"));
+                }
+                temporary = Some(candidate);
+                break;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("cannot create ModInstaller output staging file: {error}")),
+        }
+    }
+    let temporary = temporary.ok_or("cannot allocate a unique ModInstaller output staging file")?;
+    if let Err(error) = fs::rename(&temporary, &destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot publish ModInstaller output {relative}: {error}"));
+    }
+    if let Some(callback) = post_file_installed.as_mut() {
+        callback(relative, &destination)?;
+    }
+    Ok(())
+}
+
+fn build_archive_mod_plan(
+    archive_path: &Path,
+    format: ArchiveFormat,
+    entries: &[EntryInfo],
+    components: &[PackageComponent],
+    has_delta: bool,
+    has_slash: bool,
+) -> Result<crate::mod_installer::ModInstallPlan, String> {
+    if !has_delta || !has_slash {
+        return Err("Project Milan archive is missing its MilanDelta or slash manifest".into());
+    }
+    let lmp_descriptors: Vec<_> = components.iter().filter(|component| component.kind == "lmp").collect();
+    if lmp_descriptors.len() != 1 {
+        return Err(format!("expected exactly one Project Milan ModDesc, found {}", lmp_descriptors.len()));
+    }
+    let descriptor_path = &lmp_descriptors[0].descriptor_path;
+    let descriptor_entry = entries.iter().find(|entry| entry.path.eq_ignore_ascii_case(descriptor_path))
+        .ok_or("Project Milan ModDesc entry is missing from the archive index")?;
+    let descriptor_bytes = match format {
+        ArchiveFormat::SevenZip => {
+            let mut archive = ArchiveReader::open(archive_path, Password::empty())
+                .map_err(|e| format!("cannot reopen Project Milan 7z archive: {e}"))?;
+            archive.read_file(&descriptor_entry.archive_name)
+                .map_err(|e| format!("cannot read Project Milan ModDesc: {e}"))?
+        }
+        ArchiveFormat::Zip => {
+            let file = File::open(archive_path).map_err(|e| format!("cannot reopen Project Milan ZIP archive: {e}"))?;
+            let mut archive = ZipArchive::new(file).map_err(|e| format!("cannot reopen ZIP central directory: {e}"))?;
+            let mut entry = archive.by_name(&descriptor_entry.archive_name)
+                .map_err(|e| format!("cannot read Project Milan ModDesc: {e}"))?;
+            let mut bytes = Vec::with_capacity(entry.size() as usize);
+            entry.take(MAX_MODDESC_BYTES + 1).read_to_end(&mut bytes)
+                .map_err(|e| format!("cannot extract Project Milan ModDesc: {e}"))?;
+            if bytes.len() as u64 > MAX_MODDESC_BYTES {
+                return Err("Project Milan ModDesc exceeds the 2 MiB safety limit".into());
+            }
+            bytes
+        }
+    };
+    let descriptor_text = String::from_utf8(descriptor_bytes)
+        .map_err(|_| "Project Milan ModDesc is not valid UTF-8".to_string())?;
+    let archive_files: Vec<(String, u64)> = entries.iter()
+        .filter(|entry| !entry.is_directory && !entry.is_symlink)
+        .map(|entry| (entry.path.clone(), entry.size))
+        .collect();
+    crate::mod_installer::build_project_milan_install_plan(
+        descriptor_path, &descriptor_text, &archive_files,
+    )
+}
+
+/// Install an imported, content-addressed LMP package after verifying its
+/// SHA-256 before and after extraction. This is the preferred entry point for
+/// Ferrum-managed imports; the raw-path installer remains useful for tests.
+pub fn install_imported_project_milan_mod(
+    archive_path: &Path,
+    expected_sha256: &str,
+    staging_root: &Path,
+    post_file_installed: impl FnMut(&str, &Path) -> Result<(), String>,
+) -> Result<ProjectMilanInstallResult, String> {
+    if expected_sha256.len() != 64 || !expected_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("imported LMP archive SHA-256 is malformed".into());
+    }
+    let before = crate::sha256_file(archive_path)?;
+    if !before.sha256.eq_ignore_ascii_case(expected_sha256) {
+        return Err("imported LMP archive failed its SHA-256 integrity check before installation".into());
+    }
+    let result = install_project_milan_mod(archive_path, staging_root, post_file_installed)?;
+    let after = crate::sha256_file(archive_path)?;
+    if !after.sha256.eq_ignore_ascii_case(expected_sha256) || after.size != before.size {
+        return Err("imported LMP archive changed while ModInstaller was extracting it".into());
+    }
+    Ok(result)
+}
+
+/// Inspect the actual ModInstaller file mapping without writing any files.
+/// This gives the slash planner the exact ModOutputs set before installation.
+pub fn inspect_project_milan_mod_archive(
+    archive_path: &Path,
+) -> Result<crate::mod_installer::ModInstallPlan, String> {
+    let (canonical, _) = checked_source(archive_path)?;
+    let format = detect_format(&canonical)?;
+    let (entries, components, has_delta, has_slash) = scan_entries(&canonical, format)?;
+    build_archive_mod_plan(&canonical, format, &entries, &components, has_delta, has_slash)
+}
+
+/// Install the Project Milan custom-DLC component using the supported
+/// ModDesc/CUSTOMDLC mapping semantics. The caller supplies an unpublished
+/// transaction staging root. The callback is invoked after each ModInstaller
+/// file is written, matching the upstream slash callback.
+///
+/// This initial native implementation deliberately fails closed on alternate
+/// options and non-CUSTOMDLC jobs instead of silently omitting their effects.
+pub(crate) fn install_project_milan_mod(
+    archive_path: &Path,
+    staging_root: &Path,
+    mut post_file_installed: impl FnMut(&str, &Path) -> Result<(), String>,
+) -> Result<ProjectMilanInstallResult, String> {
+    let (canonical, _) = checked_source(archive_path)?;
+    let format = detect_format(&canonical)?;
+    let (entries, components, has_delta, has_slash) = scan_entries(&canonical, format)?;
+    let plan = build_archive_mod_plan(&canonical, format, &entries, &components, has_delta, has_slash)?;
+    let by_path: std::collections::HashMap<String, &EntryInfo> = entries.iter()
+        .filter(|entry| !entry.is_directory && !entry.is_symlink)
+        .map(|entry| (entry.path.to_ascii_lowercase(), entry))
+        .collect();
+
+    #[derive(Clone)]
+    struct WantedOutput {
+        destination: String,
+        size: u64,
+        is_splash: bool,
+    }
+    let mut wanted = std::collections::HashMap::<String, WantedOutput>::new();
+    for output in &plan.files {
+        let key = output.source_path.replace('\\', "/").to_ascii_lowercase();
+        if wanted.insert(key.clone(), WantedOutput {
+            destination: output.destination_path.clone(),
+            size: output.size,
+            is_splash: false,
+        }).is_some() {
+            return Err(format!("multiple ModInstaller destinations use the same archive source: {}", output.source_path));
+        }
+    }
+    if let Some(splash) = &plan.splash_source_path {
+        let entry = by_path.get(&splash.replace('\\', "/").to_ascii_lowercase())
+            .ok_or_else(|| format!("Project Milan splash source disappeared: {splash}"))?;
+        let key = splash.replace('\\', "/").to_ascii_lowercase();
+        if wanted.insert(key.clone(), WantedOutput {
+            // Stage the splash separately and publish it only after all
+            // ModInstaller files and their callbacks have completed.
+            destination: ".ferrum-splash-staged.bmp".into(),
+            size: entry.size,
+            is_splash: true,
+        }).is_some() {
+            return Err("Project Milan splash source is also mapped as a custom-DLC file".into());
+        }
+    }
+
+    let mut installed = 0usize;
+    let splash_installed = plan.splash_source_path.is_some();
+    match format {
+        ArchiveFormat::SevenZip => {
+            let mut archive = ArchiveReader::open(&canonical, Password::empty())
+                .map_err(|e| format!("cannot reopen Project Milan 7z archive: {e}"))?;
+            let mut found = std::collections::HashSet::new();
+            let mut extraction_error = None;
+            archive.for_each_entries(|entry, reader| {
+                let key = entry.name().replace('\\', "/").trim_end_matches('/')
+                    .to_ascii_lowercase();
+                if let Some(output) = wanted.get(&key) {
+                    if extraction_error.is_none() {
+                        let callback = if output.is_splash {
+                            None
+                        } else {
+                            Some(&mut post_file_installed as &mut dyn FnMut(&str, &Path) -> Result<(), String>)
+                        };
+                        match write_mod_output_from_reader(
+                            staging_root, &output.destination, reader, output.size, callback,
+                        ) {
+                            Ok(()) => {
+                                found.insert(key);
+                                if !output.is_splash { installed += 1; }
+                            }
+                            Err(error) => extraction_error = Some(error),
+                        }
+                    } else {
+                        std::io::copy(reader, &mut std::io::sink())?;
+                    }
+                } else {
+                    std::io::copy(reader, &mut std::io::sink())?;
+                }
+                Ok(true)
+            }).map_err(|e| format!("cannot stream Project Milan 7z archive: {e}"))?;
+            if let Some(error) = extraction_error { return Err(error); }
+            let missing: Vec<String> = wanted.keys().filter(|key| !found.contains(*key)).cloned().collect();
+            if !missing.is_empty() {
+                return Err(format!("Project Milan archive is missing {} planned file(s); first: {}", missing.len(), missing[0]));
+            }
+        }
+        ArchiveFormat::Zip => {
+            let file = File::open(&canonical).map_err(|e| format!("cannot reopen Project Milan ZIP archive: {e}"))?;
+            let mut archive = ZipArchive::new(file).map_err(|e| format!("cannot reopen ZIP central directory: {e}"))?;
+            for (key, output) in &wanted {
+                let entry = by_path.get(key)
+                    .ok_or_else(|| format!("ModInstaller source disappeared from archive: {key}"))?;
+                let mut source = archive.by_name(&entry.archive_name)
+                    .map_err(|e| format!("cannot open ModInstaller source {}: {e}", entry.archive_name))?;
+                let callback = if output.is_splash {
+                    None
+                } else {
+                    Some(&mut post_file_installed as &mut dyn FnMut(&str, &Path) -> Result<(), String>)
+                };
+                write_mod_output_from_reader(
+                    staging_root, &output.destination, &mut source, output.size, callback,
+                )?;
+                if !output.is_splash { installed += 1; }
+            }
+        }
+    }
+
+    if splash_installed {
+        let staged_splash = staging_root.join(".ferrum-splash-staged.bmp");
+        let staged_metadata = fs::symlink_metadata(&staged_splash)
+            .map_err(|e| format!("cannot inspect staged Project Milan splash: {e}"))?;
+        if staged_metadata.file_type().is_symlink() || !staged_metadata.is_file() {
+            return Err("staged Project Milan splash must be a regular file".into());
+        }
+        let destination = checked_install_destination(staging_root, "BioGame/Splash/PC/splash.bmp")?;
+        match fs::symlink_metadata(&destination) {
+            Ok(_) => return Err("Project Milan splash destination already exists".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("cannot inspect Project Milan splash destination: {error}")),
+        }
+        fs::rename(&staged_splash, &destination)
+            .map_err(|e| format!("cannot publish Project Milan splash asset: {e}"))?;
+    }
+
+    let mut mod_outputs: Vec<String> = plan.mod_outputs.into_iter().collect();
+    mod_outputs.sort();
+    Ok(ProjectMilanInstallResult {
+        mod_name: plan.mod_name,
+        mod_version: plan.mod_version,
+        installed_file_count: installed,
+        splash_installed,
+        mod_outputs,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_7z_symlinks_reparse_points_and_special_files() {
+        let unix_symlink = 0x0000_8000 | (0o120777u32 << 16);
+        let unix_fifo = 0x0000_8000 | (0o010644u32 << 16);
+        let unix_regular = 0x0000_8000 | (0o100644u32 << 16);
+        assert!(validate_7z_attributes(unix_symlink, false, "link").is_err());
+        assert!(validate_7z_attributes(0x0000_0400, false, "reparse").is_err());
+        assert!(validate_7z_attributes(unix_fifo, false, "fifo").is_err());
+        assert!(!validate_7z_attributes(unix_regular, false, "regular").unwrap());
+        assert!(!validate_7z_attributes(0, true, "directory").unwrap());
+    }
+
+    #[test]
+    fn extracts_only_the_safe_milan_delta_subtree_from_zip() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let root = env::temp_dir().join(format!("ferrum-milan-delta-extract-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("lmp-package.zip");
+        let file = File::create(&archive_path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let options = SimpleFileOptions::default();
+        for (name, bytes) in [
+            ("LMP/ModDesc.ini", b"[ModInfo]\nModName=Project Milan\nModVersion=1.0\n".as_slice()),
+            ("LMP/MilanDelta/manifest.json", b"{}".as_slice()),
+            ("LMP/MilanDelta/Slash/Slash.json", b"{\"slash\":true}".as_slice()),
+            ("LMP/MilanDelta/patches/test.delta", b"patch payload".as_slice()),
+            ("LMP/ProjectMilan/test.pcc", b"must not be extracted".as_slice()),
+        ] {
+            zip.start_file(name, options.clone()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let destination = root.join("temp/MilanDelta");
+        let extracted = extract_milan_delta_assets(&archive_path, &destination).unwrap();
+        assert!(extracted.manifest_path.ends_with("manifest.json"));
+        assert!(extracted.slash_manifest_path.ends_with("Slash/Slash.json"));
+        assert_eq!(extracted.file_count, 3);
+        assert_eq!(fs::read(extracted.manifest_path).unwrap(), b"{}");
+        assert_eq!(fs::read(extracted.slash_manifest_path).unwrap(), b"{\"slash\":true}");
+        assert_eq!(fs::read(extracted.root.join("patches/test.delta")).unwrap(), b"patch payload");
+        assert!(!root.join("temp/ProjectMilan/test.pcc").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn installs_project_milan_custom_dlc_and_invokes_file_callback() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let root = env::temp_dir().join(format!("ferrum-milan-modinstall-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("lmp-package.zip");
+        let file = File::create(&archive_path).unwrap();
+        let mut zip = ZipWriter::new(file);
+        let options = SimpleFileOptions::default();
+        let descriptor = "[ModManager]\ncmmver=9.0\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModDesc=Project Milan multiplayer installation\nModVer=1.1\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_Milan\n";
+        for (name, bytes) in [
+            ("LMP/ModDesc.ini", descriptor.as_bytes()),
+            ("LMP/ProjectMilan/test.pcc", b"package payload".as_slice()),
+            ("LMP/MilanDelta/manifest.json", b"{}".as_slice()),
+            ("LMP/MilanDelta/Slash/Slash.json", b"{}".as_slice()),
+            ("LMP/MilanSplash/splash.bmp", b"bitmap".as_slice()),
+        ] {
+            zip.start_file(name, options.clone()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let staging = root.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        let archive_hash = crate::sha256_file(&archive_path).unwrap().sha256;
+        let mut callbacks = Vec::new();
+        let result = install_imported_project_milan_mod(&archive_path, &archive_hash, &staging, |relative, _| {
+            callbacks.push(relative.to_owned());
+            Ok(())
+        }).unwrap();
+
+        assert_eq!(result.mod_name, "Legendary Edition Multiplayer");
+        assert_eq!(result.installed_file_count, 1);
+        assert!(result.splash_installed);
+        assert_eq!(callbacks, vec!["BioGame/DLC/DLC_MOD_Milan/test.pcc"]);
+        assert_eq!(fs::read(staging.join("BioGame/DLC/DLC_MOD_Milan/test.pcc")).unwrap(), b"package payload");
+        assert_eq!(fs::read(staging.join("BioGame/Splash/PC/splash.bmp")).unwrap(), b"bitmap");
+        assert!(result.mod_outputs.contains(&"biogame/dlc/dlc_mod_milan/test.pcc".into()));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn streams_project_milan_7z_payloads_and_invokes_callbacks() {
+        use sevenz_rust2::{ArchiveEntry, ArchiveWriter};
+
+        let root = env::temp_dir().join(format!("ferrum-milan-7z-modinstall-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("lmp-package.7z");
+        let descriptor = b"[ModManager]\ncmmver=9.0\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModDesc=Project Milan multiplayer installation\nModVer=1.1\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_Milan\n";
+        let entries: [(&str, &[u8]); 5] = [
+            ("LMP/ModDesc.ini", descriptor),
+            ("LMP/ProjectMilan/test.pcc", b"package payload"),
+            ("LMP/MilanDelta/manifest.json", b"{}"),
+            ("LMP/MilanDelta/Slash/Slash.json", b"{}"),
+            ("LMP/MilanSplash/splash.bmp", b"bitmap"),
+        ];
+        let mut writer = ArchiveWriter::create(&archive_path).unwrap();
+        for (name, bytes) in entries {
+            writer.push_archive_entry(
+                ArchiveEntry::new_file(name),
+                Some(bytes),
+            ).unwrap();
+        }
+        writer.finish().unwrap();
+
+        let staging = root.join("staging");
+        fs::create_dir_all(&staging).unwrap();
+        let archive_hash = crate::sha256_file(&archive_path).unwrap().sha256;
+        let mut callbacks = Vec::new();
+        let result = install_imported_project_milan_mod(
+            &archive_path, &archive_hash, &staging, |relative, _| {
+                assert!(!staging.join("BioGame/Splash/PC/splash.bmp").exists());
+                callbacks.push(relative.to_owned());
+                Ok(())
+            },
+        ).unwrap();
+        assert_eq!(result.installed_file_count, 1);
+        assert!(result.splash_installed);
+        assert_eq!(callbacks, vec!["BioGame/DLC/DLC_MOD_Milan/test.pcc"]);
+        assert_eq!(fs::read(staging.join("BioGame/DLC/DLC_MOD_Milan/test.pcc")).unwrap(), b"package payload");
+        assert_eq!(fs::read(staging.join("BioGame/Splash/PC/splash.bmp")).unwrap(), b"bitmap");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn detects_7z_and_zip_by_signature_not_extension() {
@@ -504,6 +1275,9 @@ mod tests {
             assert!(validate_entry_path(path).is_err(), "accepted {path:?}");
         }
         assert_eq!(validate_entry_path("LMP/BioGame/DLC/file.pcc").unwrap(), "LMP/BioGame/DLC/file.pcc");
+        assert_eq!(validate_entry_path("LMP/").unwrap(), "LMP");
+        assert!(validate_entry_path("LMP//file.pcc").is_err());
+        assert!(validate_entry_path("LMP/./file.pcc").is_err());
     }
 
     #[test]

@@ -1,0 +1,61 @@
+name: LEC package bridge
+
+on:
+  pull_request:
+    paths:
+      - "tools/lec-bridge/**"
+      - ".gitignore"
+      - ".github/workflows/lec-bridge.yml"
+  push:
+    branches:
+      - Mass-Effect-Module
+      - feature/lmp-installer-manifest-preflight
+    paths:
+      - "tools/lec-bridge/**"
+      - ".gitignore"
+
+jobs:
+  build:
+    name: Build self-contained LEC bridge (win-x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download source archive
+        run: |
+          curl --fail --location --retry 3 https://codeload.github.com/waddon1/Official-Ferrum-Modules/tar.gz/${GITHUB_SHA} --output /tmp/ferrum-modules.tar.gz
+          tar -xzf /tmp/ferrum-modules.tar.gz --strip-components=1
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Fetch pinned Legendary Explorer Core source
+        run: bash tools/lec-bridge/prepare-lec.sh
+      - name: Publish helper
+        run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r win-x64 --self-contained true -o artifacts/lec-bridge
+      - name: Publish portable helper for TLK fixture validation
+        run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r linux-x64 --self-contained false -p:PublishSingleFile=false -p:UseAppHost=false -o artifacts/lec-bridge-linux
+      - name: Round-trip canonical TLK XML through pinned LEC
+        run: |
+          find artifacts/lec-bridge-linux -maxdepth 1 -type f -printf '%f\\n'
+          if [ -f artifacts/lec-bridge-linux/Ferrum.LecBridge.dll ]; then
+            LEC_RUNNER="dotnet artifacts/lec-bridge-linux/Ferrum.LecBridge.dll"
+          else
+            LEC_RUNNER="./artifacts/lec-bridge-linux/Ferrum.LecBridge"
+          fi
+          $LEC_RUNNER tlk-encode --input tools/lec-bridge/tests/tlk-xml-v1-fixture.xml --output artifacts/tlk-fixture.tlk
+          $LEC_RUNNER tlk-decode --input artifacts/tlk-fixture.tlk --output artifacts/tlk-fixture.roundtrip.xml
+          echo "Input XML:"
+          xxd -g 1 -l 160 tools/lec-bridge/tests/tlk-xml-v1-fixture.xml
+          echo "LEC round-trip XML:"
+          xxd -g 1 -l 160 artifacts/tlk-fixture.roundtrip.xml
+          cmp tools/lec-bridge/tests/tlk-xml-v1-fixture.xml artifacts/tlk-fixture.roundtrip.xml
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ferrum-lec-bridge-win-x64
+          path: artifacts/lec-bridge/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ferrum-lec-tlk-fixture
+          path: artifacts/tlk-fixture.tlk
+          if-no-files-found: error
+          retention-days: 30

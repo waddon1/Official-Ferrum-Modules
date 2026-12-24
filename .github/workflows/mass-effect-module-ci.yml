@@ -5,11 +5,13 @@ on:
     branches: [Mass-Effect-Module]
     paths:
       - "modules/mass-effect/**"
+      - "tools/lec-bridge/**"
       - ".github/workflows/mass-effect-module-ci.yml"
   pull_request:
     branches: [Mass-Effect-Module]
     paths:
       - "modules/mass-effect/**"
+      - "tools/lec-bridge/**"
       - ".github/workflows/mass-effect-module-ci.yml"
   workflow_dispatch:
 
@@ -21,24 +23,72 @@ env:
 
 jobs:
   test:
-    name: Test module
+    name: Test module (Linux)
     runs-on: ubuntu-latest
     steps:
       - name: Download source archive
         run: |
           curl --fail --location --retry 3 https://codeload.github.com/waddon1/Official-Ferrum-Modules/tar.gz/${GITHUB_SHA} --output /tmp/ferrum-modules.tar.gz
           tar -xzf /tmp/ferrum-modules.tar.gz --strip-components=1
+      - name: Download pinned ME3Tweaks Bink assets and report SHA-256
+        run: |
+          commit=ece907abbe587442c43058203958eeeeb7f83e20
+          base="https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/$commit/ME3TweaksCore/GameFilesystem/Bink/64"
+          curl -fsSL "$base/bink2w64.dll" -o "$RUNNER_TEMP/bink2w64.dll"
+          curl -fsSL "$base/bink2w64_enhanced.dll" -o "$RUNNER_TEMP/bink2w64_enhanced.dll"
+          curl -fsSL "https://github.com/ME3Tweaks/MilanClientServer/releases/download/MilanHost-v25.0/LMPMilanHost-v25.0.asi" -o "$RUNNER_TEMP/LMPMilanHost-v25.0.asi"
+          curl -fsSL "https://github.com/ME3Tweaks/ME3TweaksAssets/releases/download/msvc-v145/vc145.zip" -o "$RUNNER_TEMP/vc145.zip"
+          curl -fsSL "https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/f02727a4343596f8050abdce37a9c6ca5557cc04/ME3TweaksCore/Assets/VanillaDatabase/le3.bin" -o "$RUNNER_TEMP/le3.bin"
+          sha256sum "$RUNNER_TEMP/le3.bin"
+          echo "FERRUM_TEST_LE3_DATABASE_PATH=$RUNNER_TEMP/le3.bin" >> "$GITHUB_ENV"
+          sha256sum "$RUNNER_TEMP/bink2w64.dll" "$RUNNER_TEMP/bink2w64_enhanced.dll" "$RUNNER_TEMP/LMPMilanHost-v25.0.asi" "$RUNNER_TEMP/vc145.zip"
+          echo "FERRUM_TEST_BINK_PROXY_PATH=$RUNNER_TEMP/bink2w64.dll" >> "$GITHUB_ENV"
+          echo "FERRUM_TEST_BINK_ENHANCED_PATH=$RUNNER_TEMP/bink2w64_enhanced.dll" >> "$GITHUB_ENV"
+          echo "FERRUM_TEST_MILAN_HOST_PATH=$RUNNER_TEMP/LMPMilanHost-v25.0.asi" >> "$GITHUB_ENV"
+          echo "FERRUM_TEST_VC145_PATH=$RUNNER_TEMP/vc145.zip" >> "$GITHUB_ENV"
+          echo "FERRUM_VDB2_MD5_FIXTURE_PATH=$RUNNER_TEMP/vdb2-md5.bin" >> "$GITHUB_ENV"
+          echo "FERRUM_VDB2_SHA256_FIXTURE_PATH=$RUNNER_TEMP/vdb2-sha256.bin" >> "$GITHUB_ENV"
+          echo "VC145 runtime archive contents:"
+          unzip -Z1 "$RUNNER_TEMP/vc145.zip"
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Run tests
         run: cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
+      - name: Upload VDB2 interoperability fixtures
+        uses: actions/upload-artifact@v4
+        with:
+          name: mass-effect-vdb2-fixtures
+          path: |
+            ${{ runner.temp }}/vdb2-md5.bin
+            ${{ runner.temp }}/vdb2-sha256.bin
+            ${{ runner.temp }}/le3.bin
+          if-no-files-found: error
+          retention-days: 1
       - name: Build release binary
         run: cargo build --release --manifest-path modules/mass-effect/Cargo.toml
+      - name: Upload resolved Mass Effect Cargo.lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: mass-effect-cargo-lock
+          path: modules/mass-effect/Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Fetch pinned Legendary Explorer Core source
+        run: bash tools/lec-bridge/prepare-lec.sh
+      - name: Publish self-contained LEC bridge
+        run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r win-x64 --self-contained true -o /tmp/ferrum-lec-bridge
       - name: Assemble Ferrum module package
         run: |
-          mkdir -p dist/mass-effect/bin
+          mkdir -p dist/mass-effect/bin dist/mass-effect/share/licenses
           cp modules/mass-effect/module.json dist/mass-effect/module.json
           install -m 0755 target/release/ferrum-mass-effect-module dist/mass-effect/bin/ferrum-mass-effect-module
+          install -m 0644 /tmp/ferrum-lec-bridge/Ferrum.LecBridge.exe dist/mass-effect/bin/Ferrum.LecBridge.exe
+          install -m 0644 vendor/LegendaryExplorer/LICENSE dist/mass-effect/share/licenses/LegendaryExplorer-GPL-3.0.txt
+          install -m 0644 tools/lec-bridge/README.md dist/mass-effect/share/licenses/LEC-Bridge-README.md
+          install -m 0644 tools/lec-bridge/THIRD-PARTY-NOTICES.md dist/mass-effect/share/licenses/THIRD-PARTY-NOTICES.md
           cd dist/mass-effect
           zip -r ../ferrum-mass-effect-module-linux-x86_64.zip .
           cd ..
@@ -50,3 +100,37 @@ jobs:
           path: dist/ferrum-mass-effect-module-linux-x86_64.zip
           if-no-files-found: error
           retention-days: 30
+  verify-vdb2-with-lec:
+    name: Verify Rust VDB2 output with pinned LEC (Windows)
+    runs-on: windows-latest
+    needs: test
+    steps:
+      - name: Download source archive
+        shell: bash
+        run: |
+          curl --fail --location --retry 3 "https://codeload.github.com/waddon1/Official-Ferrum-Modules/tar.gz/${GITHUB_SHA}" --output "${RUNNER_TEMP}/ferrum-modules.tar.gz"
+          RUNNER_TEMP_UNIX="$(cygpath -u "$RUNNER_TEMP")"
+          mkdir source
+          tar -xzf "$RUNNER_TEMP_UNIX/ferrum-modules.tar.gz" -C source --strip-components=1
+          cp -a source/. .
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Fetch pinned Legendary Explorer Core source
+        shell: bash
+        run: bash tools/lec-bridge/prepare-lec.sh
+      - name: Download VDB2 interoperability fixtures
+        uses: actions/download-artifact@v4
+        with:
+          name: mass-effect-vdb2-fixtures
+          path: ${{ runner.temp }}/vdb2-fixtures
+      - name: Publish Windows LEC verifier
+        shell: bash
+        run: dotnet publish tools/lec-bridge/Ferrum.LecBridge.csproj -c Release -r win-x64 --self-contained true -o "${RUNNER_TEMP}/ferrum-lec-bridge"
+      - name: Verify MD5 and SHA-256 VDB2 fixtures
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP\ferrum-lec-bridge\Ferrum.LecBridge.exe" vdb2-verify --input "$env:RUNNER_TEMP\vdb2-fixtures\vdb2-md5.bin"
+          & "$env:RUNNER_TEMP\ferrum-lec-bridge\Ferrum.LecBridge.exe" vdb2-verify --input "$env:RUNNER_TEMP\vdb2-fixtures\vdb2-sha256.bin"
+          & "$env:RUNNER_TEMP\ferrum-lec-bridge\Ferrum.LecBridge.exe" md5t-verify --input "$env:RUNNER_TEMP\vdb2-fixtures\le3.bin"
+
