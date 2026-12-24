@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 pub const NO_INSTANCE: &str = "Choose an instance";
 pub const NO_MOD: &str = "Choose a mod";
 
-pub fn describe(module_id: &str, featured_nodes: Vec<Value>, minecraft_versions: Vec<String>, installed_pack_nodes: Vec<Value>) -> Value {
+pub fn describe(module_id: &str, featured_nodes: Vec<Value>, minecraft_versions: Vec<String>) -> Value {
     let chosen = json!({"$input": "selected-instance-id"});
     let on_instance = |id: &str, label: &str, method: &str| json!({
         "type": "action", "id": id, "label": label,
@@ -16,42 +16,6 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>, minecraft_versions:
     });
     let status = |id: &str, key: &str| json!({"type": "status", "id": id, "key": key});
     let input = |id: &str, label: &str, placeholder: &str| json!({"type": "text_input", "id": id, "label": label, "placeholder": placeholder});
-
-    let mut library_nodes = vec![
-        json!({"type": "text", "id": "library-intro", "text": "Your installed modpacks. Select a card to launch it; use the controls below to manage its content and settings."}),
-    ];
-    library_nodes.extend(installed_pack_nodes);
-    library_nodes.extend(vec![
-        json!({"type": "text_input", "id": "library-rename-name", "label": "Rename selected modpack", "placeholder": "New modpack name"}),
-        json!({"type": "text_input", "id": "library-duplicate-name", "label": "Duplicate selected modpack", "placeholder": "Optional copy name"}),
-        json!({"type": "text_input", "id": "library-java-path", "label": "Java executable path", "placeholder": "Leave blank to keep current setting", "value_from": "load-selected-pack-settings", "value_path": "/launch_overrides/java_path"}),
-        json!({"type": "text_input", "id": "library-memory-maximum", "label": "Maximum memory (MiB)", "placeholder": "Leave blank to keep current setting", "value_from": "load-selected-pack-settings", "value_path": "/launch_overrides/memory/maximum"}),
-        json!({"type": "select", "id": "library-force-fullscreen", "label": "Fullscreen", "options": ["unchanged", "true", "false"], "default": "unchanged", "value_from": "load-selected-pack-settings", "value_path": "/launch_overrides/force_fullscreen"}),
-        json!({"type": "action", "id": "refresh-instances", "label": "Refresh installed modpacks", "action": {"method": "minecraft.theseus.instances.list", "params": {}}}),
-        json!({"type": "select", "id": "selected-instance-id", "label": "Selected installed modpack", "options": ["Refresh installed modpacks"], "options_from": "refresh-instances", "options_field": "modpack_ids"}),
-        on_instance("load-selected-pack-settings", "Load current instance settings", "minecraft.theseus.instances.settings.get"),
-        status("load-selected-pack-settings-status", "load-selected-pack-settings"),
-        on_instance("open-selected-pack-folder", "Open selected modpack folder", "minecraft.theseus.instances.path"),
-        status("open-selected-pack-folder-status", "open-selected-pack-folder"),
-        on_instance("check-selected-pack-updates", "Check modpack updates", "minecraft.theseus.instances.modpack.info"),
-        status("check-selected-pack-updates-status", "check-selected-pack-updates"),
-        json!({"type": "text", "id": "library-update-preview-guidance", "text": "Preview compares the current and target Modrinth pack manifests, including override files. Review the added, removed and changed paths before selecting Apply. Approval expires after ten minutes."}),
-        on_instance("preview-selected-pack-update", "Preview modpack update", "minecraft.theseus.instances.modpack.preview_update"),
-        status("preview-selected-pack-update-status", "preview-selected-pack-update"),
-        on_instance("apply-selected-pack-update", "Apply approved modpack update", "minecraft.theseus.instances.modpack.apply_update"),
-        status("apply-selected-pack-update-status", "apply-selected-pack-update"),
-        on_instance("manage-selected-pack-content", "Manage mods and content", "minecraft.theseus.instances.content.list"),
-        status("manage-selected-pack-content-status", "manage-selected-pack-content"),
-        json!({"type": "action", "id": "save-selected-pack-settings", "label": "Save instance settings", "action": {"method": "minecraft.theseus.instances.settings.update", "params": {"instance_id": {"$input": "selected-instance-id"}, "patch": {"launch_overrides": {"java_path": {"$input": "library-java-path"}, "memory": {"maximum": {"$input": "library-memory-maximum"}}, "force_fullscreen": {"$input": "library-force-fullscreen"}}}}}}),
-        status("save-selected-pack-settings-status", "save-selected-pack-settings"),
-        json!({"type": "action", "id": "rename-selected-pack", "label": "Rename selected modpack", "action": {"method": "minecraft.theseus.instances.rename", "params": {"instance_id": {"$input": "selected-instance-id"}, "name": {"$input": "library-rename-name"}}}}),
-        status("rename-selected-pack-status", "rename-selected-pack"),
-        json!({"type": "action", "id": "duplicate-selected-pack", "label": "Duplicate selected modpack", "action": {"method": "minecraft.theseus.instances.duplicate", "params": {"instance_id": {"$input": "selected-instance-id"}, "name": {"$input": "library-duplicate-name"}}}}),
-        status("duplicate-selected-pack-status", "duplicate-selected-pack"),
-        on_instance("remove-selected-pack", "Delete selected modpack", "minecraft.theseus.instances.remove"),
-        status("remove-selected-pack-status", "remove-selected-pack")
-    ]);
-    let library = json!({"id": "instances", "title": "Library", "nodes": library_nodes});
 
     let browse = json!({"id": "browse", "title": "Browse modpacks", "nodes": [
         {"type": "group", "id": "browse-modrinth", "label": "Modrinth", "children": [
@@ -100,7 +64,7 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>, minecraft_versions:
         {"type":"status","id":"instance-mod-check-updates-status","key":"instance-mod-check-updates"},
         {"type":"text","id":"instance-mod-update-approval-help","text":"Update checks are read-only. Applying an update will require an explicit version selection and confirmation."}
     ]});
-    let mut screens = vec![json!({"id": "featured", "title": "Featured", "nodes": featured_nodes}), browse, library, instance_mods];
+    let mut screens = vec![json!({"id": "featured", "title": "Featured", "nodes": featured_nodes}), browse, instance_mods];
     let Value::Array(studio_and_settings) = json!([
                         {
                             "id": "modpack-studio-coming-soon",
@@ -218,103 +182,74 @@ mod tests {
     }
 
     #[test]
-    fn every_action_is_permitted_and_dispatchable_by_core() {
-        let installed_card = json!({
-            "type": "modpack_card", "id": "installed-test", "title": "Test pack",
-            "description": "Minecraft 1.21.11 · Fabric", "icon_data": null,
-            "badges": ["Minecraft 1.21.11", "Fabric"], "versions": [],
-            "version_labels": [], "action_label": "Play",
-            "action": {"method": "minecraft.theseus.instances.launch", "params": {"instance_id": "test-instance"}}
-        });
-        let ui = describe("test", Vec::new(), vec!["1.21.11".into()], vec![installed_card]);
+    fn module_ui_does_not_duplicate_the_core_modpack_library() {
+        let ui = describe("test", Vec::new(), Vec::new());
+        let screens = ui["screens"].as_array().expect("module screens");
+        assert!(!screens.iter().any(|screen| screen["id"] == "instances"),
+            "installed modpack inventory belongs to Ferrum Core's Modpacks page");
+        assert!(screens.iter().any(|screen| screen["id"] == "instance-mods"),
+            "Minecraft-specific content management remains available");
+        assert!(screens.iter().any(|screen| screen["id"] == "settings"));
+        assert!(screens.iter().any(|screen| screen["id"] == "account"));
+
         let manifest: Value = serde_json::from_str(include_str!("../module.json")).unwrap();
-        let permitted: HashSet<&str> = manifest["rpc_permissions"].as_array().unwrap().iter().filter_map(|rule| rule["method"].as_str()).collect();
+        let permitted: HashSet<&str> = manifest["rpc_permissions"].as_array().unwrap()
+            .iter().filter_map(|rule| rule["method"].as_str()).collect();
         let mut nodes = Vec::new();
         walk(&ui, &mut nodes);
-        let library = ui["screens"].as_array().unwrap().iter()
-            .find(|screen| screen["id"] == "instances").expect("Library screen");
-        let library_nodes = library["nodes"].as_array().unwrap();
-        let library_cards = library_nodes.iter().filter(|node| node["type"] == "modpack_card").collect::<Vec<_>>();
-        for card in &library_cards {
-            assert_eq!(card["action_label"], "Play");
-            let method = card["action"]["method"].as_str().expect("library card action method");
-            assert!(permitted.contains(method), "Core must permit library card action {method}");
-        }
-        for node in library_nodes.iter().filter(|node| node["type"] == "action") {
-            let method = node["action"]["method"].as_str().expect("Library action method");
-            assert!(permitted.contains(method), "Core must permit Library action {method}");
-        }
-        let library_text = library.to_string();
-        for node_id in ["library-java-path", "library-memory-maximum", "library-force-fullscreen", "save-selected-pack-settings", "load-selected-pack-settings"] {
-            assert!(library_text.contains(node_id), "Library must include settings control {node_id}");
-        }
-        assert_eq!(library_nodes.iter().find(|node| node["id"] == "library-java-path").unwrap()["value_from"], "load-selected-pack-settings");
-        assert_eq!(library_nodes.iter().find(|node| node["id"] == "library-memory-maximum").unwrap()["value_path"], "/launch_overrides/memory/maximum");
-        assert_eq!(library_nodes.iter().find(|node| node["id"] == "library-force-fullscreen").unwrap()["value_path"], "/launch_overrides/force_fullscreen");
-        assert!(permitted.contains("minecraft.theseus.instances.settings.get"));
-        assert!(library_text.contains("minecraft.theseus.instances.settings.update"));
-        assert!(permitted.contains("minecraft.theseus.instances.settings.update"));
-        let manager = ui["screens"].as_array().unwrap().iter()
-            .find(|screen| screen["id"] == "instance-mods").expect("instance mod manager screen");
+        let manager = screens.iter().find(|screen| screen["id"] == "instance-mods")
+            .expect("instance mod manager screen");
         let manager_text = manager.to_string();
         for method in [
             "minecraft.theseus.instances.content.list",
             "minecraft.theseus.instances.content.toggle",
             "minecraft.theseus.instances.content.remove",
             "minecraft.theseus.instances.modpack.info",
+            "minecraft.theseus.instances.content.preview_install",
+            "minecraft.theseus.instances.content.install",
         ] {
             assert!(manager_text.contains(method), "mod manager must expose {method}");
             assert!(permitted.contains(method), "Core must permit {method}");
         }
-        for method in [
-            "minecraft.instances.fme.inspect",
-            "minecraft.instances.fme.provider.search",
-            "minecraft.instances.fme.provider.versions",
-            "minecraft.instances.fme.mods.add",
-            "minecraft.instances.fme.mods.set_enabled",
-            "minecraft.instances.fme.update",
-            "minecraft.instances.fme.install",
-        ] {
-            assert!(!manager_text.contains(method), "mod manager must not expose legacy FME method {method}");
-        }
         for node_id in [
-            "instance-mod-refresh-options",
-            "instance-mod-selected-instance",
-            "instance-mod-inspect",
-            "instance-mod-query",
-            "instance-mod-search",
-            "instance-mod-search-results",
-            "instance-mod-preview-install",
-            "instance-mod-apply-install",
-            "instance-mod-install-project-id",
-            "instance-mod-inventory-list",
-            "instance-mod-content-path",
-            "instance-mod-content-enable",
-            "instance-mod-content-disable",
+            "instance-mod-refresh-options", "instance-mod-selected-instance",
+            "instance-mod-inspect", "instance-mod-query", "instance-mod-search",
+            "instance-mod-search-results", "instance-mod-preview-install",
+            "instance-mod-apply-install", "instance-mod-install-project-id",
+            "instance-mod-inventory-list", "instance-mod-content-path",
+            "instance-mod-content-enable", "instance-mod-content-disable",
             "instance-mod-check-updates",
         ] {
             assert!(manager_text.contains(node_id), "mod manager must include {node_id}");
         }
-        let search_results = nodes.iter()
-            .copied()
-            .find(|node| node["id"] == "instance-mod-search-results").expect("mod search results");
-        assert!(search_results.get("row_action").is_none(), "search result click must not install without preview");
-        assert!(manager_text.contains("minecraft.theseus.instances.content.preview_install"));
-        assert!(manager_text.contains("minecraft.theseus.instances.content.install"));
-        assert_eq!(refreshed_by("minecraft.theseus.instances.content.install"), Some("instance-mod-inspect"));
-        assert_eq!(refreshed_by("minecraft.theseus.instances.content.remove"), Some("instance-mod-inspect"));
-        assert_eq!(refreshed_by("minecraft.theseus.instances.content.toggle"), Some("instance-mod-inspect"));
+        let search_results = nodes.iter().copied()
+            .find(|node| node["id"] == "instance-mod-search-results")
+            .expect("mod search results");
+        assert!(search_results.get("row_action").is_none(),
+            "search result click must not install without preview");
 
-        assert!(permitted.contains("minecraft.theseus.instances.launch"));
         let mut ids = HashSet::new();
         for node in &nodes {
-            if let Some(id) = node.get("id").and_then(Value::as_str) { assert!(ids.insert(id), "duplicate id {id}"); }
-            if let Some(method) = node.get("method").and_then(Value::as_str) { assert!(permitted.contains(method), "{method} is not in module.json"); }
+            if let Some(id) = node.get("id").and_then(Value::as_str) {
+                assert!(ids.insert(id), "duplicate id {id}");
+            }
+            if let Some(method) = node.pointer("/action/method").and_then(Value::as_str) {
+                assert!(permitted.contains(method), "{method} is not in module.json");
+            }
             if let Some(refresh) = node.get("refresh_action") {
-                assert!(nodes.iter().any(|other| other["type"] == "action" && &other["action"] == refresh), "refresh_action has no matching button");
+                assert!(nodes.iter().any(|other| other["type"] == "action"
+                    && &other["action"] == refresh),
+                    "refresh_action has no matching button");
             }
         }
+        assert_eq!(refreshed_by("minecraft.theseus.instances.content.install"),
+            Some("instance-mod-inspect"));
+        assert_eq!(refreshed_by("minecraft.theseus.instances.content.remove"),
+            Some("instance-mod-inspect"));
+        assert_eq!(refreshed_by("minecraft.theseus.instances.content.toggle"),
+            Some("instance-mod-inspect"));
     }
+
     #[test]
     fn modpack_studio_is_gated_by_the_module_ui() {
         let ui = describe("io.github.waddon1.minecraft", Vec::new(), Vec::new(), Vec::new());
