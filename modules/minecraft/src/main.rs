@@ -2247,7 +2247,7 @@ async fn featured_modpack_nodes() -> Vec<Value> {
 
 fn describe_module_ui(root: &Path) -> Result<Value, String> {
     theseus_bridge::prepare_runtime_data(root)?;
-    Ok(ui::describe(ID, Vec::new(), Vec::new()))
+    Ok(ui::describe(ID, Vec::new()))
 }
 
 fn main() {
