@@ -354,9 +354,18 @@ fn ensure_directory(root: &Path, relative: &str) -> Result<PathBuf, String> {
 
 fn write_asset(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), String> {
     let relative_path = crate::validate_relative_path(relative)?;
+    let root_metadata = fs::symlink_metadata(root)
+        .map_err(|e| format!("cannot inspect native asset root {}: {e}", root.display()))?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return Err(format!("native asset root is not a real directory: {}", root.display()));
+    }
     let parent_relative = relative_path.parent()
         .ok_or_else(|| format!("native asset path has no parent: {relative}"))?;
-    let parent = ensure_directory(root, &parent_relative.to_string_lossy())?;
+    let parent = if parent_relative.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        ensure_directory(root, &parent_relative.to_string_lossy())?
+    };
     let filename = relative_path.file_name()
         .ok_or_else(|| format!("native asset path has no filename: {relative}"))?;
     let destination = parent.join(filename);
