@@ -319,6 +319,9 @@ pub struct UpdateCheck {
     delete_file_md5: BTreeMap<String, String>,
     pub download_size: u64,
     pub files: Vec<UpdateFileStatus>,
+    /// Complete upstream file set for Core's installation receipt. This remains
+    /// populated on the version-current fast path, where per-file work is skipped.
+    pub tracked_paths: Vec<String>,
     /// The exact upstream XML response, returned so the host can retain the
     /// reviewed update plan and pass that same manifest to the apply request.
     pub manifest_xml: String,
@@ -582,6 +585,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
             status: "up_to_date".into(), installed_version: installed_version.into(), target_version: manifest.version.clone(),
             update_code: manifest.update_code, plan_id: sha256_bytes(format!("{}|{}|{}", root.display(), installed_version, manifest.xml).as_bytes()), server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
             changed_files: 0, reused_files: 0, files_to_delete: Vec::new(), delete_file_md5: BTreeMap::new(), download_size: 0, files: Vec::new(),
+            tracked_paths: manifest.files.iter().map(|file| file.path.clone()).collect(),
             manifest_xml: manifest.xml.clone(), explanation: "The installed mod version is already current according to the ME3Tweaks updater service.".into(),
         });
     }
@@ -667,6 +671,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
         installed_version: installed_version.into(), target_version: manifest.version.clone(),
         update_code: manifest.update_code, plan_id, server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
         changed_files, reused_files, files_to_delete: deletions, delete_file_md5, download_size, files: statuses,
+        tracked_paths: manifest.files.iter().map(|file| file.path.clone()).collect(),
         manifest_xml: manifest.xml.clone(),
         explanation: "The ME3Tweaks-compatible incremental update plan is ready. Only missing or changed content is downloaded; matching local content is reused. Review replacements and removals before approving application.".into(),
     })
@@ -688,7 +693,7 @@ pub fn check_update(root: &Path, installed_version: &str, update_code: u32, forc
             plan_id: sha256_bytes(format!("{}|{}|{}|no-update", canonical.display(), installed_version, update_code).as_bytes()),
             server_folder: String::new(), changelog: String::new(), changed_files: 0, reused_files: 0,
             files_to_delete: Vec::new(), delete_file_md5: BTreeMap::new(), download_size: 0,
-            files: Vec::new(), manifest_xml: String::new(),
+            files: Vec::new(), tracked_paths: Vec::new(), manifest_xml: String::new(),
             explanation: "ME3Tweaks returned no update entry for this classic update code.".into(),
         });
     };
@@ -1183,6 +1188,21 @@ mod tests {
         assert_eq!(plan.files[0].local_source.as_deref(), Some("BioGame/Test.bin"));
         assert!(plan.files_to_delete.iter().any(|path| path == "BioGame/Test.bin"));
         assert_eq!(plan.download_size, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn version_current_plan_still_reports_manifest_paths_for_core_tracking() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-current-paths-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let manifest = parse_manifest(XML, 42).unwrap();
+
+        let plan = build_plan(&root, "1.2.0", &manifest, false).unwrap();
+
+        assert_eq!(plan.status, "up_to_date");
+        assert!(plan.files.is_empty(), "the current-version fast path should skip file hashing");
+        assert_eq!(plan.tracked_paths, vec!["BioGame/test.bin"]);
         fs::remove_dir_all(root).unwrap();
     }
 
