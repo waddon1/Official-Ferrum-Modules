@@ -303,6 +303,291 @@ fn scan_entries(path: &Path, format: ArchiveFormat) -> Result<(Vec<EntryInfo>, V
     Ok((entries, components, milan_delta, slash_manifest))
 }
 
+const MAX_MILAN_DELTA_ENTRIES: usize = 100_000;
+const MAX_MILAN_DELTA_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_MILAN_DELTA_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct MilanDeltaAssets {
+    /// Root containing manifest.json and all MilanDelta payload subdirectories.
+    pub root: PathBuf,
+    pub manifest_path: PathBuf,
+    pub slash_manifest_path: PathBuf,
+    pub file_count: usize,
+    pub total_uncompressed_bytes: u64,
+}
+
+/// Safely extract only the MilanDelta subtree from an imported LMP package.
+/// The rest of the package is left untouched; the ModInstaller payload is
+/// consumed separately by install_project_milan_mod_with_slash_callback.
+pub fn extract_milan_delta_assets(
+    archive_path: &Path,
+    destination_root: &Path,
+) -> Result<MilanDeltaAssets, String> {
+    let format = detect_format(archive_path)?;
+    let (entries, _, has_delta_manifest, has_slash_manifest) = scan_entries(archive_path, format)?;
+    if !has_delta_manifest || !has_slash_manifest {
+        return Err("LMP package is missing its MilanDelta or slash manifest".into());
+    }
+
+    let manifest_entries: Vec<&EntryInfo> = entries.iter().filter(|entry| {
+        !entry.is_directory && entry.path.to_ascii_lowercase().ends_with("milandelta/manifest.json")
+    }).collect();
+    if manifest_entries.len() != 1 {
+        return Err(format!("expected exactly one MilanDelta/manifest.json, found {}", manifest_entries.len()));
+    }
+    let manifest_entry = manifest_entries[0];
+    let lower_manifest = manifest_entry.path.to_ascii_lowercase();
+    let marker = "milandelta/manifest.json";
+    let marker_start = lower_manifest.rfind(marker)
+        .ok_or("cannot determine MilanDelta archive prefix")?;
+    if marker_start > 0 && !lower_manifest[..marker_start].ends_with('/') {
+        return Err("MilanDelta manifest path has no directory boundary".into());
+    }
+    let prefix_end = marker_start + "milandelta/".len();
+    let prefix = manifest_entry.path[..prefix_end].to_owned();
+    let prefix_lower = prefix.to_ascii_lowercase();
+
+    let slash_entries: Vec<&EntryInfo> = entries.iter().filter(|entry| {
+        if entry.is_directory { return false; }
+        let lower = entry.path.to_ascii_lowercase();
+        lower == format!("{prefix_lower}slash/slash.json")
+            || lower == format!("{prefix_lower}slash.json")
+    }).collect();
+    if slash_entries.len() != 1 {
+        return Err(format!("expected exactly one slash manifest in MilanDelta, found {}", slash_entries.len()));
+    }
+    let slash_entry = slash_entries[0];
+
+    let selected: Vec<&EntryInfo> = entries.iter()
+        .filter(|entry| entry.path.to_ascii_lowercase().starts_with(&prefix_lower))
+        .filter(|entry| entry.path.len() > prefix.len())
+        .collect();
+    let file_count = selected.iter().filter(|entry| !entry.is_directory).count();
+    if file_count > MAX_MILAN_DELTA_ENTRIES {
+        return Err(format!("MilanDelta contains too many files: {file_count}"));
+    }
+    let mut total_bytes = 0u64;
+    for entry in selected.iter().filter(|entry| !entry.is_directory) {
+        if entry.is_symlink {
+            return Err(format!("MilanDelta contains a symbolic link: {}", entry.path));
+        }
+        if entry.size > MAX_MILAN_DELTA_FILE_BYTES {
+            return Err(format!("MilanDelta file exceeds the extraction limit: {}", entry.path));
+        }
+        total_bytes = total_bytes.checked_add(entry.size)
+            .ok_or("MilanDelta total uncompressed size overflow")?;
+        if total_bytes > MAX_MILAN_DELTA_TOTAL_BYTES {
+            return Err("MilanDelta subtree exceeds the total extraction size limit".into());
+        }
+    }
+
+    // The destination must be new. This prevents extraction into an existing
+    // game directory or mixing payloads from different package versions.
+    if fs::symlink_metadata(destination_root).is_ok() {
+        return Err(format!("MilanDelta extraction destination already exists: {}", destination_root.display()));
+    }
+    ensure_real_directory_tree(destination_root.parent().ok_or("MilanDelta destination has no parent")?)?;
+    fs::create_dir(destination_root)
+        .map_err(|e| format!("cannot create MilanDelta extraction destination: {e}"))?;
+    let root = destination_root.canonicalize()
+        .map_err(|e| format!("cannot resolve MilanDelta extraction destination: {e}"))?;
+
+    let extraction = match format {
+        ArchiveFormat::SevenZip => extract_milan_delta_7z(archive_path, &root, &prefix_lower, &selected),
+        ArchiveFormat::Zip => extract_milan_delta_zip(archive_path, &root, &prefix_lower, &selected),
+    };
+    if let Err(error) = extraction {
+        let _ = fs::remove_dir_all(&root);
+        return Err(error);
+    }
+
+    let manifest_relative = manifest_entry.path[prefix.len()..].to_owned();
+    let slash_relative = slash_entry.path[prefix.len()..].to_owned();
+    let manifest_path = root.join(validate_entry_path(&manifest_relative)?);
+    let slash_manifest_path = root.join(validate_entry_path(&slash_relative)?);
+    for (label, path) in [("MilanDelta manifest", &manifest_path), ("slash manifest", &slash_manifest_path)] {
+        let metadata = fs::symlink_metadata(path)
+            .map_err(|e| format!("extracted {label} is missing: {e}"))?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            let _ = fs::remove_dir_all(&root);
+            return Err(format!("extracted {label} is not a regular file"));
+        }
+    }
+
+    Ok(MilanDeltaAssets {
+        root,
+        manifest_path,
+        slash_manifest_path,
+        file_count,
+        total_uncompressed_bytes: total_bytes,
+    })
+}
+
+fn ensure_real_directory_tree(path: &Path) -> Result<(), String> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(format!("MilanDelta extraction path traverses a symlink or non-directory: {}", current.display()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current)
+                    .map_err(|e| format!("cannot create MilanDelta extraction directory {}: {e}", current.display()))?;
+            }
+            Err(error) => return Err(format!("cannot inspect MilanDelta extraction directory {}: {error}", current.display())),
+        }
+    }
+    Ok(())
+}
+
+fn ensure_milan_delta_directory(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let safe = validate_entry_path(relative)?;
+    let mut current = root.to_path_buf();
+    for component in Path::new(&safe).components() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(format!("MilanDelta directory traverses a symlink or non-directory: {}", current.display()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&current)
+                    .map_err(|e| format!("cannot create MilanDelta directory {}: {e}", current.display()))?;
+            }
+            Err(error) => return Err(format!("cannot inspect MilanDelta directory {}: {error}", current.display())),
+        }
+    }
+    Ok(current)
+}
+
+fn prepare_milan_delta_file(root: &Path, relative: &str) -> Result<(PathBuf, PathBuf, File), String> {
+    let safe = validate_entry_path(relative)?;
+    let relative_path = Path::new(&safe);
+    let parent_relative = relative_path.parent().unwrap_or_else(|| Path::new(""));
+    let parent = if parent_relative.as_os_str().is_empty() {
+        root.to_path_buf()
+    } else {
+        ensure_milan_delta_directory(root, &parent_relative.to_string_lossy())?
+    };
+    let filename = relative_path.file_name().ok_or("MilanDelta file has no filename")?;
+    let destination = parent.join(filename);
+    match fs::symlink_metadata(&destination) {
+        Ok(_) => return Err(format!("duplicate extracted MilanDelta destination: {}", destination.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect MilanDelta destination: {error}")),
+    }
+    let id = TEMP_ID.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".{}.ferrum-{id}.tmp", filename.to_string_lossy()));
+    let file = OpenOptions::new().write(true).create_new(true).open(&temp)
+        .map_err(|e| format!("cannot create temporary MilanDelta file {}: {e}", temp.display()))?;
+    Ok((destination, temp, file))
+}
+
+fn finish_milan_delta_file(
+    destination: &Path,
+    temp: &Path,
+    mut file: File,
+    written: u64,
+    expected_size: u64,
+) -> Result<(), String> {
+    if written != expected_size {
+        let _ = fs::remove_file(temp);
+        return Err(format!("MilanDelta extraction size mismatch for {}: expected {expected_size}, got {written}", destination.display()));
+    }
+    if let Err(error) = file.sync_all() {
+        let _ = fs::remove_file(temp);
+        return Err(format!("cannot sync extracted MilanDelta file: {error}"));
+    }
+    drop(file);
+    if let Err(error) = fs::rename(temp, destination) {
+        let _ = fs::remove_file(temp);
+        return Err(format!("cannot publish extracted MilanDelta file: {error}"));
+    }
+    Ok(())
+}
+
+fn extract_milan_delta_7z(
+    archive_path: &Path,
+    root: &Path,
+    prefix_lower: &str,
+    selected: &[&EntryInfo],
+) -> Result<(), String> {
+    let mut archive = ArchiveReader::open(archive_path, Password::empty())
+        .map_err(|e| format!("cannot reopen 7z LMP package for MilanDelta extraction: {e}"))?;
+    let selected_names: BTreeSet<String> = selected.iter().map(|entry| entry.archive_name.clone()).collect();
+    archive.for_each_entries(|entry, reader| {
+        let safe = validate_entry_path(entry.name())
+            .map_err(sevenz_rust2::Error::other)?;
+        if !safe.to_ascii_lowercase().starts_with(prefix_lower)
+            || !selected_names.contains(entry.name())
+        {
+            return Ok(true);
+        }
+        let is_directory = entry.is_directory();
+        validate_7z_attributes(entry.windows_attributes(), is_directory, entry.name())
+            .map_err(sevenz_rust2::Error::other)?;
+        let relative = safe[prefix_lower.len()..].to_owned();
+        if relative.is_empty() { return Ok(true); }
+        if is_directory {
+            ensure_milan_delta_directory(root, &relative)
+                .map_err(sevenz_rust2::Error::other)?;
+            return Ok(true);
+        }
+        let size = entry.size();
+        let (destination, temp, mut output) = prepare_milan_delta_file(root, &relative)
+            .map_err(sevenz_rust2::Error::other)?;
+        let mut limited = reader.take(size.saturating_add(1));
+        let written = std::io::copy(&mut limited, &mut output)
+            .map_err(sevenz_rust2::Error::other)?;
+        finish_milan_delta_file(&destination, &temp, output, written, size)
+            .map_err(sevenz_rust2::Error::other)?;
+        Ok(true)
+    }).map_err(|e| format!("cannot extract MilanDelta subtree from 7z archive: {e}"))?;
+    Ok(())
+}
+
+fn extract_milan_delta_zip(
+    archive_path: &Path,
+    root: &Path,
+    prefix_lower: &str,
+    selected: &[&EntryInfo],
+) -> Result<(), String> {
+    let file = File::open(archive_path)
+        .map_err(|e| format!("cannot reopen ZIP LMP package for MilanDelta extraction: {e}"))?;
+    let mut archive = ZipArchive::new(file)
+        .map_err(|e| format!("cannot read ZIP archive for MilanDelta extraction: {e}"))?;
+    let selected_names: BTreeSet<String> = selected.iter().map(|entry| entry.archive_name.clone()).collect();
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)
+            .map_err(|e| format!("cannot read ZIP entry {index} during MilanDelta extraction: {e}"))?;
+        let safe = validate_entry_path(entry.name())?;
+        if !safe.to_ascii_lowercase().starts_with(prefix_lower)
+            || !selected_names.contains(entry.name())
+        {
+            continue;
+        }
+        if entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+            return Err(format!("ZIP MilanDelta subtree contains a symbolic link: {}", entry.name()));
+        }
+        let relative = safe[prefix_lower.len()..].to_owned();
+        if relative.is_empty() { continue; }
+        if entry.is_dir() {
+            ensure_milan_delta_directory(root, &relative)?;
+            continue;
+        }
+        let size = entry.size();
+        let (destination, temp, mut output) = prepare_milan_delta_file(root, &relative)?;
+        let mut limited = entry.take(size.saturating_add(1));
+        let written = std::io::copy(&mut limited, &mut output)
+            .map_err(|e| format!("cannot extract {} from ZIP: {e}", entry.name()))?;
+        finish_milan_delta_file(&destination, &temp, output, written, size)?;
+    }
+    Ok(())
+}
+
 fn build_inspection(path: &Path) -> Result<(PackageInspection, ArchiveFormat), String> {
     let (canonical, size) = checked_source(path)?;
     let format = detect_format(&canonical)?;
