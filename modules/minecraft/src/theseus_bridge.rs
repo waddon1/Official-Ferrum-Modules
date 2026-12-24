@@ -173,7 +173,7 @@ async fn probe_runtime(mut stream: UnixStream) -> Result<UnixStream, String> {
     let request = json!({"id": 0, "method": "runtime.health", "params": {}});
     let mut encoded = serde_json::to_vec(&request)
         .map_err(|error| format!("could not encode Theseus readiness probe: {error}"))?;
-    encoded.push(b'\\n');
+    encoded.push(b'\n');
     stream.write_all(&encoded).await
         .map_err(|error| format!("could not send Theseus readiness probe: {error}"))?;
     stream.flush().await
@@ -188,7 +188,7 @@ async fn probe_runtime(mut stream: UnixStream) -> Result<UnixStream, String> {
         if available.is_empty() {
             return Err("Theseus runtime closed the connection before confirming readiness".into());
         }
-        let newline = available.iter().position(|byte| *byte == b'\\n');
+        let newline = available.iter().position(|byte| *byte == b'\n');
         let count = newline.map_or(available.len(), |index| index + 1);
         if response_line.len().saturating_add(count) > MAX_RESPONSE_BYTES + 1 {
             return Err("Theseus health response exceeded the size limit".into());
