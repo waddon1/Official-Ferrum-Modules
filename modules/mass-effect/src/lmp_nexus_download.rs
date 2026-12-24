@@ -190,11 +190,6 @@ fn download_archive(
 /// Download every planned incremental update to a private staging directory.
 /// Archives are never extracted or applied by this operation.
 pub fn download_updates(installed_version: &str, api_key: &str, root: &Path) -> Result<Value, String> {
-    let api_key = api_key.trim();
-    if api_key.is_empty() || api_key.len() > 512 || api_key.chars().any(char::is_control) {
-        return Err("Enter a valid personal Nexus Mods API key. Ferrum does not store this key.".into());
-    }
-
     let plan = super::lmp_update_chain::check_updates(installed_version)?;
     let steps = plan.get("steps").and_then(Value::as_array)
         .ok_or("the Nexus update planner returned an invalid step list")?;
@@ -204,6 +199,11 @@ pub fn download_updates(installed_version: &str, api_key: &str, root: &Path) -> 
             "message": plan.get("message").and_then(Value::as_str).unwrap_or("LMP is already up to date."),
             "files": []
         }));
+    }
+
+    let api_key = api_key.trim();
+    if api_key.is_empty() || api_key.len() > 512 || api_key.chars().any(char::is_control) {
+        return Err("Enter a valid personal Nexus Mods API key. Ferrum does not store this key.".into());
     }
 
     let directory = staging_directory(root)?;
@@ -256,15 +256,25 @@ pub fn download_updates(installed_version: &str, api_key: &str, root: &Path) -> 
 
     let downloaded_count = downloaded.len();
     let directory_display = directory.display().to_string();
+    let mut message = vec![
+        format!("Downloaded {downloaded_count} incremental update archive(s) in Nexus chain order."),
+        format!("Staging directory: {directory_display}"),
+        "The archives have not been extracted or applied.".to_owned(),
+    ];
+    for file in &downloaded {
+        let file_id = file.get("file_id").and_then(Value::as_str).unwrap_or("unknown");
+        let version = file.get("version").and_then(Value::as_str).unwrap_or("unknown");
+        let path = file.get("path").and_then(Value::as_str).unwrap_or("unknown path");
+        let size = file.get("size_in_bytes").and_then(Value::as_u64).unwrap_or(0);
+        message.push(format!("LMP {version} (Nexus file {file_id}): {path} ({size} bytes)"));
+    }
     Ok(json!({
         "status": "downloaded",
         "installed_version": installed_version,
         "target_version": plan.get("target_version").and_then(Value::as_str).unwrap_or(installed_version),
         "staging_directory": directory_display,
         "files": downloaded,
-        "message": format!(
-            "Downloaded {downloaded_count} incremental update archive(s) in Nexus chain order. They are staged in {directory_display} and have not been extracted or applied."
-        )
+        "message": message.join("\n")
     }))
 }
 
