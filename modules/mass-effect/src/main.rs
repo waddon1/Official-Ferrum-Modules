@@ -2,8 +2,12 @@ use ferrum_mass_effect_module::archive;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::{
+    collections::BTreeMap,
+    io::{self, BufRead, Write},
+    path::Path,
+    sync::{Mutex, OnceLock},
+};
 
 const MODULE_ID: &str = "io.github.waddon1.mass-effect";
 const MODULE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -60,6 +64,25 @@ fn resolve_lmp_root(params: &Value) -> Result<std::path::PathBuf, String> {
         [] => Err("Ferrum could not automatically find an LMP installation in the detected Steam libraries. Select the LMP root manually.".into()),
         many => Err(format!("Ferrum found {} LMP installations. Select the intended LMP root manually.", many.len())),
     }
+}
+
+#[derive(Clone)]
+struct ReviewedUpdate {
+    installed_version: String,
+    manifest_xml: String,
+    plan_id: String,
+}
+
+static REVIEWED_UPDATES: OnceLock<Mutex<BTreeMap<String, ReviewedUpdate>>> = OnceLock::new();
+
+fn reviewed_updates() -> &'static Mutex<BTreeMap<String, ReviewedUpdate>> {
+    REVIEWED_UPDATES.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+fn lmp_cache_key(root: &Path) -> Result<String, String> {
+    root.canonicalize()
+        .map(|path| path.to_string_lossy().into_owned())
+        .map_err(|error| format!("cannot resolve LMP installation for update approval: {error}"))
 }
 
 fn dispatch(request: Request) -> Response {
@@ -255,7 +278,25 @@ fn dispatch(request: Request) -> Response {
             }
             let force = request.params.get("force").and_then(Value::as_bool).unwrap_or(false);
             match ferrum_mass_effect_module::update::check_update(&root, &version, update_code, force) {
-                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Ok(result) => {
+                    if result.status == "update_available" {
+                        match lmp_cache_key(&root) {
+                            Ok(key) => {
+                                let reviewed = ReviewedUpdate {
+                                    installed_version: result.installed_version.clone(),
+                                    manifest_xml: result.manifest_xml.clone(),
+                                    plan_id: result.plan_id.clone(),
+                                };
+                                match reviewed_updates().lock() {
+                                    Ok(mut plans) => { plans.insert(key, reviewed); }
+                                    Err(_) => return failure(request.id, "update_plan_state_failed", "The reviewed update plan could not be retained safely"),
+                                }
+                            }
+                            Err(error) => return failure(request.id, "update_plan_state_failed", error),
+                        }
+                    }
+                    success(request.id, serde_json::to_value(result).unwrap_or(Value::Null))
+                }
                 Err(error) => failure(request.id, "update_check_failed", error),
             }
         }
@@ -284,23 +325,28 @@ fn dispatch(request: Request) -> Response {
                 Ok(root) => root,
                 Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
-            let metadata = match ferrum_mass_effect_module::update::read_classic_mod_metadata(&root) {
-                Ok(metadata) => metadata,
-                Err(error) => return failure(request.id, "installed_metadata_read_failed", format!("Could not read installed LMP metadata from {}: {error}", root.display())),
-            };
-            let version = request.params.get("installed_version").and_then(Value::as_str)
-                .map(str::to_owned).or(metadata.mod_version.clone());
-            let Some(version) = version else {
-                return failure(request.id, "invalid_params", "Installed LMP release version is missing from the deployment metadata");
-            };
-            let Some(manifest) = request.params.get("manifest_xml").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "The exact reviewed ME3Tweaks XML manifest is required");
-            };
-            let Some(plan_id) = request.params.get("plan_id").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "The reviewed update plan identifier is required");
-            };
             let approved = request.params.get("approved").and_then(Value::as_bool).unwrap_or(false);
-            match ferrum_mass_effect_module::update::apply_update(&root, &version, manifest, plan_id, approved) {
+            if !approved {
+                return failure(request.id, "approval_required", "Press Apply reviewed update to explicitly approve the currently reviewed plan");
+            }
+            let key = match lmp_cache_key(&root) {
+                Ok(key) => key,
+                Err(error) => return failure(request.id, "lmp_discovery_failed", error),
+            };
+            let reviewed = match reviewed_updates().lock() {
+                Ok(mut plans) => plans.remove(&key),
+                Err(_) => return failure(request.id, "update_plan_state_failed", "The reviewed update plan state is unavailable"),
+            };
+            let Some(reviewed) = reviewed else {
+                return failure(request.id, "no_reviewed_update", "Check for updates and review the proposed file changes before applying an update");
+            };
+            match ferrum_mass_effect_module::update::apply_update(
+                &root,
+                &reviewed.installed_version,
+                &reviewed.manifest_xml,
+                &reviewed.plan_id,
+                true,
+            ) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "update_apply_failed", error),
             }
