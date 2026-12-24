@@ -614,11 +614,13 @@ where
     // vanilla database comparison while still making them required commit files.
     // Match MilanBaseInstaller.WriteVanillaDatabase: VDB2 is generated from
     // the slash manifest final-file list only after the base state verifies.
-    let target_database_file =
-        crate::target_database::write_target_database(staging_root, &context.plan.final_files)?;
-    crate::final_validation::verify_declared_extra_files(staging_root, &[target_database_file.clone()])?;
-    required_extra_files.push(target_database_file.clone());
-    allowed_extra_files.push(target_database_file);
+    if let Some(target_database_file) =
+        crate::target_database::write_target_database(staging_root, &context.plan.final_files)?
+    {
+        crate::final_validation::verify_declared_extra_files(staging_root, &[target_database_file.clone()])?;
+        required_extra_files.push(target_database_file.clone());
+        allowed_extra_files.push(target_database_file);
+    }
 
     // Preserve any existing managed-target settings only after the VDB2 write.
     let post_verification_files = after_verification(staging_root, context.plan)?;
