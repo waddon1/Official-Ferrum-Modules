@@ -1168,7 +1168,7 @@ mod tests {
         assert_eq!(fs::read(extracted.manifest_path).unwrap(), b"{}");
         assert_eq!(fs::read(extracted.slash_manifest_path).unwrap(), b"{\"slash\":true}");
         assert_eq!(fs::read(extracted.root.join("patches/test.delta")).unwrap(), b"patch payload");
-        assert!(!extracted.root.join("../ProjectMilan/test.pcc").exists());
+        assert!(!root.join("temp/ProjectMilan/test.pcc").exists());
         fs::remove_dir_all(root).unwrap();
     }
 
