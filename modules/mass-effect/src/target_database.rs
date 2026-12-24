@@ -442,7 +442,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let files = vec![fixture_file("BioGame/CookedPCConsole/a.pcc", b"first", true)];
         let written = write_target_database(&root, &files).unwrap();
-        assert_eq!(written, TARGET_DATABASE_FILENAME);
+        assert_eq!(written.as_deref(), Some(TARGET_DATABASE_FILENAME));
         let bytes = fs::read(root.join(TARGET_DATABASE_FILENAME)).unwrap();
         assert_eq!(parse_target_database(&bytes).unwrap().entries.len(), 1);
         fs::remove_dir_all(root).unwrap();
