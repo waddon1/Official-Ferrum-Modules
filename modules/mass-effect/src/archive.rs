@@ -579,10 +579,11 @@ fn extract_milan_delta_zip(
             continue;
         }
         let size = entry.size();
+        let entry_name = entry.name().to_owned();
         let (destination, temp, mut output) = prepare_milan_delta_file(root, &relative)?;
         let mut limited = entry.take(size.saturating_add(1));
         let written = std::io::copy(&mut limited, &mut output)
-            .map_err(|e| format!("cannot extract {} from ZIP: {e}", entry.name()))?;
+            .map_err(|e| format!("cannot extract {entry_name} from ZIP: {e}"))?;
         finish_milan_delta_file(&destination, &temp, output, written, size)?;
     }
     Ok(())
