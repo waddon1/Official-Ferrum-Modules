@@ -546,6 +546,16 @@ fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
     Some(parts(left)?.cmp(&parts(right)?))
 }
 
+/// Whether this directory is a self-contained ModManager mod root rather than
+/// a deployed game directory located via ME3Tweaks _metacmm.txt metadata.
+fn has_root_moddesc(root: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(root) else { return false; };
+    entries.flatten().any(|entry| {
+        entry.file_name().to_string_lossy().eq_ignore_ascii_case("moddesc.ini")
+            && entry.file_type().is_ok_and(|kind| kind.is_file() && !kind.is_symlink())
+    })
+}
+
 fn reference_inventory(root: &Path, all_files: &[LocalFile]) -> Vec<LocalFile> {
     let Ok(metadata) = read_classic_mod_metadata(root) else { return all_files.to_vec(); };
     let (Some(files), Some(directories)) = (metadata.referenced_files, metadata.referenced_directories) else {
@@ -596,7 +606,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     for file in &local_files { all_by_path.insert(file.path.to_lowercase(), file); }
     let mut reference_by_path = BTreeMap::new();
     for file in &reference_files { reference_by_path.insert(file.path.to_lowercase(), file); }
-    let server_paths: BTreeSet<String> = manifest.files.iter().map(|f| f.path.clone()).collect();
+    let server_paths: BTreeSet<String> = manifest.files.iter().map(|f| f.path.to_ascii_lowercase()).collect();
 
     let mut statuses = Vec::new();
     let mut download_size = 0u64;
@@ -639,15 +649,37 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     statuses.sort_by(|left, right| left.path.to_lowercase().cmp(&right.path.to_lowercase()));
 
     let mut deletions = Vec::new();
+    // A deployed LMP game root is not an isolated ModManager mod folder. Its
+    // _metacmm.txt points back to a source ModDesc outside this directory, so
+    // recursively deleting every path absent from the update manifest would
+    // remove vanilla LE3 files, Bink, VC runtime DLLs and unrelated ASI plugins.
+    // Broad upstream cleanup is enabled only when this root contains its own
+    // ModDesc.ini, which identifies a self-contained mod directory.
     for blacklisted in &manifest.blacklisted_files {
-        if let Some(local) = all_by_path.get(&blacklisted.to_lowercase()) {
-            deletions.push(local.path.clone());
+        let key = blacklisted.to_ascii_lowercase();
+        if !server_paths.contains(&key) {
+            if let Some(local) = all_by_path.get(&key) {
+                deletions.push(local.path.clone());
+            }
         }
     }
-    for local in &local_files {
-        if !server_paths.contains(&local.path)
-            && !deletions.iter().any(|p| p == &local.path) {
-            deletions.push(local.path.clone());
+    for status in &statuses {
+        // On Linux, replace a case-only path mismatch so the final spelling
+        // matches the upstream Windows manifest without retaining two names.
+        if let Some(source) = status.local_source.as_deref() {
+            if source != status.path && source.eq_ignore_ascii_case(&status.path) {
+                if let Some(local) = all_by_path.get(&source.to_ascii_lowercase()) {
+                    deletions.push(local.path.clone());
+                }
+            }
+        }
+    }
+    if has_root_moddesc(&root) {
+        for local in &local_files {
+            if !server_paths.contains(&local.path.to_ascii_lowercase())
+                && !deletions.iter().any(|p| p.eq_ignore_ascii_case(&local.path)) {
+                deletions.push(local.path.clone());
+            }
         }
     }
     deletions.sort_by_key(|p| p.to_lowercase());
@@ -774,29 +806,31 @@ fn timestamp_from_ticks(ticks: i64) -> Option<SystemTime> {
     UNIX_EPOCH.checked_add(Duration::new(seconds as u64, nanos))
 }
 
-/// Verifies the complete deployed file set against the reviewed upstream
-/// manifest while the transaction backups still exist. This deliberately does
-/// not rely on the version-only fast path in build_plan().
-fn verify_installed_manifest(root: &Path, manifest: &ServerManifest) -> Result<(), String> {
-    let local = collect_local_files(root)?;
-    let mut actual = BTreeMap::new();
-    for file in local {
-        actual.insert(file.path.to_ascii_lowercase(), file);
-    }
-    let mut expected_paths = BTreeSet::new();
+/// Verify every path described by the reviewed update manifest without
+/// treating unrelated files in a deployed LE3 game root as mod-owned.
+fn verify_installed_manifest(
+    root: &Path,
+    manifest: &ServerManifest,
+    deleted_paths: &[String],
+) -> Result<(), String> {
     for server in &manifest.files {
-        let key = server.path.to_ascii_lowercase();
-        expected_paths.insert(key.clone());
-        let Some(installed) = actual.get(&key) else {
-            return Err(format!("post-update verification failed: expected file is missing: {}", server.path));
-        };
-        if !installed.md5.eq_ignore_ascii_case(&server.md5) {
+        let target = checked_target(root, &server.path)?;
+        let (actual_md5, actual_size) = md5_file(&target)
+            .map_err(|error| format!("post-update verification failed for {}: {error}", server.path))?;
+        if actual_size != server.size {
+            return Err(format!(
+                "post-update verification failed: size mismatch for {} (expected {}, received {})",
+                server.path, server.size, actual_size
+            ));
+        }
+        if !actual_md5.eq_ignore_ascii_case(&server.md5) {
             return Err(format!("post-update verification failed: MD5 mismatch for {}", server.path));
         }
     }
-    for (key, file) in &actual {
-        if !expected_paths.contains(key) {
-            return Err(format!("post-update verification failed: unexpected file remains: {}", file.path));
+    for relative in deleted_paths {
+        let target = checked_target(root, relative)?;
+        if target.exists() {
+            return Err(format!("post-update verification failed: obsolete managed file remains: {relative}"));
         }
     }
     Ok(())
@@ -984,7 +1018,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
         // Verify every final file and reject leftovers before discarding the
         // rollback copies. A successful version comparison alone is not enough:
         // build_plan() intentionally has a version-current fast path.
-        verify_installed_manifest(&root, &manifest)?;
+        verify_installed_manifest(&root, &manifest, &plan.files_to_delete)?;
         Ok(())
     })();
 
@@ -1012,20 +1046,46 @@ mod tests {
       <blacklistedfile>BioGame/old.bin</blacklistedfile>
     </mod></mods>"#;
     #[test]
-    fn verifies_complete_installed_manifest_and_rejects_missing_or_extra_files() {
+    fn verifies_manifest_paths_without_rejecting_unowned_game_files() {
         let root = std::env::temp_dir().join(format!("ferrum-lmp-verify-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir_all(root.join("BioGame")).unwrap();
         fs::write(root.join("BioGame/test.bin"), b"abc").unwrap();
+        fs::write(root.join("BioGame/unowned-vanilla-file.pcc"), b"vanilla").unwrap();
         let manifest = parse_manifest(XML, 42).unwrap();
-        verify_installed_manifest(&root, &manifest).unwrap();
+        verify_installed_manifest(&root, &manifest, &[]).unwrap();
 
-        fs::write(root.join("BioGame/extra.bin"), b"extra").unwrap();
-        assert!(verify_installed_manifest(&root, &manifest).unwrap_err().contains("unexpected file remains"));
-        fs::remove_file(root.join("BioGame/extra.bin")).unwrap();
+        assert!(verify_installed_manifest(&root, &manifest, &["BioGame/unowned-vanilla-file.pcc".into()])
+            .unwrap_err().contains("obsolete managed file remains"));
+        fs::remove_file(root.join("BioGame/unowned-vanilla-file.pcc")).unwrap();
         fs::write(root.join("BioGame/test.bin"), b"wrong").unwrap();
-        assert!(verify_installed_manifest(&root, &manifest).unwrap_err().contains("MD5 mismatch"));
+        assert!(verify_installed_manifest(&root, &manifest, &[]).unwrap_err().contains("MD5 mismatch"));
         fs::remove_file(root.join("BioGame/test.bin")).unwrap();
-        assert!(verify_installed_manifest(&root, &manifest).unwrap_err().contains("missing"));
+        assert!(verify_installed_manifest(&root, &manifest, &[]).unwrap_err().contains("missing"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deployed_lmp_metadata_does_not_schedule_game_files_for_obsolete_cleanup() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-owned-files-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
+        let meta = root.join("BioGame/DLC/DLC_MOD_ProjectMilan");
+        fs::create_dir_all(&meta).unwrap();
+        fs::create_dir_all(root.join("Binaries/Win64/ASI")).unwrap();
+        fs::create_dir_all(root.join("BioGame/CookedPCConsole")).unwrap();
+        fs::write(meta.join("_metacmm.txt"),
+            "Legendary Edition Multiplayer\\n1.0.36\\n143\\n\\n[MDFEATURELEVEL]10\\n[SOURCEMODDESC]LMP\\\\Legendary Edition Multiplayer\\\\moddesc.ini\\n[NEXUSUPDATECODE]42\\n")
+            .unwrap();
+        fs::write(root.join("BioGame/old.bin"), b"obsolete").unwrap();
+        fs::write(root.join("BioGame/CookedPCConsole/vanilla.pcc"), b"vanilla").unwrap();
+        fs::write(root.join("Binaries/Win64/ASI/OtherPlugin.asi"), b"plugin").unwrap();
+        fs::write(root.join("Binaries/Win64/vcruntime140.dll"), b"runtime").unwrap();
+        let manifest = parse_manifest(XML, 42).unwrap();
+
+        let plan = build_plan(&root, "1.0.0", &manifest, false).unwrap();
+
+        assert_eq!(plan.files_to_delete, vec!["BioGame/old.bin"]);
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("vanilla")));
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("OtherPlugin")));
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("vcruntime")));
         fs::remove_dir_all(root).unwrap();
     }
 
