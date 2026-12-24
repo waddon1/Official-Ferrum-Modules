@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "io.github.waddon1.mass-effect",
   "name": "Mass Effect Legendary Edition",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Linux-first Mass Effect Legendary Edition Multiplayer management for Ferrum.",
   "protocol": {
     "major": 1,
@@ -30,7 +30,7 @@
     },
     {
       "permission": "network_access",
-      "reason": "Retrieve update manifests and verified update payloads from the ME3Tweaks update service and official MilanHost GitHub releases."
+      "reason": "Retrieve the credential-free LMP Nexus update-chain catalogue from the official Ferrum repository and official MilanHost releases."
     },
     {
       "permission": "write_module_data",
@@ -77,26 +77,6 @@
       "method": "mass_effect.update.inspect",
       "permissions": [
         "read_game_directory"
-      ]
-    },
-    {
-      "method": "mass_effect.update.check",
-      "permissions": [
-        "read_game_directory",
-        "write_game_directory",
-        "network_access",
-        "read_module_data",
-        "write_module_data"
-      ]
-    },
-    {
-      "method": "mass_effect.update.apply",
-      "permissions": [
-        "read_game_directory",
-        "write_game_directory",
-        "network_access",
-        "read_module_data",
-        "write_module_data"
       ]
     },
     {
@@ -151,6 +131,13 @@
         "network_access",
         "read_module_data",
         "write_module_data"
+      ]
+    },
+    {
+      "method": "mass_effect.update.chain.check",
+      "permissions": [
+        "read_game_directory",
+        "network_access"
       ]
     }
   ]
