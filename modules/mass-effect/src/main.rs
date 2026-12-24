@@ -92,7 +92,7 @@ fn dispatch(request: Request) -> Response {
                         {"type":"folder_picker","id":"update-path","label":"LMP mod directory","placeholder":"Select the installed mod directory containing ModDesc.ini"},
                         {"type":"action","id":"check-updates","label":"Check for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}}
                     ]
-                }
+                },
                 {
                     "id": "milanhost-updates",
                     "title": "MilanHost Updates",
