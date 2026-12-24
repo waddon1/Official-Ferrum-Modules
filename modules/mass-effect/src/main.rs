@@ -197,7 +197,7 @@ fn dispatch(request: Request) -> Response {
                             {"type":"action","id":"check-updates","label":"Find ordered incremental updates","action":{"method":"mass_effect.update.chain.check","params":{"path":{"$input":"update-path"}}}},
                             {"type":"status","id":"inspect-version-result","key":"inspect-installed-version"},
                             {"type":"status","id":"ordered-updates-result","key":"check-updates"},
-                            {"type":"data_list","id":"lmp-update-steps","key":"check-updates","collection":"steps","primary_field":"version","secondary_fields":["name","file_id"],"row_action":{"method":"core.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","file_version_id":{"$item":"file_id"}}},"row_action_label":"Download archive"}
+                            {"type":"data_list","id":"lmp-update-steps","key":"check-updates","collection":"steps","primary_field":"version","secondary_fields":["name","file_id"],"row_action":{"method":"core.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","file_version_id":{"$item":"file_id"},"expected_size":{"$item":"size_in_bytes"}}},"row_action_label":"Download archive"}
                         ]}
                     ]
                 },
