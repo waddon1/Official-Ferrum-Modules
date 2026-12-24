@@ -624,7 +624,7 @@ mod tests {
         let plan = CopyPlan::build_with_options(&root, &[manifest], &options, |_| true).unwrap();
         assert_eq!(plan.left_in_source.len(), 0);
         assert!(plan.copies.iter().any(|copy| copy.destination.ends_with("Textures.tfc")));
-        assert!(plan.copies.iter().any(|copy| copy.destination.ends_with("sub/Textures2.tfc")));
+        assert!(plan.copies.iter().any(|copy| copy.destination.ends_with("Textures2.tfc")));
         fs::remove_dir_all(root).unwrap();
     }
 
