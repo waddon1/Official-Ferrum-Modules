@@ -116,6 +116,7 @@ fn dispatch(request: Request) -> Response {
                     "mod_version": result.mod_version,
                     "project_milan_file_count": result.project_milan_file_count,
                     "mod_output_count": result.mod_output_count,
+                    "launcher_installation_root": result.launcher_installation_root,
                     "launcher_mod_version": result.launcher_mod_version,
                     "launcher_mod_tracked_paths": result.launcher_mod_tracked_paths,
                     "launcher_mod_backup": result.launcher_mod_backup,
@@ -143,7 +144,7 @@ fn dispatch(request: Request) -> Response {
                         },
                         {
                             "component_id": "milan-launcher",
-                            "installation_root": result.installation_root,
+                            "installation_root": result.launcher_installation_root,
                             "version": result.launcher_mod_version,
                             "source": "ferrum_project_milan_launcher_mod",
                             "tracked_paths": result.launcher_mod_tracked_paths
