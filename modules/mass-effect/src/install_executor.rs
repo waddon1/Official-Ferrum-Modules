@@ -293,6 +293,12 @@ pub fn execute_project_milan_install(
         let path = commit.target.join(relative);
         fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
     });
+    lmp_tracked_paths.extend(collect_regular_files(
+        &commit.target.join("BioGame/LinkerPatches"),
+        &commit.target,
+    ));
+    lmp_tracked_paths.sort_by_key(|path| path.to_ascii_lowercase());
+    lmp_tracked_paths.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
 
     let (milanhost_version, milanhost_tracked_paths) = find_installed_milanhost(&commit.target);
 
@@ -419,4 +425,28 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
         fs::remove_dir_all(outside).unwrap();
     }
+}
+
+
+fn collect_regular_files(directory: &Path, root: &Path) -> Vec<String> {
+    let mut pending = vec![directory.to_path_buf()];
+    let mut found = Vec::new();
+    while let Some(current) = pending.pop() {
+        let Ok(entries) = fs::read_dir(&current) else { continue; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(metadata) = fs::symlink_metadata(&path) else { continue; };
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            if metadata.is_dir() {
+                pending.push(path);
+            } else if metadata.is_file() {
+                if let Ok(relative) = path.strip_prefix(root) {
+                    found.push(relative.to_string_lossy().replace('\\\\', "/"));
+                }
+            }
+        }
+    }
+    found
 }
