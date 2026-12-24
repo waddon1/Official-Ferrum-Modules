@@ -22,6 +22,14 @@ internal static class Program
                 Console.WriteLine("OK TOC");
                 return 0;
             }
+            if (command == "linker-patch-merge")
+            {
+                LinkerPatchMerger.Run(
+                    Required(options, "target-root"),
+                    Required(options, "game-root"),
+                    Required(options, "oodle-cache"));
+                return 0;
+            }
             if (command == "vdb2-verify")
             {
                 RunVdb2Verify(Required(options, "input"));
