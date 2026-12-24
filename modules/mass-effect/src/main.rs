@@ -93,6 +93,16 @@ fn dispatch(request: Request) -> Response {
                         {"type":"action","id":"check-updates","label":"Check for updates","action":{"method":"mass_effect.update.check","params":{"path":{"$input":"update-path"},"force":false}}}
                     ]
                 }
+                {
+                    "id": "milanhost-updates",
+                    "title": "MilanHost Updates",
+                    "nodes": [
+                        {"type":"text","id":"milanhost-update-intro","text":"MilanHost has its own independent update cycle. Select the root of your installed LMP game (the folder containing Binaries), check the official ME3Tweaks release, then apply the verified update. This does not update LMP or change other ASI plugins."},
+                        {"type":"folder_picker","id":"milanhost-game-path","label":"Installed LMP game directory","placeholder":"Select the LMP root containing Binaries/Win64/ASI"},
+                        {"type":"action","id":"check-milanhost-updates","label":"Check MilanHost updates","action":{"method":"mass_effect.milanhost.update.check","params":{"path":{"$input":"milanhost-game-path"}}}},
+                        {"type":"action","id":"apply-milanhost-update","label":"Install latest MilanHost","action":{"method":"mass_effect.milanhost.update.apply","params":{"path":{"$input":"milanhost-game-path"}}}}
+                    ]
+                }
             ]
         })),
         "mass_effect.lmp.package.inspect" => {
@@ -188,6 +198,24 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => failure(request.id, "update_check_failed", error),
             }
         }
+        "mass_effect.milanhost.update.check" => {
+            let Some(root) = request.params.get("path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select the root of the installed LMP game first");
+            };
+            match ferrum_mass_effect_module::native_mods::check_milan_host_update(Path::new(root)) {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "milanhost_update_check_failed", error),
+            }
+        }
+        "mass_effect.milanhost.update.apply" => {
+            let Some(root) = request.params.get("path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select the root of the installed LMP game first");
+            };
+            match ferrum_mass_effect_module::native_mods::apply_milan_host_update(Path::new(root)) {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "milanhost_update_failed", error),
+            }
+        }
         "mass_effect.update.apply" => {
             let Some(root) = request.params.get("path").and_then(Value::as_str) else {
                 return failure(request.id, "invalid_params", "An LMP mod installation path is required");
@@ -251,6 +279,8 @@ fn main() {
             "mass_effect.lmp.package.list".into(),
             "mass_effect.update.check".into(),
             "mass_effect.update.apply".into(),
+            "mass_effect.milanhost.update.check".into(),
+            "mass_effect.milanhost.update.apply".into(),
         ],
     };
     if serde_json::to_writer(&mut stdout, &initialize_response).is_err()
