@@ -130,18 +130,28 @@ fn dispatch(request: Request) -> Response {
                     "archive_sha256": result.archive_sha256,
                     "mod_name": result.mod_name,
                     "mod_version": result.mod_version,
-                    "installed_file_count": result.installed_file_count,
+                    "project_milan_file_count": result.project_milan_file_count,
                     "mod_output_count": result.mod_output_count,
                     "proton_tool": result.proton_tool,
                     "proton_selection_source": result.proton_selection_source,
                     "ferrum_compat_data_path": result.ferrum_compat_data_path,
                     "retained_backup": result.retained_backup,
-                    "fme_installation_events": [{
-                        "component_id": "lmp",
-                        "installation_root": result.installation_root,
-                        "version": result.mod_version,
-                        "source": "ferrum_project_milan_fresh_installer"
-                    }]
+                    "fme_installation_events": [
+                        {
+                            "component_id": "lmp",
+                            "installation_root": result.installation_root,
+                            "version": result.mod_version,
+                            "source": "ferrum_project_milan_fresh_installer",
+                            "tracked_paths": result.lmp_tracked_paths
+                        },
+                        {
+                            "component_id": "milanhost",
+                            "installation_root": result.installation_root,
+                            "version": result.milanhost_version,
+                            "source": "ferrum_project_milan_fresh_installer",
+                            "tracked_paths": result.milanhost_tracked_paths
+                        }
+                    ]
                 })),
                 Err(error) => failure(request.id, "lmp_install_execution_failed", error),
             }
