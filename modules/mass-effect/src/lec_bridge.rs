@@ -163,6 +163,82 @@ impl WineLecPackageCodec {
         Ok(())
     }
 
+    /// Run the ME3Tweaks-compatible LMP linker-patch merge against the unpublished staging tree.
+    /// The LEC bridge validates every source package and original export, then returns
+    /// only relative paths of files it created beneath the staging root.
+    pub fn run_lmp_linker_patch_merge(&self, target_root: &Path) -> Result<Vec<String>, String> {
+        if !self.helper_executable.is_file() {
+            return Err(format!("LEC bridge executable is missing: {}", self.helper_executable.display()));
+        }
+        if !self.runner.is_file() && self.runner.to_string_lossy().contains('/') {
+            return Err(format!("Wine/Proton runner is missing: {}", self.runner.display()));
+        }
+
+        let target = target_root.canonicalize()
+            .map_err(|error| format!("cannot resolve staged LMP linker-patch target: {error}"))?;
+        let target_metadata = fs::symlink_metadata(&target)
+            .map_err(|error| format!("cannot inspect staged linker-patch target: {error}"))?;
+        if target_metadata.file_type().is_symlink() || !target_metadata.is_dir() {
+            return Err("staged linker-patch target must be a real directory".into());
+        }
+        let game = self.game_root.canonicalize()
+            .map_err(|error| format!("cannot resolve protected LE3 source for linker patches: {error}"))?;
+        if target == game || target.starts_with(&game) || game.starts_with(&target) {
+            return Err("refusing to run linker-patch merge on a target that overlaps the original LE3 installation".into());
+        }
+
+        let mut command = Command::new(&self.runner);
+        command.args(&self.runner_args)
+            .arg(&self.helper_executable)
+            .arg("linker-patch-merge")
+            .arg("--target-root").arg(&target)
+            .arg("--game-root").arg(&game)
+            .arg("--oodle-cache").arg(&self.oodle_cache);
+        if let Some(prefix) = &self.wine_prefix {
+            command.env("WINEPREFIX", prefix);
+        }
+        if let Some(path) = &self.steam_compat_data_path {
+            command.env("STEAM_COMPAT_DATA_PATH", path)
+                .env("STEAM_COMPAT_APP_ID", crate::proton::LMP_GAME_APP_ID)
+                .env("SteamAppId", crate::proton::LMP_GAME_APP_ID);
+        }
+        if let Some(path) = &self.steam_client_install_path {
+            command.env("STEAM_COMPAT_CLIENT_INSTALL_PATH", path);
+        }
+
+        let output = command.output().map_err(|error| format!(
+            "could not start LEC linker-patch merge through {}: {error}", self.runner.display()
+        ))?;
+        if !output.status.success() {
+            return Err(format!(
+                "LMP linker-patch merge failed ({}): {}{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr),
+                String::from_utf8_lossy(&output.stdout),
+            ));
+        }
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let payload = stdout.lines()
+            .find_map(|line| line.strip_prefix("FERRUM_LINKER_PATCH_FILES="))
+            .ok_or_else(|| format!(
+                "LEC linker-patch merge exited successfully without its file-list marker: {stdout}"
+            ))?;
+        let files: Vec<String> = serde_json::from_str(payload)
+            .map_err(|error| format!("LEC linker-patch merge returned an invalid file list: {error}"))?;
+        for relative in &files {
+            let relative_path = crate::validate_relative_path(relative)
+                .map_err(|error| format!("LEC linker-patch merge returned an unsafe path: {error}"))?;
+            let file_path = target.join(relative_path);
+            let metadata = fs::symlink_metadata(&file_path)
+                .map_err(|error| format!("LEC linker-patch merge output is missing ({relative}): {error}"))?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(format!("LEC linker-patch merge output is not a regular file: {relative}"));
+            }
+        }
+        Ok(files)
+    }
+
     fn invoke_tlk_decode(&self, compressed: &[u8]) -> Result<Vec<u8>, String> {
         if !self.helper_executable.is_file() {
             return Err(format!("LEC bridge executable is missing: {}", self.helper_executable.display()));

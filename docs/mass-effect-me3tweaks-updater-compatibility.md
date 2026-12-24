@@ -104,15 +104,46 @@ The reference code is a compatibility specification, not proof that every legacy
 
 The public [Legendary Edition Multiplayer Nexus page](https://www.nexusmods.com/masseffectlegendaryedition/mods/2009?tab=files) currently lists LMP 1.1 and a separate 1.0.36-to-1.1 delta update intended for ME3Tweaks Mod Manager 10.0.5 or newer. Use that version transition as the first real-world parity test. The public listing does not expose the installed ModDesc update code or the live updater XML/payload fixtures, so a local LMP ModDesc and a real update response are still required before claiming end-to-end compatibility.
 
+## Deployed game-root ownership safety
+
+A deployed LMP installation is a standalone LE3 game root, not the isolated source-mod folder used by the classic ModManager updater. The root is detected through `BioGame/DLC/*/_metacmm.txt`; its `SOURCEMODDESC` points to an external source descriptor that is not present at the game root. In this layout, Ferrum cannot safely infer ownership of every file in the tree.
+
+For that deployment layout, Ferrum therefore:
+- Updates and verifies only paths explicitly present in the upstream source-file manifest.
+- Applies explicit `blacklistedfile` removals after showing them in the reviewed plan.
+- Preserves all other game files, including vanilla LE3 content, Bink loader/runtime files and unrelated ASI plugins.
+- Does not infer that every file absent from the server manifest is obsolete.
+
+The classic full-directory obsolete-file calculation is retained only when the selected root is a self-contained mod directory with its own root-level `ModDesc.ini`. A full `force=true` check is available in the UI to hash manifest paths and generate a repair plan even when the version number is already current.
+
+## Classic update-code source and Ferrum metadata
+
+The standard ME3Tweaks `_metacmm.txt` file does **not** contain the classic updater-service code. Its `[NEXUSUPDATECODE]` field is the Nexus mod ID and is used for diagnostics; it must never be sent in the `classic` collection to `/mods/updatecheck`.
+
+The classic code is read from the source `ModDesc.ini`:
+- `[UPDATES] UpdateCode` is the current location.
+- `[MODINFO] UpdateCode` is accepted as the legacy location.
+
+For fresh Ferrum installs, the module reads this code from the imported archive's ModDesc and writes it with the installed version and archive digest to the Ferrum-owned `.ferrum-lmp/installation.json` sidecar. The sidecar is excluded from the classic updater's local file inventory and obsolete-file calculation. After a successful incremental update, Ferrum advances the sidecar version so an older external `_metacmm.txt` version does not keep triggering the same update.
+
+For installations created outside Ferrum that have no sidecar or root ModDesc, the UI accepts the classic update code manually. Ferrum deliberately refuses to substitute `NEXUSUPDATECODE` when no classic code is available.
+
 ## Current Ferrum implementation status
 
-The existing `modules/mass-effect/src/update.rs` implementation has been replaced with the upstream XML/MD5/LZMA workflow. The current reference extractor handles straightforward job file lists, custom-DLC source directories, additional deployment files/folders and banner images. Unsupported alternate, texture, headmorph and other complex ModDesc constructs deliberately fall back to a full directory inventory; those cases still need parity fixtures and may require additional reference extraction.
+The Rust implementation is wired into the Mass Effect module RPC and its LMP Updates UI. It implements the classic update-check request, XML manifest parsing, MD5 inventory, local-content reuse, four concurrent compressed downloads, LZMA decoding, compressed and decompressed hash/size verification, .NET file timestamps, reviewed-plan fingerprints, staged writes, obsolete-file handling, post-apply manifest verification and rollback. A completed update also returns the manifest's full managed path set to Ferrum Core for the LMP installation receipt.
 
-The next implementation milestone is a Rust compatibility layer with fixture-based tests for:
+The installed LMP version and classic update code are read from the deployed `_metacmm.txt` metadata when the original ModDesc is not present at the root. MilanHost is updated through a separate official GitHub release check and versioned ASI path; it is not coupled to the LMP manifest update operation.
 
-1. The exact update-check request and XML response parsing.
-2. MD5 inventory and local file reuse.
-3. Upstream LZMA payload decoding and both MD5/size checks.
-4. Four-way incremental downloads and byte-accurate progress.
-5. Staged application, obsolete-file handling and rollback.
-6. End-to-end parity against real, redistributable LMP updater fixtures.
+The reference extractor handles straightforward job file lists, custom-DLC source directories, additional deployment files/folders and banner images. Unsupported alternate, texture, headmorph and other complex ModDesc constructs deliberately fall back to a full directory inventory rather than guessing at ownership.
+
+## Remaining production verification
+
+The implementation has deterministic unit coverage for XML parsing, MD5, LZMA-alone payload decoding, local reuse, version comparison, reviewed-plan invalidation inputs, rollback, and tracking-path output. The following require external fixtures or a real installation and cannot be established from synthetic tests alone:
+
+1. Compare a captured, redistributable ME3Tweaks LMP manifest and payload set against the reference client, including renamed files and blacklisted-file deletion.
+2. Run a complete LMP version transition (the 1.0.36-to-1.1 delta is the documented first target) and verify the resulting file set in-game.
+3. Exercise a failed download and failed file replacement against a disposable LMP copy, confirming rollback leaves the original tree intact.
+4. Verify that the live ME3Tweaks update service still serves the required update code and payloads.
+5. Verify the independent MilanHost update against the current official release metadata and a real ASI installation.
+
+Do not describe the updater as end-to-end tested until those external checks pass.

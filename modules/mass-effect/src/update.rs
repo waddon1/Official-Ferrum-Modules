@@ -6,7 +6,7 @@ use md5::{Digest, Md5};
 use rayon::prelude::*;
 use reqwest::blocking::Client;
 use roxmltree::{Document, Node};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,6 +20,9 @@ use std::{
 const UPDATE_CHECK_URL: &str = "https://me3tweaks.com/mods/updatecheck";
 const UPDATE_STORAGE_ROOT: &str = "https://me3tweaks.com/mods/updates/";
 const MAX_PARALLEL_DOWNLOADS: usize = 4;
+const FERRUM_LMP_METADATA_DIRECTORY: &str = ".ferrum-lmp";
+const FERRUM_LMP_METADATA_FILE: &str = "installation.json";
+const MAX_FERRUM_LMP_METADATA_BYTES: u64 = 64 * 1024;
 static TRANSACTION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
@@ -59,6 +62,136 @@ pub struct ClassicModMetadata {
     /// case the upstream-compatible fallback is to inventory every file.
     pub referenced_files: Option<Vec<String>>,
     pub referenced_directories: Option<Vec<String>>,
+}
+
+/// Per-install metadata owned by Ferrum. The classic ME3Tweaks update code
+/// is not stored in the standard _metacmm.txt file (its NEXUSUPDATECODE is a
+/// Nexus mod ID), so Ferrum persists the source ModDesc value separately.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FerrumLmpInstallMetadata {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub update_code: Option<u32>,
+    #[serde(default)]
+    pub mod_name: Option<String>,
+    #[serde(default)]
+    pub mod_version: Option<String>,
+    #[serde(default)]
+    pub archive_sha256: Option<String>,
+}
+
+/// Reads Ferrum's sidecar without following symlinks or accepting a path that
+/// escapes the selected LMP root.
+pub fn read_ferrum_lmp_install_metadata(root: &Path) -> Result<Option<FerrumLmpInstallMetadata>, String> {
+    let selected = fs::symlink_metadata(root)
+        .map_err(|error| format!("cannot inspect selected LMP root: {error}"))?;
+    if selected.file_type().is_symlink() || !selected.is_dir() {
+        return Err("selected LMP root must be a real directory, not a symbolic link".into());
+    }
+    let canonical = root.canonicalize()
+        .map_err(|error| format!("cannot resolve selected LMP root: {error}"))?;
+    let directory = canonical.join(FERRUM_LMP_METADATA_DIRECTORY);
+    let directory_metadata = match fs::symlink_metadata(&directory) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot inspect Ferrum LMP metadata directory: {error}")),
+    };
+    if directory_metadata.file_type().is_symlink() || !directory_metadata.is_dir() {
+        return Err("Ferrum LMP metadata directory must be a real directory".into());
+    }
+
+    let path = directory.join(FERRUM_LMP_METADATA_FILE);
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot inspect Ferrum LMP installation metadata: {error}")),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("Ferrum LMP installation metadata must be a regular file".into());
+    }
+    if metadata.len() > MAX_FERRUM_LMP_METADATA_BYTES {
+        return Err("Ferrum LMP installation metadata exceeds the 64 KiB limit".into());
+    }
+
+    let bytes = fs::read(&path)
+        .map_err(|error| format!("cannot read Ferrum LMP installation metadata: {error}"))?;
+    let value: FerrumLmpInstallMetadata = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Ferrum LMP installation metadata is invalid: {error}"))?;
+    if value.schema_version != 1 {
+        return Err(format!("unsupported Ferrum LMP metadata schema version: {}", value.schema_version));
+    }
+    if value.update_code == Some(0) {
+        return Err("Ferrum LMP metadata contains an invalid zero classic update code".into());
+    }
+    if value.archive_sha256.as_ref().is_some_and(|hash| {
+        hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        return Err("Ferrum LMP metadata contains an invalid archive SHA-256 digest".into());
+    }
+    Ok(Some(value))
+}
+
+/// Atomically writes Ferrum-owned metadata after an LMP install transaction has
+/// been published. The hidden directory is excluded from the upstream mod
+/// inventory, so classic incremental updates cannot delete this sidecar.
+pub fn write_ferrum_lmp_install_metadata(
+    root: &Path,
+    value: &FerrumLmpInstallMetadata,
+) -> Result<(), String> {
+    if value.schema_version != 1 || value.update_code == Some(0) {
+        return Err("refusing to write invalid Ferrum LMP installation metadata".into());
+    }
+    if value.archive_sha256.as_ref().is_some_and(|hash| {
+        hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }) {
+        return Err("refusing to write an invalid archive SHA-256 digest".into());
+    }
+    let selected = fs::symlink_metadata(root)
+        .map_err(|error| format!("cannot inspect published LMP root: {error}"))?;
+    if selected.file_type().is_symlink() || !selected.is_dir() {
+        return Err("published LMP root must be a real directory".into());
+    }
+    let canonical = root.canonicalize()
+        .map_err(|error| format!("cannot resolve published LMP root: {error}"))?;
+    let directory = canonical.join(FERRUM_LMP_METADATA_DIRECTORY);
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err("Ferrum LMP metadata path exists but is not a real directory".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&directory)
+                .map_err(|error| format!("cannot create Ferrum LMP metadata directory: {error}"))?;
+        }
+        Err(error) => return Err(format!("cannot inspect Ferrum LMP metadata directory: {error}")),
+    }
+
+    let destination = directory.join(FERRUM_LMP_METADATA_FILE);
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+            return Err("Ferrum LMP installation metadata destination is not a regular file".into());
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect Ferrum LMP metadata destination: {error}")),
+    }
+
+    let id = TRANSACTION_ID.fetch_add(1, Ordering::Relaxed);
+    let temporary = directory.join(format!("installation-{}-{id}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(value)
+        .map_err(|error| format!("cannot serialize Ferrum LMP installation metadata: {error}"))?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .map_err(|error| format!("cannot create temporary Ferrum LMP metadata file: {error}"))?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot write Ferrum LMP installation metadata: {error}"));
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temporary, &destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot publish Ferrum LMP installation metadata: {error}"));
+    }
+    Ok(())
 }
 
 fn split_moddesc_list(value: Option<&String>) -> Vec<String> {
@@ -122,16 +255,18 @@ fn read_me3tweaks_install_metadata(root: &Path) -> Result<ClassicModMetadata, St
                 values.insert(key.trim().to_ascii_uppercase(), value.trim().to_owned());
             }
         }
-        let update_code = values.get("NEXUSUPDATECODE")
-            .or_else(|| values.get("UPDATECODE"))
+        // The standard MetaCMM NexusUpdateCode is a Nexus mod ID, not the
+        // ME3Tweaks classic updater-service code. Only accept UPDATECODE from
+        // alternate metadata writers; the standard install code is persisted
+        // by Ferrum from the source ModDesc when we perform the fresh install.
+        let update_code = values.get("UPDATECODE")
             .and_then(|value| value.parse::<u32>().ok())
             .filter(|value| *value > 0);
-        let Some(update_code) = update_code else { continue; };
         if !mod_name.eq_ignore_ascii_case("Legendary Edition Multiplayer") { continue; }
         candidates.push(ClassicModMetadata {
             mod_name: Some(mod_name),
             mod_version: Some(mod_version),
-            update_code: Some(update_code),
+            update_code,
             moddesc_path: values.get("SOURCEMODDESC").cloned().unwrap_or_default(),
             // ME3Tweaks metadata does not describe the complete source-file
             // reference graph. Use the updater's full installed-tree inventory.
@@ -319,6 +454,9 @@ pub struct UpdateCheck {
     delete_file_md5: BTreeMap<String, String>,
     pub download_size: u64,
     pub files: Vec<UpdateFileStatus>,
+    /// Complete upstream file set for Core's installation receipt. This remains
+    /// populated on the version-current fast path, where per-file work is skipped.
+    pub tracked_paths: Vec<String>,
     /// The exact upstream XML response, returned so the host can retain the
     /// reviewed update plan and pass that same manifest to the apply request.
     pub manifest_xml: String,
@@ -326,18 +464,26 @@ pub struct UpdateCheck {
 }
 
 fn reject_symlink_path_components(path: &Path) -> Result<(), String> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir().map_err(|e| format!("cannot determine current directory: {e}"))?.join(path)
-    };
+    // Reject a selected root that is itself a symlink, but allow symlinked
+    // ancestors such as /home -> /var/home (the standard Bazzite layout).
+    // Inspect the canonical path for symlinks below the selected root.
+    let selected = fs::symlink_metadata(path)
+        .map_err(|e| format!("cannot inspect selected mod root {}: {e}", path.display()))?;
+    if selected.file_type().is_symlink() {
+        return Err(format!("selected mod root must not itself be a symbolic link: {}", path.display()));
+    }
+    if !selected.is_dir() {
+        return Err(format!("selected mod root is not a directory: {}", path.display()));
+    }
+    let absolute = path.canonicalize()
+        .map_err(|e| format!("cannot resolve selected mod root {}: {e}", path.display()))?;
     let mut current = PathBuf::new();
     for component in absolute.components() {
         current.push(component);
         let metadata = fs::symlink_metadata(&current)
             .map_err(|e| format!("cannot inspect {}: {e}", current.display()))?;
         if metadata.file_type().is_symlink() {
-            return Err(format!("symbolic links are not accepted in the selected mod path: {}", current.display()));
+            return Err(format!("symbolic links are not accepted inside the selected mod path: {}", current.display()));
         }
     }
     Ok(())
@@ -535,6 +681,35 @@ fn compare_versions(left: &str, right: &str) -> Option<std::cmp::Ordering> {
     Some(parts(left)?.cmp(&parts(right)?))
 }
 
+/// Whether this directory is a self-contained ModManager mod root rather than
+/// a deployed game directory located via ME3Tweaks _metacmm.txt metadata.
+fn has_root_moddesc(root: &Path, expected_update_code: u32) -> bool {
+    read_classic_mod_metadata(root).is_ok_and(|metadata| {
+        metadata.moddesc_path.eq_ignore_ascii_case("ModDesc.ini")
+            && metadata.update_code == Some(expected_update_code)
+    })
+}
+
+/// Ferrum-managed native support assets must never be removed by the
+/// upstream classic-mod blacklist during an incremental LMP update.
+fn is_ferrum_native_support_path(path: &str) -> bool {
+    let normalized = path.to_ascii_lowercase();
+    if normalized == "binaries/win64/bink2w64.dll"
+        || normalized == "binaries/win64/bink2w64_original.dll" {
+        return true;
+    }
+    if let Some(name) = normalized.strip_prefix("binaries/win64/asi/") {
+        return !name.contains('/') && name.ends_with(".asi");
+    }
+    if let Some(name) = normalized.strip_prefix("binaries/win64/") {
+        if !name.contains('/') && name.ends_with(".dll") {
+            return ["msvcp", "vcruntime", "concrt", "vcomp", "vcamp", "ucrtbase", "api-ms-win-crt-"]
+                .iter().any(|prefix| name.starts_with(prefix));
+        }
+    }
+    false
+}
+
 fn reference_inventory(root: &Path, all_files: &[LocalFile]) -> Vec<LocalFile> {
     let Ok(metadata) = read_classic_mod_metadata(root) else { return all_files.to_vec(); };
     let (Some(files), Some(directories)) = (metadata.referenced_files, metadata.referenced_directories) else {
@@ -574,6 +749,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
             status: "up_to_date".into(), installed_version: installed_version.into(), target_version: manifest.version.clone(),
             update_code: manifest.update_code, plan_id: sha256_bytes(format!("{}|{}|{}", root.display(), installed_version, manifest.xml).as_bytes()), server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
             changed_files: 0, reused_files: 0, files_to_delete: Vec::new(), delete_file_md5: BTreeMap::new(), download_size: 0, files: Vec::new(),
+            tracked_paths: manifest.files.iter().map(|file| file.path.clone()).collect(),
             manifest_xml: manifest.xml.clone(), explanation: "The installed mod version is already current according to the ME3Tweaks updater service.".into(),
         });
     }
@@ -584,7 +760,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     for file in &local_files { all_by_path.insert(file.path.to_lowercase(), file); }
     let mut reference_by_path = BTreeMap::new();
     for file in &reference_files { reference_by_path.insert(file.path.to_lowercase(), file); }
-    let server_paths: BTreeSet<String> = manifest.files.iter().map(|f| f.path.clone()).collect();
+    let server_paths: BTreeSet<String> = manifest.files.iter().map(|f| f.path.to_ascii_lowercase()).collect();
 
     let mut statuses = Vec::new();
     let mut download_size = 0u64;
@@ -627,15 +803,37 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
     statuses.sort_by(|left, right| left.path.to_lowercase().cmp(&right.path.to_lowercase()));
 
     let mut deletions = Vec::new();
+    // A deployed LMP game root is not an isolated ModManager mod folder. Its
+    // _metacmm.txt points back to a source ModDesc outside this directory, so
+    // recursively deleting every path absent from the update manifest would
+    // remove vanilla LE3 files, Bink, VC runtime DLLs and unrelated ASI plugins.
+    // Broad upstream cleanup is enabled only when this root contains its own
+    // ModDesc.ini, which identifies a self-contained mod directory.
     for blacklisted in &manifest.blacklisted_files {
-        if let Some(local) = all_by_path.get(&blacklisted.to_lowercase()) {
-            deletions.push(local.path.clone());
+        let key = blacklisted.to_ascii_lowercase();
+        if !server_paths.contains(&key) && !is_ferrum_native_support_path(blacklisted) {
+            if let Some(local) = all_by_path.get(&key) {
+                deletions.push(local.path.clone());
+            }
         }
     }
-    for local in &local_files {
-        if !server_paths.contains(&local.path)
-            && !deletions.iter().any(|p| p == &local.path) {
-            deletions.push(local.path.clone());
+    for status in &statuses {
+        // On Linux, replace a case-only path mismatch so the final spelling
+        // matches the upstream Windows manifest without retaining two names.
+        if let Some(source) = status.local_source.as_deref() {
+            if source != status.path && source.eq_ignore_ascii_case(&status.path) {
+                if let Some(local) = all_by_path.get(&source.to_ascii_lowercase()) {
+                    deletions.push(local.path.clone());
+                }
+            }
+        }
+    }
+    if has_root_moddesc(&root, manifest.update_code) {
+        for local in &local_files {
+            if !server_paths.contains(&local.path.to_ascii_lowercase())
+                && !deletions.iter().any(|p| p.eq_ignore_ascii_case(&local.path)) {
+                deletions.push(local.path.clone());
+            }
         }
     }
     deletions.sort_by_key(|p| p.to_lowercase());
@@ -659,6 +857,7 @@ fn build_plan(root: &Path, installed_version: &str, manifest: &ServerManifest, f
         installed_version: installed_version.into(), target_version: manifest.version.clone(),
         update_code: manifest.update_code, plan_id, server_folder: manifest.folder.clone(), changelog: manifest.changelog.clone(),
         changed_files, reused_files, files_to_delete: deletions, delete_file_md5, download_size, files: statuses,
+        tracked_paths: manifest.files.iter().map(|file| file.path.clone()).collect(),
         manifest_xml: manifest.xml.clone(),
         explanation: "The ME3Tweaks-compatible incremental update plan is ready. Only missing or changed content is downloaded; matching local content is reused. Review replacements and removals before approving application.".into(),
     })
@@ -680,7 +879,7 @@ pub fn check_update(root: &Path, installed_version: &str, update_code: u32, forc
             plan_id: sha256_bytes(format!("{}|{}|{}|no-update", canonical.display(), installed_version, update_code).as_bytes()),
             server_folder: String::new(), changelog: String::new(), changed_files: 0, reused_files: 0,
             files_to_delete: Vec::new(), delete_file_md5: BTreeMap::new(), download_size: 0,
-            files: Vec::new(), manifest_xml: String::new(),
+            files: Vec::new(), tracked_paths: Vec::new(), manifest_xml: String::new(),
             explanation: "ME3Tweaks returned no update entry for this classic update code.".into(),
         });
     };
@@ -761,29 +960,41 @@ fn timestamp_from_ticks(ticks: i64) -> Option<SystemTime> {
     UNIX_EPOCH.checked_add(Duration::new(seconds as u64, nanos))
 }
 
-/// Verifies the complete deployed file set against the reviewed upstream
-/// manifest while the transaction backups still exist. This deliberately does
-/// not rely on the version-only fast path in build_plan().
-fn verify_installed_manifest(root: &Path, manifest: &ServerManifest) -> Result<(), String> {
-    let local = collect_local_files(root)?;
-    let mut actual = BTreeMap::new();
-    for file in local {
-        actual.insert(file.path.to_ascii_lowercase(), file);
-    }
-    let mut expected_paths = BTreeSet::new();
+/// Verify every path described by the reviewed update manifest without
+/// treating unrelated files in a deployed LE3 game root as mod-owned.
+fn verify_installed_manifest(
+    root: &Path,
+    manifest: &ServerManifest,
+    deleted_paths: &[String],
+) -> Result<(), String> {
     for server in &manifest.files {
-        let key = server.path.to_ascii_lowercase();
-        expected_paths.insert(key.clone());
-        let Some(installed) = actual.get(&key) else {
-            return Err(format!("post-update verification failed: expected file is missing: {}", server.path));
-        };
-        if !installed.md5.eq_ignore_ascii_case(&server.md5) {
+        let target = checked_target(root, &server.path)?;
+        match fs::symlink_metadata(&target) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Err(format!("post-update verification failed: expected file is missing: {}", server.path));
+            }
+            Err(error) => return Err(format!("post-update verification failed for {}: {error}", server.path)),
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(format!("post-update verification failed: expected a regular file: {}", server.path));
+            }
+            Ok(_) => {}
+        }
+        let (actual_md5, actual_size) = md5_file(&target)
+            .map_err(|error| format!("post-update verification failed for {}: {error}", server.path))?;
+        if actual_size != server.size {
+            return Err(format!(
+                "post-update verification failed: size mismatch for {} (expected {}, received {})",
+                server.path, server.size, actual_size
+            ));
+        }
+        if !actual_md5.eq_ignore_ascii_case(&server.md5) {
             return Err(format!("post-update verification failed: MD5 mismatch for {}", server.path));
         }
     }
-    for (key, file) in &actual {
-        if !expected_paths.contains(key) {
-            return Err(format!("post-update verification failed: unexpected file remains: {}", file.path));
+    for relative in deleted_paths {
+        let target = checked_target(root, relative)?;
+        if target.exists() {
+            return Err(format!("post-update verification failed: obsolete managed file remains: {relative}"));
         }
     }
     Ok(())
@@ -971,7 +1182,7 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
         // Verify every final file and reject leftovers before discarding the
         // rollback copies. A successful version comparison alone is not enough:
         // build_plan() intentionally has a version-current fast path.
-        verify_installed_manifest(&root, &manifest)?;
+        verify_installed_manifest(&root, &manifest, &plan.files_to_delete)?;
         Ok(())
     })();
 
@@ -997,22 +1208,61 @@ mod tests {
     const XML: &str = r#"<mods><mod version="1.2.0" changelog="Update" updatecode="42" folder="lmp">
       <sourcefile hash="900150983cd24fb0d6963f7d28e17f72" lzmahash="d41d8cd98f00b204e9800998ecf8427e" size="3" lzmasize="0" timestamp="0">BioGame/test.bin</sourcefile>
       <blacklistedfile>BioGame/old.bin</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/bink2w64.dll</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/bink2w64_original.dll</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/ASI/LMPMilanHost-v25.0.asi</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/ASI/OtherPlugin.asi</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/vcruntime140.dll</blacklistedfile>
+      <blacklistedfile>Binaries/Win64/msvcp140.dll</blacklistedfile>
     </mod></mods>"#;
     #[test]
-    fn verifies_complete_installed_manifest_and_rejects_missing_or_extra_files() {
+    fn verifies_manifest_paths_without_rejecting_unowned_game_files() {
         let root = std::env::temp_dir().join(format!("ferrum-lmp-verify-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
         fs::create_dir_all(root.join("BioGame")).unwrap();
         fs::write(root.join("BioGame/test.bin"), b"abc").unwrap();
+        fs::write(root.join("BioGame/unowned-vanilla-file.pcc"), b"vanilla").unwrap();
         let manifest = parse_manifest(XML, 42).unwrap();
-        verify_installed_manifest(&root, &manifest).unwrap();
+        verify_installed_manifest(&root, &manifest, &[]).unwrap();
 
-        fs::write(root.join("BioGame/extra.bin"), b"extra").unwrap();
-        assert!(verify_installed_manifest(&root, &manifest).unwrap_err().contains("unexpected file remains"));
-        fs::remove_file(root.join("BioGame/extra.bin")).unwrap();
-        fs::write(root.join("BioGame/test.bin"), b"wrong").unwrap();
-        assert!(verify_installed_manifest(&root, &manifest).unwrap_err().contains("MD5 mismatch"));
+        assert!(verify_installed_manifest(&root, &manifest, &["BioGame/unowned-vanilla-file.pcc".into()])
+            .unwrap_err().contains("obsolete managed file remains"));
+        fs::remove_file(root.join("BioGame/unowned-vanilla-file.pcc")).unwrap();
+        fs::write(root.join("BioGame/test.bin"), b"xyz").unwrap();
+        assert!(verify_installed_manifest(&root, &manifest, &[]).unwrap_err().contains("MD5 mismatch"));
         fs::remove_file(root.join("BioGame/test.bin")).unwrap();
-        assert!(verify_installed_manifest(&root, &manifest).unwrap_err().contains("missing"));
+        assert!(verify_installed_manifest(&root, &manifest, &[]).unwrap_err().contains("missing"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn deployed_lmp_metadata_does_not_schedule_game_files_for_obsolete_cleanup() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-owned-files-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
+        let meta = root.join("BioGame/DLC/DLC_MOD_ProjectMilan");
+        fs::create_dir_all(&meta).unwrap();
+        fs::create_dir_all(root.join("Binaries/Win64/ASI")).unwrap();
+        fs::create_dir_all(root.join("BioGame/CookedPCConsole")).unwrap();
+        fs::write(meta.join("_metacmm.txt"),
+            "Legendary Edition Multiplayer\\n1.0.36\\n143\\n\\n[MDFEATURELEVEL]10\\n[SOURCEMODDESC]LMP\\\\Legendary Edition Multiplayer\\\\moddesc.ini\\n[NEXUSUPDATECODE]42\\n")
+            .unwrap();
+        fs::write(root.join("BioGame/old.bin"), b"obsolete").unwrap();
+        fs::write(root.join("BioGame/CookedPCConsole/vanilla.pcc"), b"vanilla").unwrap();
+        fs::write(root.join("Binaries/Win64/ASI/OtherPlugin.asi"), b"plugin").unwrap();
+        fs::write(root.join("Binaries/Win64/ASI/LMPMilanHost-v25.0.asi"), b"milan").unwrap();
+        fs::write(root.join("Binaries/Win64/vcruntime140.dll"), b"runtime").unwrap();
+        fs::write(root.join("Binaries/Win64/msvcp140.dll"), b"runtime").unwrap();
+        fs::write(root.join("Binaries/Win64/bink2w64.dll"), b"bink").unwrap();
+        fs::write(root.join("Binaries/Win64/bink2w64_original.dll"), b"bink").unwrap();
+        let manifest = parse_manifest(XML, 42).unwrap();
+
+        let plan = build_plan(&root, "1.0.0", &manifest, false).unwrap();
+
+        assert_eq!(plan.files_to_delete, vec!["BioGame/old.bin"]);
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("vanilla")));
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("OtherPlugin")));
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("vcruntime")));
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("msvcp")));
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("bink2w64")));
+        assert!(!plan.files_to_delete.iter().any(|p| p.contains("MilanHost")));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1102,7 +1352,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_lmp_version_and_update_code_from_me3tweaks_deployment_metadata() {
+    fn reads_lmp_version_but_does_not_mistake_nexus_id_for_classic_update_code() {
         let root = std::env::temp_dir().join(format!("ferrum-lmp-metacmm-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let metadata_dir = root.join("BioGame/DLC/DLC_MOD_ProjectMilan");
@@ -1113,9 +1363,29 @@ mod tests {
         let metadata = read_classic_mod_metadata(&root).unwrap();
         assert_eq!(metadata.mod_name.as_deref(), Some("Legendary Edition Multiplayer"));
         assert_eq!(metadata.mod_version.as_deref(), Some("1.0.36"));
-        assert_eq!(metadata.update_code, Some(2009));
+        assert_eq!(metadata.update_code, None);
         assert!(metadata.referenced_files.is_none());
         assert!(metadata.moddesc_path.ends_with("moddesc.ini"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ferrum_install_metadata_round_trips_and_stays_out_of_mod_inventory() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-sidecar-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(&root).unwrap();
+        let metadata = FerrumLmpInstallMetadata {
+            schema_version: 1,
+            update_code: Some(42001),
+            mod_name: Some("Legendary Edition Multiplayer".into()),
+            mod_version: Some("1.1".into()),
+            archive_sha256: Some("a".repeat(64)),
+        };
+
+        write_ferrum_lmp_install_metadata(&root, &metadata).unwrap();
+
+        assert_eq!(read_ferrum_lmp_install_metadata(&root).unwrap(), Some(metadata));
+        assert!(collect_local_files(&root).unwrap().is_empty(),
+            "Ferrum's hidden metadata must not be inventoried or deleted by the classic mod updater");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1126,7 +1396,15 @@ mod tests {
         assert_eq!(manifest.folder, "lmp");
         assert_eq!(manifest.files[0].path, "BioGame/test.bin");
         assert_eq!(manifest.files[0].md5, "900150983cd24fb0d6963f7d28e17f72");
-        assert_eq!(manifest.blacklisted_files, vec!["BioGame/old.bin"]);
+        assert_eq!(manifest.blacklisted_files, vec![
+            "BioGame/old.bin",
+            "Binaries/Win64/bink2w64.dll",
+            "Binaries/Win64/bink2w64_original.dll",
+            "Binaries/Win64/ASI/LMPMilanHost-v25.0.asi",
+            "Binaries/Win64/ASI/OtherPlugin.asi",
+            "Binaries/Win64/vcruntime140.dll",
+            "Binaries/Win64/msvcp140.dll",
+        ]);
     }
 
     #[test]
@@ -1179,6 +1457,21 @@ mod tests {
     }
 
     #[test]
+    fn version_current_plan_still_reports_manifest_paths_for_core_tracking() {
+        let root = std::env::temp_dir().join(format!("ferrum-lmp-current-paths-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let manifest = parse_manifest(XML, 42).unwrap();
+
+        let plan = build_plan(&root, "1.2.0", &manifest, false).unwrap();
+
+        assert_eq!(plan.status, "up_to_date");
+        assert!(plan.files.is_empty(), "the current-version fast path should skip file hashing");
+        assert_eq!(plan.tracked_paths, vec!["BioGame/test.bin"]);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn plan_fingerprint_binds_the_complete_server_manifest() {
         let root = std::env::temp_dir().join(format!("ferrum-lmp-manifest-fingerprint-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -1213,7 +1506,7 @@ mod tests {
     }
 
     #[test]
-    fn reuses_matching_local_content_and_calculates_incremental_size() {
+    fn reuses_matching_local_content_without_deleting_unowned_paths() {
         let root = std::env::temp_dir().join(format!("ferrum-lmp-plan-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("BioGame/old")).unwrap();
@@ -1223,7 +1516,7 @@ mod tests {
         assert_eq!(plan.status, "update_available");
         assert_eq!(plan.files[0].state, "reuse_local");
         assert_eq!(plan.download_size, 0);
-        assert!(plan.files_to_delete.iter().any(|p| p == "BioGame/old/renamed.bin"));
+        assert!(!plan.files_to_delete.iter().any(|p| p == "BioGame/old/renamed.bin"));
         fs::remove_dir_all(root).unwrap();
     }
 

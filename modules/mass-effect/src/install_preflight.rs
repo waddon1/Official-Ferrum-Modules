@@ -19,7 +19,7 @@ static PREFLIGHT_ID: AtomicU64 = AtomicU64::new(1);
 pub struct LmpInstallPreflight {
     /// Result of validation only; this is not a completed installation.
     pub status: String,
-    /// False until the module exposes and validates the transactional install action.
+    /// True when the transactional execute RPC is exposed; runtime and package checks still run again at execution time.
     pub execution_available: bool,
     pub game_root: String,
     pub target_root: String,
@@ -42,21 +42,17 @@ pub struct LmpInstallPreflight {
 }
 
 fn reject_symlink_components(path: &Path, label: &str) -> Result<(), String> {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|error| format!("cannot determine current directory: {error}"))?
-            .join(path)
-    };
-    let mut current = PathBuf::new();
-    for component in absolute.components() {
-        current.push(component.as_os_str());
-        let metadata = fs::symlink_metadata(&current)
-            .map_err(|error| format!("cannot inspect {label} path component {}: {error}", current.display()))?;
-        if metadata.file_type().is_symlink() {
-            return Err(format!("{label} path traverses a symbolic link: {}", current.display()));
-        }
+    // Bazzite commonly exposes HOME through /home -> /var/home. Accept
+    // symlinked ancestors, but never accept the selected game/backup/target
+    // parent itself as a symlink. The caller canonicalizes the accepted root,
+    // and file operations validate descendants beneath that canonical path.
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("cannot inspect selected {label} {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!("selected {label} must not itself be a symbolic link: {}", path.display()));
+    }
+    if !metadata.is_dir() {
+        return Err(format!("selected {label} is not a directory: {}", path.display()));
     }
     Ok(())
 }
@@ -248,7 +244,7 @@ pub fn preflight_project_milan_install(
 
         Ok(LmpInstallPreflight {
             status: "preflight_passed".into(),
-            execution_available: false,
+            execution_available: true,
             game_root: game_root.display().to_string(),
             target_root: target_root.display().to_string(),
             archive_path: archive_path.display().to_string(),
@@ -266,7 +262,7 @@ pub fn preflight_project_milan_install(
             unavailable_languages: resolved.unavailable_languages,
             missing_optional_localizations: copy_plan.missing_optional_localizations,
             skipped_drm_files: copy_plan.skipped_drm_files,
-            explanation: "All required inputs, upstream manifests, vanilla source files, ModInstaller outputs and slash dependencies passed read-only preflight. No game files were changed. Transactional install execution is not yet exposed; this result must not be treated as an installed or installable LMP target.".into(),
+            explanation: "All required inputs, upstream manifests, vanilla source files, ModInstaller outputs and slash dependencies passed read-only preflight. The Install LMP action is available and repeats these checks before staging. Runtime availability is checked at execution time; discovered linker-patch manifests are validated and merged through the bundled LEC bridge before final verification. No game files were changed.".into(),
         })
     })();
 
@@ -362,6 +358,28 @@ mod tests {
         let error = validate_target(&target, &game, None).unwrap_err();
         assert!(error.contains("must be empty"));
         assert_eq!(fs::read(target.join("user-data.txt")).unwrap(), b"preserve");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn accepts_symlinked_home_ancestor_but_rejects_a_symlinked_selected_root() {
+        use std::os::unix::fs::symlink;
+        let root = temp_root("home-alias");
+        let real_home = root.join("var-home");
+        let home_alias = root.join("home");
+        let real_game = real_home.join("user/Game/ME3");
+        fs::create_dir_all(&real_game).unwrap();
+        symlink(&real_home, &home_alias).unwrap();
+
+        let selected_through_alias = home_alias.join("user/Game/ME3");
+        let canonical = canonical_real_directory(&selected_through_alias, "LE3 source root").unwrap();
+        assert_eq!(canonical, real_game.canonicalize().unwrap());
+
+        let selected_root_link = root.join("selected-game-link");
+        symlink(&real_game, &selected_root_link).unwrap();
+        assert!(canonical_real_directory(&selected_root_link, "LE3 source root")
+            .unwrap_err().contains("must not itself be a symbolic link"));
         fs::remove_dir_all(root).unwrap();
     }
 
