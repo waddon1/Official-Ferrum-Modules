@@ -141,7 +141,7 @@ pub fn is_excluded_final_state_path(relative_path: &str) -> bool {
         || normalized == "pcconsoletoc.bin"
         || normalized.ends_with("/pcconsoletoc.bin")
         || normalized.starts_with("biogame/linkerpatches/")
-        || normalized == "biogame/linkerpatches/_m3linkerpatches.json"
+        || normalized == format!("biogame/linkerpatches/{}", crate::linker_patches::LINKER_PATCH_BUILD_RECORD_FILENAME)
         || normalized == "cmm_vanilladb.bin"
         || normalized.ends_with("/cmm_vanilladb.bin")
     {
