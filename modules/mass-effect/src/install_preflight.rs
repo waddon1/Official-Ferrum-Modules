@@ -232,7 +232,7 @@ pub fn preflight_project_milan_install(
             game_root: game_root.display().to_string(),
             target_root: target_root.display().to_string(),
             archive_path: archive_path.display().to_string(),
-            archive_sha256,
+            archive_sha256: archive_sha256.clone(),
             mod_name: mod_plan.mod_name,
             mod_version: mod_plan.mod_version,
             copied_file_count: resolved.copies.len(),
