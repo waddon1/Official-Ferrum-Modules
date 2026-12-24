@@ -109,6 +109,43 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => failure(request.id, "lmp_install_preflight_failed", error),
             }
         }
+        "mass_effect.lmp.install.execute" => {
+            let Some(archive_path) = request.params.get("archive_path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select the full LMP package archive first");
+            };
+            let Some(game_root) = request.params.get("game_root").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select the original LE3 game directory first");
+            };
+            let Some(target_root) = request.params.get("target_root").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select a separate LMP installation destination first");
+            };
+            let backup_root = request.params.get("backup_root").and_then(Value::as_str)
+                .filter(|path| !path.trim().is_empty()).map(Path::new);
+            match ferrum_mass_effect_module::install_executor::execute_project_milan_install(
+                Path::new(archive_path), Path::new(game_root), backup_root, Path::new(target_root),
+            ) {
+                Ok(result) => success(request.id, json!({
+                    "status": result.status,
+                    "installation_root": result.installation_root,
+                    "archive_sha256": result.archive_sha256,
+                    "mod_name": result.mod_name,
+                    "mod_version": result.mod_version,
+                    "installed_file_count": result.installed_file_count,
+                    "mod_output_count": result.mod_output_count,
+                    "proton_tool": result.proton_tool,
+                    "proton_selection_source": result.proton_selection_source,
+                    "ferrum_compat_data_path": result.ferrum_compat_data_path,
+                    "retained_backup": result.retained_backup,
+                    "fme_installation_events": [{
+                        "component_id": "lmp",
+                        "installation_root": result.installation_root,
+                        "version": result.mod_version,
+                        "source": "ferrum_project_milan_fresh_installer"
+                    }]
+                })),
+                Err(error) => failure(request.id, "lmp_install_execution_failed", error),
+            }
+        }
         "module.ui.describe" => success(request.id, json!({
             "schema_version": 1,
             "module_id": MODULE_ID,
@@ -138,12 +175,13 @@ fn dispatch(request: Request) -> Response {
                     "title": "Install LMP",
                     "nodes": [
                         {"type":"group","id":"lmp-installation-workflow","label":"LMP package installation","children":[
-                        {"type":"text","id":"lmp-install-intro","text":"Select the full main LMP archive (not a delta update), your original LE3 game directory, and a separate empty LMP destination. Ferrum can inspect and import the archive, then run a read-only install preflight that verifies upstream manifests, vanilla source files, ModInstaller mappings and slash dependencies. Preflight does not modify the game. Transactional installation execution will be exposed in a subsequent step. The optional Project Milan Launcher is separate from the LMP base package."},
+                        {"type":"text","id":"lmp-install-intro","text":"Select the full main LMP archive (not a delta update), your original LE3 game directory, and a separate empty LMP destination. Ferrum can inspect and import the archive, then run a read-only install preflight that verifies upstream manifests, vanilla source files, ModInstaller mappings and slash dependencies. Preflight does not modify the game. Choose Install LMP to repeat all checks and run the transactional installer. The original LE3 source is never modified; the optional Project Milan Launcher is separate from the LMP base package."},
                         {"type":"file_picker","id":"lmp-archive","label":"LMP package archive","placeholder":"Select the downloaded .7z or .zip package"},
                         {"type":"folder_picker","id":"lmp-game-root","label":"Original LE3 game directory","placeholder":"Select Game/ME3 or the directory containing Binaries/Win64"},
                         {"type":"folder_picker","id":"lmp-target-root","label":"New LMP installation destination","placeholder":"Select a new or empty sibling directory, e.g. Game/LMP"},
                         {"type":"folder_picker","id":"lmp-backup-root","label":"Optional LE3 backup directory","placeholder":"Select your ME3Tweaks backup if available"},
                         {"type":"action","id":"preflight-lmp-install","label":"Prepare installation and check requirements","action":{"method":"mass_effect.lmp.install.preflight","params":{"archive_path":{"$input":"lmp-archive"},"game_root":{"$input":"lmp-game-root"},"target_root":{"$input":"lmp-target-root"},"backup_root":{"$input":"lmp-backup-root"}}}},
+                        {"type":"action","id":"execute-lmp-install","label":"Install LMP","action":{"method":"mass_effect.lmp.install.execute","params":{"archive_path":{"$input":"lmp-archive"},"game_root":{"$input":"lmp-game-root"},"target_root":{"$input":"lmp-target-root"},"backup_root":{"$input":"lmp-backup-root"}}}},
                         {"type":"action","id":"inspect-lmp-package","label":"Inspect LMP archive","action":{"method":"mass_effect.lmp.package.inspect","params":{"path":{"$input":"lmp-archive"}}}},
                         {"type":"action","id":"import-lmp-package","label":"Import archive into Ferrum","action":{"method":"mass_effect.lmp.package.import","params":{"path":{"$input":"lmp-archive"}}}},
                         {"type":"action","id":"plan-lmp-mod","label":"Preview Project Milan file mapping","action":{"method":"mass_effect.lmp.package.plan_mod","params":{"path":{"$input":"lmp-archive"}}}},
@@ -475,6 +513,7 @@ fn main() {
             "mass_effect.lmp.package.import".into(),
             "mass_effect.lmp.package.list".into(),
             "mass_effect.lmp.install.preflight".into(),
+            "mass_effect.lmp.install.execute".into(),
             "mass_effect.update.check".into(),
             "mass_effect.update.apply".into(),
             "mass_effect.milanhost.update.check".into(),
@@ -564,6 +603,13 @@ mod tests {
         let install_nodes = contribution["screens"][1]["nodes"][0]["children"].as_array().unwrap();
         assert_eq!(contribution["screens"][1]["nodes"][0]["type"], "group");
         assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));
+        assert!(install_nodes.iter().any(|node| node["id"] == "preflight-lmp-install"
+            && node["action"]["method"] == "mass_effect.lmp.install.preflight"));
+        assert!(install_nodes.iter().any(|node| node["id"] == "execute-lmp-install"
+            && node["action"]["method"] == "mass_effect.lmp.install.execute"
+            && node["action"]["params"]["archive_path"]["$input"] == "lmp-archive"
+            && node["action"]["params"]["game_root"]["$input"] == "lmp-game-root"
+            && node["action"]["params"]["target_root"]["$input"] == "lmp-target-root"));
         assert!(install_nodes.iter().any(|node| node["id"] == "inspect-lmp-package"
             && node["action"]["method"] == "mass_effect.lmp.package.inspect"));
         assert!(install_nodes.iter().any(|node| node["id"] == "import-lmp-package"
