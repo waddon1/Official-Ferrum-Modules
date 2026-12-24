@@ -428,7 +428,7 @@ pub fn read_classic_mod_metadata(root: &Path) -> Result<ClassicModMetadata, Stri
     })
 }
 
-NaN#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct UpdateFileStatus {
     pub path: String,
     pub state: String,
