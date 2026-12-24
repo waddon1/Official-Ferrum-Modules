@@ -590,7 +590,7 @@ mod tests {
         verify_sha256(&proxy, BINK_PROXY_SHA256, "Bink proxy").unwrap();
         verify_md5(&proxy, BINK_PROXY_MD5, "Bink proxy").unwrap();
         verify_sha256(&enhanced, BINK_ENHANCED_SHA256, "enhanced Bink").unwrap();
-        verify_sha256(&milan_host, MILAN_HOST_SHA256, "MilanHost ASI").unwrap();
+        verify_sha256(&milan_host, "eb5fd3a1dd90a43e62dc6f58468f0ae01f9e2e538f08e55ccd00858810064927", "MilanHost v25.0 ASI").unwrap();
         verify_sha256(&vc145, VC145_SHA256, "VC145 runtime").unwrap();
         verify_md5(&vc145, VC145_MD5, "VC145 runtime").unwrap();
 
