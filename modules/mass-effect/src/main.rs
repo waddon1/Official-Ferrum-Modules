@@ -249,13 +249,13 @@ fn dispatch(request: Request) -> Response {
                             {"type":"status","id":"fetch-nexus-lmp-files-result","key":"fetch-nexus-lmp-files"},
                             {"type":"data_list","id":"nexus-lmp-files","key":"fetch-nexus-lmp-files","collection":"nexus_files","primary_field":"name","secondary_fields":["version","category_name","file_id"],"row_action":{"method":"mass_effect.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","mod_id":2009,"file_id":{"$item":"file_id"},"file_name":{"$item":"file_name"},"expected_size":{"$item":"size_in_bytes"},"nxm_link":{"$input":"nxm-link"}}},"row_action_label":"Download archive with Ferrum"},
                             {"type":"data_list","id":"nexus-lmp-file-updates","key":"fetch-nexus-lmp-files","collection":"nexus_file_updates","primary_field":"new_file_name","secondary_fields":["old_file_name","new_file_id"]},
-                            {"type":"text","id":"nexus-chain-fallback-intro","text":"Nexus incremental file-chain reference only. These links can be downloaded for manual recovery, but their archives are not applied by Ferrum."},
+                            {"type":"text","id":"nexus-chain-fallback-intro","text":"Fetch the current Nexus file metadata and resolve its author-declared old-file to new-file update relationships from the installed LMP version. Ferrum refuses ambiguous or broken chains. Each listed archive is downloaded only after an explicit user action; Nexus relationships do not prove that an archive is a binary patch."},
                             {"type":"action","id":"inspect-installed-version","label":"Detect installed LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
-                            {"type":"action","id":"check-updates","label":"View Nexus file-chain reference","action":{"method":"mass_effect.update.chain.check","params":{"path":{"$input":"update-path"}}}},
+                            {"type":"action","id":"check-updates","label":"Check live Nexus update chain","action":{"method":"mass_effect.update.chain.check","params":{"path":{"$input":"update-path"}}}},
                             {"type":"text_input","id":"nxm-link","label":"Optional Nexus Download with Manager link (free accounts)","placeholder":"Paste the complete nxm:// link for the selected file; Premium users can leave this blank","secret":true},
                             {"type":"status","id":"inspect-version-result","key":"inspect-installed-version"},
                             {"type":"status","id":"ordered-updates-result","key":"check-updates"},
-                            {"type":"data_list","id":"lmp-update-steps","key":"check-updates","collection":"steps","primary_field":"version","secondary_fields":["name","file_id","nexus_url"]}
+                            {"type":"data_list","id":"lmp-update-steps","key":"check-updates","collection":"steps","primary_field":"version","secondary_fields":["name","file_id","category_name"],"row_action":{"method":"mass_effect.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","mod_id":2009,"file_id":{"$item":"file_id"},"file_name":{"$item":"file_name"},"expected_size":{"$item":"size_in_bytes"},"nxm_link":{"$input":"nxm-link"}}},"row_action_label":"Download archive with Ferrum"}
                         ]}
                     ]
                 },
@@ -655,18 +655,22 @@ fn dispatch(request: Request) -> Response {
             let Some(installed_version) = installed_version else {
                 return failure(request.id, "installed_version_unknown", "Ferrum found the LMP installation but could not read its release version. No update chain can be selected safely.");
             };
-            match lmp_update_chain::check_updates(&installed_version) {
-                Ok(mut result) => {
-                    result["root"] = json!(root.display().to_string());
-                    result["fme_installation_queries"] = json!([{
-                        "component_id": "lmp",
-                        "installation_root": root.display().to_string(),
-                        "observed_version": installed_version
-                    }]);
-                    success(request.id, result)
-                }
-                Err(error) => failure(request.id, "lmp_update_chain_check_failed", error),
-            }
+            success(request.id, json!({
+                "status": "requesting",
+                "root": root.display().to_string(),
+                "fme_installation_queries": [{
+                    "component_id": "lmp",
+                    "installation_root": root.display().to_string(),
+                    "observed_version": installed_version
+                }],
+                "nexus_requests": [{
+                    "id": "lmp-update-chain",
+                    "operation": "mod_files",
+                    "game_domain": "masseffectlegendaryedition",
+                    "mod_id": 2009,
+                    "installed_version": installed_version
+                }]
+            }))
         }
         "mass_effect.milanlauncher.update.check" => {
             let root = match resolve_launcher_root(&request.params) {
