@@ -10,7 +10,7 @@
     "max_minor": 0
   },
   "core_compatibility": {
-    "minimum_version": "1.0.47"
+    "minimum_version": "1.0.48"
   },
   "targets": [
     {
