@@ -412,6 +412,11 @@ fn dispatch(request: Request) -> Response {
                     if let Some(object) = value.as_object_mut() {
                         object.insert("root".into(), json!(root.display().to_string()));
                         object.insert("update_method".into(), json!("official_me3tweaks_lmp_delta_v2"));
+                        object.insert("fme_installation_queries".into(), json!([{
+                            "component_id":"lmp",
+                            "installation_root":root.display().to_string(),
+                            "observed_version":result.installed_version
+                        }]));
                         object.insert("updates".into(), if result.delta_available {
                             json!([{
                                 "from_version": result.delta_from_version,
@@ -443,6 +448,7 @@ fn dispatch(request: Request) -> Response {
                 Ok(mut value) => {
                     if let Some(object) = value.as_object_mut() {
                         let version = object.get("updated_version").cloned().unwrap_or(Value::Null);
+                        let lmp_paths = object.get("lmp_tracked_paths").cloned().unwrap_or_else(||json!([]));
                         let milanhost_version = object.get("milanhost_version").cloned().unwrap_or(Value::Null);
                         let milanhost_paths = object.get("milanhost_tracked_paths").cloned().unwrap_or_else(||json!([]));
                         let launcher_root = object.get("launcher_installation_root").cloned().unwrap_or(Value::Null);
@@ -454,7 +460,7 @@ fn dispatch(request: Request) -> Response {
                                 "installation_root":root.display().to_string(),
                                 "version":version,
                                 "source":"ferrum_official_lmp_delta_update",
-                                "tracked_paths":[]
+                                "tracked_paths":lmp_paths
                             },
                             {
                                 "component_id":"milanhost",
@@ -512,20 +518,54 @@ fn dispatch(request: Request) -> Response {
             match ferrum_mass_effect_module::install_executor::execute_project_milan_update(
                 Path::new(archive), Path::new(game_root), backup_root, Path::new(target_root),
             ) {
-                Ok(result) => success(request.id, json!({
-                    "status":result.status,
-                    "installation_root":result.installation_root,
-                    "mod_version":result.mod_version,
-                    "archive_sha256":result.archive_sha256,
-                    "retained_backup":result.retained_backup,
-                    "milanhost_version":result.milanhost_version,
-                    "milanhost_tracked_paths":result.milanhost_tracked_paths,
-                    "launcher_installation_root":result.launcher_installation_root,
-                    "launcher_mod_version":result.launcher_mod_version,
-                    "launcher_mod_warning":result.launcher_mod_warning,
-                    "launcher_support_files":result.launcher_support_files,
-                    "launcher_support_warning":result.launcher_support_warning
-                })),
+                Ok(result) => {
+                    let installation_root = result.installation_root.clone();
+                    let mod_version = result.mod_version.clone();
+                    let launcher_root = result.launcher_installation_root.clone();
+                    let lmp_paths = result.lmp_tracked_paths.clone();
+                    let milanhost_version = result.milanhost_version.clone();
+                    let milanhost_paths = result.milanhost_tracked_paths.clone();
+                    let launcher_version = result.launcher_mod_version.clone();
+                    let launcher_paths = result.launcher_support_files.clone();
+                    success(request.id, json!({
+                        "status":result.status,
+                        "installation_root":installation_root.clone(),
+                        "mod_version":mod_version.clone(),
+                        "archive_sha256":result.archive_sha256,
+                        "retained_backup":result.retained_backup,
+                        "milanhost_version":milanhost_version.clone(),
+                        "milanhost_tracked_paths":milanhost_paths.clone(),
+                        "lmp_tracked_paths":lmp_paths,
+                        "launcher_installation_root":launcher_root.clone(),
+                        "launcher_mod_version":launcher_version.clone(),
+                        "launcher_mod_warning":result.launcher_mod_warning,
+                        "launcher_support_files":launcher_paths.clone(),
+                        "launcher_support_warning":result.launcher_support_warning,
+                        "fme_installation_events":[
+                            {
+                                "component_id":"lmp",
+                                "installation_root":installation_root,
+                                "version":mod_version,
+                                "source":"ferrum_full_package_lmp_update",
+                                "tracked_paths":lmp_paths
+                            },
+                            {
+                                "component_id":"milanhost",
+                                "installation_root":installation_root,
+                                "version":milanhost_version,
+                                "source":"ferrum_full_package_lmp_update",
+                                "tracked_paths":milanhost_paths
+                            },
+                            {
+                                "component_id":"milan-launcher",
+                                "installation_root":launcher_root,
+                                "version":launcher_version,
+                                "source":"ferrum_full_package_lmp_update",
+                                "tracked_paths":launcher_paths
+                            }
+                        ]
+                    }))
+                },
                 Err(error) => failure(request.id, "full_lmp_update_failed", error),
             }
         }

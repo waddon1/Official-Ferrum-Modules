@@ -1939,6 +1939,64 @@ mod tests {
 
 
     #[test]
+    fn source_library_extract_and_repack_preserve_companion_launcher() {
+        use zip::{write::SimpleFileOptions, ZipWriter};
+
+        let root = env::temp_dir().join(format!("ferrum-lmp-delta-repack-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let original = root.join("combined-original.zip");
+        let mut zip = ZipWriter::new(File::create(&original).unwrap());
+        let options = SimpleFileOptions::default();
+        let lmp_descriptor = "[ModManager]\ncmmver=9.0\n[ModInfo]\nModName=Legendary Edition Multiplayer\nModDesc=Project Milan multiplayer installation\nModVer=1.1\n[CUSTOMDLC]\nSourceDirs=ProjectMilan\nDestDirs=DLC_MOD_Milan\n";
+        let launcher_descriptor = "[ModManager]\ncmmver=10.0\n[ModInfo]\nModName=Project Milan Launcher\nGame=LELAUNCHER\nMilan=true\nModVer=2.0\n[LELAUNCHER]\nModDir=Launcher\n";
+        for (name, bytes) in [
+            ("LMP/ModDesc.ini", lmp_descriptor.as_bytes()),
+            ("LMP/ProjectMilan/old.pcc", b"old package".as_slice()),
+            ("LMP/MilanDelta/manifest.json", b"{}".as_slice()),
+            ("LMP/MilanDelta/Slash/Slash.json", b"{}".as_slice()),
+            ("LauncherMod/ModDesc.ini", launcher_descriptor.as_bytes()),
+            ("LauncherMod/Launcher/LauncherUI.swf", b"launcher ui".as_slice()),
+        ] {
+            zip.start_file(name, options.clone()).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+
+        let source = root.join("source-library");
+        extract_project_milan_library(&original, &source).unwrap();
+        assert!(source.join("ModDesc.ini").is_file());
+        assert!(source.join("ProjectMilan/old.pcc").is_file());
+        assert!(!source.join("Launcher/LauncherUI.swf").exists());
+        fs::remove_file(source.join("ProjectMilan/old.pcc")).unwrap();
+        fs::write(source.join("ProjectMilan/new.pcc"), b"new package").unwrap();
+
+        let rebuilt = root.join("updated-combined.zip");
+        let imported = repack_project_milan_with_updated_library(&original, &source, &rebuilt).unwrap();
+        let imported_path = PathBuf::from(&imported.stored_path);
+        let preview = inspect_project_milan_mod_archive(&imported_path).unwrap();
+        assert!(preview.launcher_mod_found);
+        assert!(preview.milan_delta_manifest_found);
+        assert!(preview.slash_manifest_found);
+
+        let launcher = inspect_project_milan_launcher_mod_archive(&imported_path).unwrap();
+        assert_eq!(launcher.mod_name, "Project Milan Launcher");
+        assert_eq!(launcher.files.len(), 1);
+
+        let updated_source = root.join("updated-source-library");
+        extract_project_milan_library(&imported_path, &updated_source).unwrap();
+        assert!(!updated_source.join("ProjectMilan/old.pcc").exists());
+        assert_eq!(fs::read(updated_source.join("ProjectMilan/new.pcc")).unwrap(), b"new package");
+
+        if !imported.deduplicated {
+            let _ = fs::remove_dir_all(imported_path.parent().unwrap());
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+
+    #[test]
     fn installs_launcher_mod_content_from_the_combined_lmp_archive_with_backup() {
         use zip::{write::SimpleFileOptions, ZipWriter};
 

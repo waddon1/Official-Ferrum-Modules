@@ -656,6 +656,7 @@ pub fn execute_project_milan_delta_update(
         "new_package_sha256":imported.sha256,
         "installation_root":install.installation_root,
         "retained_backup":install.retained_backup,
+        "lmp_tracked_paths":install.lmp_tracked_paths,
         "milanhost_version":install.milanhost_version,
         "milanhost_tracked_paths":install.milanhost_tracked_paths,
         "launcher_installation_root":install.launcher_installation_root,
