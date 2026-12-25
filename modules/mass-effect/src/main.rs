@@ -987,8 +987,8 @@ mod tests {
         let update_nodes = contribution["screens"][2]["nodes"][0]["children"].as_array().unwrap();
         assert!(update_nodes.iter().any(|node| node["type"] == "folder_picker"
             && node["id"] == "update-path"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "file_picker"
-            && node["id"] == "classic-update-source-moddesc"));
+        assert!(update_nodes.iter().any(|node| node["type"] == "text_input"
+            && node["id"] == "classic-update-code"));
         let delta_nodes = update_nodes.iter()
             .find(|node| node["id"] == "official-lmp-delta-workflow")
             .and_then(|node| node["children"].as_array())
