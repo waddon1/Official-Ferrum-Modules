@@ -181,8 +181,11 @@ fn dispatch(request: Request) -> Response {
                         {"type":"action","id":"inspect-game","label":"Inspect selected game","action":{"method":"mass_effect.install.inspect_existing","params":{"path":{"$input":"game-path"}}}},
                         ]},
                         {"type":"group","id":"lmp-discovery-group","label":"LMP installation","children":[
-                        {"type":"action","id":"discover-lmp","label":"Detect LMP installations","action":{"method":"mass_effect.lmp.discover","params":{}}},
-                        {"type":"folder_picker","id":"lmp-path","label":"LMP installation folder (manual fallback)","placeholder":"Only use this if automatic detection does not find LMP"},
+                        {"type":"action","id":"discover-lmp","label":"Scan Steam libraries for LMP","action":{"method":"mass_effect.lmp.discover","params":{}}},
+                        {"type":"folder_picker","id":"lmp-scan-root","label":"Search another folder for LMP","placeholder":"Choose a parent folder such as Games or a custom mod location"},
+                        {"type":"action","id":"scan-lmp-root","label":"Search selected folder for LMP","action":{"method":"mass_effect.lmp.scan","params":{"path":{"$input":"lmp-scan-root"}}}},
+                        {"type":"status","id":"scan-lmp-result","key":"scan-lmp-root"},
+                        {"type":"folder_picker","id":"lmp-path","label":"LMP installation folder (manual fallback)","placeholder":"Select the exact LMP root if you already know it"},
                         {"type":"action","id":"inspect-lmp","label":"Inspect manually selected LMP folder","action":{"method":"mass_effect.lmp.inspect","params":{"path":{"$input":"lmp-path"}}}}
                         ]}
                     
@@ -352,6 +355,21 @@ fn dispatch(request: Request) -> Response {
                 "installations": results,
                 "explanation": "LMP was searched for automatically in each discovered Steam Legendary Edition installation and its conventional LMP subdirectories. No files were changed."
             }))
+        }
+        "mass_effect.lmp.scan" => {
+            let Some(root) = request.params.get("path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select a parent folder to search for LMP installations");
+            };
+            match ferrum_mass_effect_module::scan_lmp_installs(Path::new(root)) {
+                Ok(installations) => {
+                    let count = installations.len();
+                    success(request.id, json!({
+                        "installations": installations,
+                        "explanation": format!("Scanned the selected folder for LMP installations. Found {count} candidate(s); no files were changed.")
+                    }))
+                }
+                Err(error) => failure(request.id, "lmp_scan_failed", error),
+            }
         }
         "mass_effect.lmp.inspect" => {
             let Some(root) = request.params.get("path").and_then(Value::as_str) else {
@@ -824,6 +842,7 @@ fn main() {
             "mass_effect.install.discover_steam".into(),
             "mass_effect.lmp.inspect".into(),
             "mass_effect.lmp.discover".into(),
+            "mass_effect.lmp.scan".into(),
             "mass_effect.update.inspect".into(),
             "mass_effect.lmp.update.delta.check".into(),
             "mass_effect.lmp.update.delta.apply".into(),
