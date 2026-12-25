@@ -3,6 +3,7 @@ pub mod installer;
 pub mod lec_bridge;
 pub mod proton;
 pub mod jpatch;
+pub mod lmp_delta_update;
 pub mod source;
 pub mod slash;
 pub mod update;

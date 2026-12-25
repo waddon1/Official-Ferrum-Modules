@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "io.github.waddon1.mass-effect",
   "name": "Mass Effect Legendary Edition",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "description": "Linux-first Mass Effect Legendary Edition Multiplayer management for Ferrum.",
   "protocol": {
     "major": 1,
@@ -30,7 +30,7 @@
     },
     {
       "permission": "network_access",
-      "reason": "Retrieve the LMP Nexus update-chain catalogue."
+      "reason": "Retrieve official ME3Tweaks LMP Delta update manifests and verified release assets, Nexus LMP update-chain metadata, and official MilanHost/Launcher release information."
     },
     {
       "permission": "use_stored_credentials",
@@ -38,11 +38,11 @@
     },
     {
       "permission": "write_module_data",
-      "reason": "Store imported LMP package archives, the verified LE3 database cache, Oodle cache and Ferrum-owned Proton compatibility data required by installation."
+      "reason": "Store immutable imported LMP packages, the original source Mod Manager library copy and Delta cache, verified LE3 database cache, Oodle cache and Ferrum-owned Proton compatibility data."
     },
     {
       "permission": "read_module_data",
-      "reason": "Read previously imported LMP package archives and the verified cached LE3 database during installation planning and execution."
+      "reason": "Read imported LMP packages, source Mod Manager library copies, Delta cache and verified cached LE3 database during update planning and execution."
     }
   ],
   "game_ids": [
@@ -81,6 +81,43 @@
       "method": "mass_effect.update.inspect",
       "permissions": [
         "read_game_directory"
+      ]
+    },
+    {
+      "method": "mass_effect.lmp.update.delta.check",
+      "permissions": [
+        "read_game_directory",
+        "read_module_data",
+        "network_access"
+      ]
+    },
+    {
+      "method": "mass_effect.lmp.update.delta.apply",
+      "permissions": [
+        "read_game_directory",
+        "write_game_directory",
+        "read_module_data",
+        "write_module_data",
+        "network_access"
+      ]
+    },
+    {
+      "method": "mass_effect.lmp.update.full.preflight",
+      "permissions": [
+        "read_game_directory",
+        "read_module_data",
+        "write_module_data",
+        "network_access"
+      ]
+    },
+    {
+      "method": "mass_effect.lmp.update.full.apply",
+      "permissions": [
+        "read_game_directory",
+        "write_game_directory",
+        "read_module_data",
+        "write_module_data",
+        "network_access"
       ]
     },
     {

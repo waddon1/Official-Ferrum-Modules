@@ -4,7 +4,7 @@ The Mass Effect module is a Linux-only, independently versioned Rust process mod
 
 ## Shared Aurora UI
 
-The module contributes its Installations, Install LMP, LMP Updates and MilanHost Updates screens through Core's schema-v1 declarative UI renderer. Each workflow uses a shared Aurora group surface. The Installations screen further separates Mass Effect game discovery/inspection from LMP discovery/inspection into distinct nested groups, so users can distinguish the two installation roots while retaining the same read-only discovery and inspection actions. Existing RPC method names and input IDs are unchanged. The LMP Updates screen also separates automatic Steam-discovered update actions from the manual installation fallback, keeping the manual path picker and its inspect/check/apply actions together. Existing action IDs, RPC parameters and explicit update approval are preserved. Each automatic and manual action now has an adjacent result panel so inspection, update-check and apply responses stay with the workflow that produced them. MilanHost Updates follows the same layout, with separate automatic and manual update sections and result panels for each check and apply action.
+The module contributes its Installations, Install LMP, LMP Updates, MilanHost Updates and Milan Launcher Updates screens through Core's schema-v1 declarative UI renderer. Each workflow uses a shared Aurora group surface. The Installations screen further separates Mass Effect game discovery/inspection from LMP discovery/inspection into distinct nested groups, so users can distinguish the two installation roots while retaining the same read-only discovery and inspection actions. Existing RPC method names and input IDs are unchanged. The LMP Updates screen also separates automatic Steam-discovered update actions from the manual installation fallback, keeping the manual path picker and its inspect/check/apply actions together. Existing action IDs, RPC parameters and explicit update approval are preserved. Each automatic and manual action now has an adjacent result panel so inspection, update-check and apply responses stay with the workflow that produced them. MilanHost Updates follows the same layout, with separate automatic and manual update sections and result panels for each check and apply action.
 
 ## Linux installation discovery
 
@@ -22,7 +22,7 @@ Windows support is out of scope until explicitly planned.
 
 ## Initial scope
 
-This implementation establishes the module process boundary, read-only installation discovery and inspection, and a Nexus update-chain planner that lists the required manual incremental downloads in order. It now inspects and imports manually downloaded full LMP 7z/ZIP packages (not incremental update archives) into Ferrum's private module library. It does not yet build the standalone LMP game installation or install the imported package into that target. Nexus API integration is not required for this manual-download workflow.
+This module discovers and inspects Mass Effect Legendary Edition and LMP installations, imports combined Project Milan packages, performs validated fresh LMP installations, and exposes independent LMP, MilanHost and Milan Launcher update workflows. For Ferrum-managed installs, it applies official ME3Tweaks LMP Delta format v2 updates to the source library and rebuilds the game installation; a full-package replacement path is provided when no direct Delta is available.
 
 Planned delivery order:
 
@@ -43,7 +43,7 @@ The module now contains a staged fresh-install execution pipeline for the upstre
 
 Native runtime dependencies are fetched at install time from the official ME3Tweaks GitHub sources/releases, pinned to exact revisions and SHA-256 verified. Ferrum does not bundle or redistribute the Bink proxy, MilanHost ASI, or VC145 runtime archive in its module package.
 
-This is not yet a user-accessible fresh installer. The module protocol does not currently expose the execution pipeline, and the pipeline now stages the hash-verified official Bink ASI loader, MilanHost v25.0 ASI, and VC145 runtime; writes the exact ME3Tweaks VDB2 target database; and detects linker-patch merge requirements. Managed-reinstall GamerSettings preservation, the linker-patch merge executor (if needed by a supported package), module protocol/UI wiring, and real-archive/LEC validation remain outstanding. Non-empty target directories are refused; managed reinstall is not yet supported.
+Fresh installation is exposed through read-only preflight and explicit execute actions. It validates the combined LMP and companion Launcher descriptors, builds a standalone LMP installation using the pinned LEC bridge, installs the official MilanHost and Launcher native components, installs the companion Launcher content, and records a content-addressed source package plus Mod Manager library copy for later Delta updates. Launcher files are managed in a separate sibling directory, so the LMP game directory is transactional but the two roots are not one filesystem transaction. Actual game launch verification on Bazzite is still required.
 
 ## Automated Nexus LMP update-chain discovery
 
@@ -57,7 +57,7 @@ The Nexus v3 update-chain endpoints are currently marked experimental. The synch
 
 The LMP Updates screen can request Nexus v3 signed CDN links for every step in the detected update chain and stage the archives in chain order. The user supplies their own Nexus API key in a masked field. The Mass Effect module does not save the key; it is passed only with the selected download action. The downloaded archives are written to a private per-installation staging directory under `$XDG_DATA_HOME/ferrum/mass-effect/lmp-updates` (or `~/.local/share/ferrum/mass-effect/lmp-updates`), with restrictive directory/file permissions on Linux. Existing staged files are reused only when their recorded size matches the catalogue.
 
-The downloader validates the Nexus response, accepts only HTTPS CDN links, checks the expected archive size when Nexus provides one, calculates a local SHA-256 digest, and leaves completed downloads staged if a later step fails. It does not extract or apply any archive. Automatic application remains blocked until the real incremental archive format and the correct per-step installer behavior have been verified against real LMP files.
+The downloader validates the Nexus response, accepts only HTTPS CDN links, checks the expected archive size when Nexus provides one, calculates a local SHA-256 digest, and leaves completed downloads staged if a later step fails. It does not extract or apply any archive. Nexus file-chain updates remain download-only. Official LMP Delta updates use the separate ME3Tweaks endpoint and format, not Nexus archive files.
 
 Direct API download links are available to Nexus Premium users and files with direct download enabled. Free-account downloads require the short-lived `key` and `expires` values generated by the website's per-file **Download with Manager** flow. Ferrum does not yet capture or submit those NXM tokens; a free-account download currently reports this limitation rather than attempting an unauthorised or guessed download. The API key is a user-provided personal credential, not a shared repository secret.
 
@@ -74,9 +74,21 @@ A dedicated MilanHost updater is required alongside the Nexus-based LMP update-c
 - An LMP update is allowed to update or replace the installed MilanHost version as part of the LMP update. This is intentional and must not be treated as a conflict with MilanHost's independent updater.
 - Keep separate update status, release information, and user-triggered update actions in the LMP management interface.
 
-The initial LMP installation installs the required MilanHost version. After installation, users must be able to update MilanHost separately without updating or modifying LMP. LMP updates may also update or overwrite MilanHost as part of the LMP update process; the independent updater exists so MilanHost can receive updates between LMP releases, not to prevent LMP updates from replacing it.
+The initial LMP installation installs the MilanHost version required by the imported package. The independent MilanHost updater can update it between LMP releases; full-package and Delta-driven LMP updates refresh MilanHost as part of the same LMP release update.
 
 The independent MilanHost updater is implemented: it checks the official latest release, detects the installed `LMPMilanHost-v*.asi` version, verifies the downloaded asset with SHA-256, and replaces only Ferrum-managed MilanHost ASI files. It is exposed through separate check and apply protocol methods and does not modify unrelated ASI plugins. LMP updates remain free to replace MilanHost as part of their own update.
+
+## Official LMP Delta updates
+
+Ferrum supports the official ME3Tweaks LMP update service and LMP Delta format v2. The update check uses the online stable update manifest and selects a direct non-playtest delta from the installed library version to the latest stable version. Multipart downloads are independently checked for declared length and SHA-256, joined archives are verified again, the outer 7z archive must contain a .lmpmanifest and .lmpdelta, and the LMPD header must match the exact manifest hash. Every payload and range payload is SHA-256 verified before use.
+
+Ferrum implements write, copy, rawdelta, pkgdelta and tfcbuild operations. Raw/package deltas use the module JPatch implementation; package deltas use the pinned Legendary Explorer Core codec to decompress, verify, patch, verify, recompress and strip the LECL trailer. TFC build operations validate each range and source reference. Every final output is compared with the final inventory before the staged library is accepted.
+
+The upstream Mod Manager updates its source library copy, then separately asks whether to update the game installation. Ferrum follows that model but joins the actions into one workflow for Ferrum-managed installations: it applies the Delta to a separate staged source library, repacks the combined package while preserving the companion Launcher mod and other package components, runs the complete LMP installer into a fresh staging directory, refreshes the latest MilanHost and Milan Launcher support, then swaps the verified game directory into place. The prior game directory is retained as a rollback backup. Existing source library and installed game remain unchanged if delta application or game staging fails.
+
+Ferrum stores the immutable combined source package and original Mod Manager library copy when a fresh Ferrum installation succeeds. Existing LMP installations that were not installed by Ferrum do not have this source-package binding; use the full-package update once to establish Ferrum-managed tracking.
+
+If the official feed does not publish a direct stable delta for the installed version, Ferrum directs the user to the full-release route. The full-package update screen accepts the complete combined .7z or .zip package and rebuilds the installation using the same validated installer. It is not valid to pass a .lmpdelta file to the classic XML updater or to extract it as a normal archive.
 
 ## Independent Milan Launcher updater
 
@@ -115,7 +127,69 @@ The Mass Effect module CI workflow builds the Linux x86_64 binary and uploads a 
 
 - Steam discovery and existing-install inspection are read-only.
 - Discovery and inspection do not modify game, Steam or Proton files.
-- Update writes must remain behind explicit user approval and safe, installation-root-confined path validation. The current updater prototype is not production-ready or ME3Tweaks-compatible.
+- Update writes must remain behind explicit user approval and safe, installation-root-confined path validation. The classic updater is separate from the official LMP Delta v2 updater; both validate their own manifests and use isolated staging/rollback paths.
+- Selected installation roots are canonicalised before inspection; symlinked files are not accepted as game executables or required directories.
+- Archive inspection rejects absolute paths, traversal components, drive-prefixed names and duplicate case-insensitive paths; ZIP symbolic-link entries are rejected. Archive contents are not extracted into the game.
+- Upstream-compatible updater fields use MD5 exactly where ME3Tweaks requires it; SHA-256 may be supplementary but must not replace upstream hashes.
+- Updater writes require explicit approval and retain path traversal protection, symlink checks, staging and rollback.
+
+## Protocol
+
+Module ID: `io.github.waddon1.mass-effect`
+
+Protocol: `1.0`
+
+Implemented methods:
+
+- Core startup handshake (module identity, version and protocol negotiation)
+- mass_effect.lmp.package.inspect (read-only 7z/ZIP signature, entry and ModDesc inspection)
+- mass_effect.lmp.package.import (content-addressed archive import into Ferrum module data)
+- mass_effect.lmp.package.list (list previously imported package archives)
+- `module.ui.describe`
+- `mass_effect.install.discover_steam`
+- `mass_effect.install.inspect_existing`
+- `mass_effect.lmp.discover`
+- `mass_effect.lmp.inspect`
+- `mass_effect.update.check`
+- `mass_effect.update.apply`
+
+
+The Project Milan Launcher integration is managed independently from the LMP game and MilanHost. Ferrum checks the official ME3Tweaks LExASIs stable release metadata, compares the installed version and SHA-256, and also checks the managed Bink proxy/original DLLs and required VC145 runtime files. Apply stages all downloads, validates the published asset digests, snapshots every affected target, and restores the original managed files if publication fails. Only Ferrum-managed `LELMilanLauncher-v*.asi` files are replaced; unrelated launcher ASI plugins are preserved. The UI supports automatic discovery of the sibling `Launcher` directory from a unique detected LMP install and an explicit folder-picker fallback.
+
+## Nexus LMP incremental update chains
+
+The Nexus file-chain view and the classic updater are separate paths. The classic updater requires the original ME3Tweaks update code; the Nexus file-chain view does not. It reads the locally installed LMP release version and retrieves Ferrum's credential-free Nexus update-chain catalogue from the official module repository.
+
+The catalogue is generated by `.github/workflows/sync-lmp-nexus-update-chain.yml`:
+
+- Runs daily and can be triggered manually.
+- Uses the Nexus Mods API v3 to discover all file groups and their versions.
+- Records Nexus file-group identity and numeric version position, rather than guessing order from filenames or upload dates.
+- Preserves the confirmed initial file sequence `14807 -> 14988`.
+- Opens a pull request when new versions or chain metadata are discovered.
+- Requires the repository Actions secret `NEXUS_API_KEY`; the key is used only in GitHub Actions and is never shipped in Ferrum.
+- Validates the confirmed seed files and refuses to publish incomplete or contradictory metadata.
+
+Nexus currently marks the v3 file-chain endpoints experimental. The synchroniser therefore validates the response shape and fails closed. The module matches the installed release version against the confirmed chain and returns the remaining Nexus file-page links in order. Downloaded Nexus packages remain staged; they are not interpreted as update deltas or automatically applied.
+
+**Important:** Nexus chain order identifies the intended file sequence; it does not prove that every archive is a binary delta or that it can be applied by generic extraction. Archive-format inspection and a tested per-step installer are required before Ferrum can automate archive application. Until then, users download and install the listed files in order.
+
+## Build and test
+
+From the repository root:
+
+```sh
+cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
+cargo build --release --manifest-path modules/mass-effect/Cargo.toml --bin ferrum-mass-effect-module
+```
+
+The Mass Effect module CI workflow builds the Linux x86_64 binary and uploads a package artifact containing `module.json` and `bin/ferrum-mass-effect-module`. The separate manual publish workflow creates an immutable GitHub Release, generates SHA-256 release metadata, and adds the published version to the official module catalogue. Core will list the source and CI build before a release exists; installable versions appear after the publish workflow succeeds.
+
+## Safety guarantees
+
+- Steam discovery and existing-install inspection are read-only.
+- Discovery and inspection do not modify game, Steam or Proton files.
+- LMP Delta writes require an explicit apply action, source and payload SHA-256 validation, staged output verification and a retained game-directory rollback backup. The original Mod Manager library copy is not replaced in place.
 - Selected installation roots are canonicalised before inspection; symlinked files are not accepted as game executables or required directories.
 - Archive inspection rejects absolute paths, traversal components, drive-prefixed names and duplicate case-insensitive paths; ZIP symbolic-link entries are rejected. Archive contents are not extracted into the game.
 - Upstream-compatible updater fields use MD5 exactly where ME3Tweaks requires it; SHA-256 may be supplementary but must not replace upstream hashes.

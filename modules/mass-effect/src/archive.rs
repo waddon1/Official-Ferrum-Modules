@@ -961,6 +961,376 @@ fn build_archive_mod_plan(
     )
 }
 
+
+fn collect_library_files(root: &Path) -> Result<BTreeMap<String, (String, PathBuf, u64)>, String> {
+    fn walk(
+        root: &Path,
+        current: &Path,
+        output: &mut BTreeMap<String, (String, PathBuf, u64)>,
+        total: &mut u64,
+    ) -> Result<(), String> {
+        let mut entries = fs::read_dir(current)
+            .map_err(|error| format!("cannot enumerate LMP source library {}: {error}", current.display()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("cannot read LMP source library entry: {error}"))?;
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let metadata = fs::symlink_metadata(&path)
+                .map_err(|error| format!("cannot inspect LMP source library entry: {error}"))?;
+            if metadata.file_type().is_symlink() {
+                return Err(format!("LMP source library contains a symbolic link: {}", path.display()));
+            }
+            if metadata.is_dir() {
+                walk(root, &path, output, total)?;
+                continue;
+            }
+            if !metadata.is_file() {
+                return Err(format!("LMP source library contains a special file: {}", path.display()));
+            }
+            let relative = path.strip_prefix(root)
+                .map_err(|_| "LMP source library path escaped its root")?
+                .to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+            validate_entry_path(&relative)?;
+            let key = relative.to_ascii_lowercase();
+            if output.contains_key(&key) {
+                return Err(format!("LMP source library contains duplicate case-insensitive file paths: {relative}"));
+            }
+            *total = total.checked_add(metadata.len()).ok_or("LMP source library size overflow")?;
+            if *total > MAX_MILAN_DELTA_TOTAL_BYTES {
+                return Err("updated LMP source library exceeds the 16 GiB packaging limit".into());
+            }
+            output.insert(key, (relative, path, metadata.len()));
+        }
+        Ok(())
+    }
+    let root = root.canonicalize().map_err(|error| format!("cannot resolve updated LMP source library: {error}"))?;
+    let metadata = fs::symlink_metadata(&root).map_err(|error| format!("cannot inspect updated LMP source library: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("updated LMP source library must be a real directory".into());
+    }
+    let mut files = BTreeMap::new();
+    let mut total = 0u64;
+    walk(&root, &root, &mut files, &mut total)?;
+    Ok(files)
+}
+
+fn write_zip_entry_from_file(
+    zip: &mut zip::ZipWriter<File>,
+    archive_name: &str,
+    source: &Path,
+    expected_size: u64,
+) -> Result<(), String> {
+    use zip::write::SimpleFileOptions;
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file(archive_name, options)
+        .map_err(|error| format!("cannot add {archive_name} to rebuilt LMP package: {error}"))?;
+    let mut input = File::open(source)
+        .map_err(|error| format!("cannot open rebuilt LMP package source {}: {error}", source.display()))?;
+    let mut limited = input.take(expected_size.saturating_add(1));
+    let written = std::io::copy(&mut limited, zip)
+        .map_err(|error| format!("cannot write {archive_name} into rebuilt LMP package: {error}"))?;
+    if written != expected_size {
+        return Err(format!("rebuilt source file {archive_name} changed size during packaging"));
+    }
+    Ok(())
+}
+
+fn write_zip_entry_from_reader<R: Read>(
+    zip: &mut zip::ZipWriter<File>,
+    archive_name: &str,
+    reader: &mut R,
+    expected_size: u64,
+) -> Result<(), String> {
+    use zip::write::SimpleFileOptions;
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    zip.start_file(archive_name, options)
+        .map_err(|error| format!("cannot add {archive_name} to rebuilt LMP package: {error}"))?;
+    let mut limited = reader.take(expected_size.saturating_add(1));
+    let written = std::io::copy(&mut limited, zip)
+        .map_err(|error| format!("cannot copy {archive_name} into rebuilt LMP package: {error}"))?;
+    if written != expected_size {
+        return Err(format!("original package entry {archive_name} was truncated or changed during rebuild"));
+    }
+    Ok(())
+}
+
+/// Rebuilds a combined Project Milan package as a ZIP, replacing only the
+/// original LMP Mod Manager library subtree with an already-verified Delta
+/// result. The companion Launcher mod and all other original package assets
+/// are copied unchanged, allowing the normal installer to redeploy the game.
+pub fn repack_project_milan_with_updated_library(
+    original_archive: &Path,
+    updated_library_root: &Path,
+    destination_zip: &Path,
+) -> Result<PackageImport, String> {
+    let (original_archive, _) = checked_source(original_archive)?;
+    let format = detect_format(&original_archive)?;
+    let (entries, components, _, _) = scan_entries(&original_archive, format)?;
+    let descriptors: Vec<_> = components.iter().filter(|component| component.kind == "lmp").collect();
+    if descriptors.len() != 1 {
+        return Err(format!("expected exactly one LMP source component while rebuilding package, found {}", descriptors.len()));
+    }
+    let descriptor = &descriptors[0].descriptor_path;
+    let prefix = Path::new(descriptor).parent()
+        .map(|parent| {
+            let value = parent.to_string_lossy().replace('\\', "/");
+            if value.is_empty() { String::new() } else { format!("{value}/") }
+        })
+        .unwrap_or_default();
+    let prefix_lower = prefix.to_ascii_lowercase();
+    let mut library_files = collect_library_files(updated_library_root)?;
+    if !library_files.contains_key("moddesc.ini") {
+        return Err("updated LMP source library does not contain its root ModDesc.ini".into());
+    }
+    let destination_parent = destination_zip.parent().ok_or("rebuilt package destination has no parent directory")?;
+    ensure_real_directory_tree(destination_parent)?;
+    match fs::symlink_metadata(destination_zip) {
+        Ok(_) => return Err(format!("rebuilt package destination already exists: {}", destination_zip.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect rebuilt package destination: {error}")),
+    }
+    let output = OpenOptions::new().write(true).create_new(true).open(destination_zip)
+        .map_err(|error| format!("cannot create rebuilt LMP package ZIP: {error}"))?;
+    let mut zip = zip::ZipWriter::new(output);
+    let mut written_paths = HashSet::new();
+
+    let rebuild_result = match format {
+        ArchiveFormat::SevenZip => {
+            let mut archive = ArchiveReader::open(&original_archive, Password::empty())
+                .map_err(|error| format!("cannot reopen original Project Milan 7z package: {error}"))?;
+            archive.for_each_entries(|entry, reader| {
+                let raw = entry.name().to_owned();
+                let safe = validate_entry_path(&raw)
+                    .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
+                if validate_7z_attributes(entry.windows_attributes(), entry.is_directory(), &raw)
+                    .is_err() {
+                    return Err(sevenz_rust2::Error::Other(std::borrow::Cow::Owned(
+                        format!("unsafe original package entry: {raw}")
+                    )));
+                }
+                if entry.is_directory() { return Ok(true); }
+                let key = safe.to_ascii_lowercase();
+                if !written_paths.insert(key.clone()) {
+                    return Err(sevenz_rust2::Error::Other(std::borrow::Cow::Owned(
+                        format!("original Project Milan package contains duplicate path: {safe}")
+                    )));
+                }
+                if safe.to_ascii_lowercase().starts_with(&prefix_lower) {
+                    let relative = &safe[prefix.len()..];
+                    let relative_key = relative.to_ascii_lowercase();
+                    if let Some((_, source, size)) = library_files.remove(&relative_key) {
+                        write_zip_entry_from_file(&mut zip, &safe, &source, size)
+                            .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
+                    }
+                    // If the LMP Delta removed this file, omit it from the new archive.
+                } else {
+                    write_zip_entry_from_reader(&mut zip, &safe, reader, entry.size())
+                        .map_err(|error| sevenz_rust2::Error::Other(std::borrow::Cow::Owned(error)))?;
+                }
+                Ok(true)
+            }).map_err(|error| format!("cannot copy original Project Milan package entries: {error}"))
+        }
+        ArchiveFormat::Zip => {
+            let file = File::open(&original_archive)
+                .map_err(|error| format!("cannot reopen original Project Milan ZIP package: {error}"))?;
+            let mut archive = ZipArchive::new(file)
+                .map_err(|error| format!("cannot read original Project Milan ZIP package: {error}"))?;
+            let mut error_message = None;
+            for index in 0..archive.len() {
+                let mut entry = archive.by_index(index)
+                    .map_err(|error| format!("cannot read original package entry {index}: {error}"))?;
+                let raw = entry.name().to_owned();
+                let safe = match validate_entry_path(&raw) {
+                    Ok(value) => value,
+                    Err(error) => { error_message = Some(error); break; }
+                };
+                if entry.is_dir() { continue; }
+                if entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+                    error_message = Some(format!("original package contains a symbolic link: {safe}"));
+                    break;
+                }
+                let key = safe.to_ascii_lowercase();
+                if !written_paths.insert(key.clone()) {
+                    error_message = Some(format!("original Project Milan package contains duplicate path: {safe}"));
+                    break;
+                }
+                if safe.to_ascii_lowercase().starts_with(&prefix_lower) {
+                    let relative = &safe[prefix.len()..];
+                    if let Some((_, source, size)) = library_files.remove(&relative.to_ascii_lowercase()) {
+                        if let Err(error) = write_zip_entry_from_file(&mut zip, &safe, &source, size) {
+                            error_message = Some(error);
+                            break;
+                        }
+                    }
+                } else {
+                    let entry_size = entry.size();
+                    if let Err(error) = write_zip_entry_from_reader(&mut zip, &safe, &mut entry, entry_size) {
+                        error_message = Some(error);
+                        break;
+                    }
+                }
+            }
+            match error_message {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        }
+    };
+    if let Err(error) = rebuild_result {
+        drop(zip);
+        let _ = fs::remove_file(destination_zip);
+        return Err(error);
+    }
+
+    // Include files added by the Delta that were not present in the old package.
+    for (_, (relative, source, size)) in library_files {
+        let archive_name = if prefix.is_empty() { relative } else { format!("{prefix}{relative}") };
+        if !written_paths.insert(archive_name.to_ascii_lowercase()) {
+            drop(zip);
+            let _ = fs::remove_file(destination_zip);
+            return Err(format!("new LMP Delta file collides with an existing package path: {archive_name}"));
+        }
+        if let Err(error) = write_zip_entry_from_file(&mut zip, &archive_name, &source, size) {
+            drop(zip);
+            let _ = fs::remove_file(destination_zip);
+            return Err(error);
+        }
+    }
+
+    let output = zip.finish()
+        .map_err(|error| format!("cannot finalize rebuilt LMP package ZIP: {error}"))?;
+    output.sync_all().map_err(|error| format!("cannot flush rebuilt LMP package ZIP: {error}"))?;
+    drop(output);
+
+    match import(destination_zip) {
+        Ok(imported) => Ok(imported),
+        Err(error) => {
+            let _ = fs::remove_file(destination_zip);
+            Err(format!("rebuilt LMP package did not pass Ferrum's combined-package inspection: {error}"))
+        }
+    }
+}
+
+
+pub fn extract_project_milan_library(
+    archive_path: &Path,
+    destination_root: &Path,
+) -> Result<PathBuf, String> {
+    let (canonical, _) = checked_source(archive_path)?;
+    let format = detect_format(&canonical)?;
+    let (entries, components, _, _) = scan_entries(&canonical, format)?;
+    let descriptors: Vec<_> = components.iter().filter(|component| component.kind == "lmp").collect();
+    if descriptors.len() != 1 {
+        return Err(format!("expected exactly one LMP ModDesc for source library extraction, found {}", descriptors.len()));
+    }
+    let descriptor = &descriptors[0].descriptor_path;
+    let prefix = Path::new(descriptor).parent()
+        .map(|parent| {
+            let value = parent.to_string_lossy().replace('\\', "/");
+            if value.is_empty() { String::new() } else { format!("{value}/") }
+        })
+        .unwrap_or_default();
+    let prefix_lower = prefix.to_ascii_lowercase();
+    let selected: Vec<&EntryInfo> = entries.iter()
+        .filter(|entry| {
+            let path = entry.path.to_ascii_lowercase();
+            if prefix_lower.is_empty() { true } else { path.starts_with(&prefix_lower) }
+        })
+        .filter(|entry| entry.path.len() > prefix.len())
+        .collect();
+    let mut total = 0u64;
+    let mut file_count = 0usize;
+    for entry in selected.iter().filter(|entry| !entry.is_directory) {
+        if entry.is_symlink { return Err(format!("LMP source library contains a symbolic link: {}", entry.path)); }
+        if entry.size > MAX_MILAN_DELTA_FILE_BYTES {
+            return Err(format!("LMP source library file exceeds extraction limit: {}", entry.path));
+        }
+        total = total.checked_add(entry.size).ok_or("LMP source library size overflow")?;
+        file_count += 1;
+        if total > MAX_MILAN_DELTA_TOTAL_BYTES || file_count > MAX_MILAN_DELTA_ENTRIES {
+            return Err("LMP source library exceeds extraction size or file-count limits".into());
+        }
+    }
+    if file_count == 0 { return Err("LMP source library subtree contains no files".into()); }
+    match fs::symlink_metadata(destination_root) {
+        Ok(_) => return Err(format!("LMP source library destination already exists: {}", destination_root.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot inspect LMP source library destination: {error}")),
+    }
+    ensure_real_directory_tree(destination_root.parent().ok_or("LMP source library destination has no parent")?)?;
+    fs::create_dir(destination_root).map_err(|error| format!("cannot create LMP source library directory: {error}"))?;
+    let root = destination_root.canonicalize().map_err(|error| format!("cannot resolve LMP source library directory: {error}"))?;
+    let result = match format {
+        ArchiveFormat::SevenZip => extract_milan_delta_7z(&canonical, &root, &prefix_lower, &selected),
+        ArchiveFormat::Zip => extract_milan_delta_zip(&canonical, &root, &prefix_lower, &selected),
+    };
+    if let Err(error) = result {
+        let _ = fs::remove_dir_all(&root);
+        return Err(format!("cannot extract LMP source library: {error}"));
+    }
+    let descriptor_relative = if prefix.is_empty() { descriptor.clone() } else { descriptor[prefix.len()..].to_owned() };
+    let descriptor_path = root.join(validate_entry_path(&descriptor_relative)?);
+    let metadata = match fs::symlink_metadata(&descriptor_path) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&root);
+            return Err(format!("extracted LMP source ModDesc is missing: {error}"));
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > MAX_MODDESC_BYTES {
+        let _ = fs::remove_dir_all(&root);
+        return Err("extracted LMP source ModDesc is not a small regular file".into());
+    }
+    match crate::update::read_classic_mod_metadata(&root) {
+        Ok(metadata) if metadata.mod_name.as_deref().is_some_and(|name| {
+            name.to_ascii_lowercase().contains("legendary edition multiplayer")
+                || name.to_ascii_lowercase().contains("milan")
+                || name.to_ascii_lowercase().starts_with("lmp")
+        }) => Ok(root),
+        Ok(_) => {
+            let _ = fs::remove_dir_all(&root);
+            Err("extracted source directory does not identify Legendary Edition Multiplayer".into())
+        }
+        Err(error) => {
+            let _ = fs::remove_dir_all(&root);
+            Err(format!("cannot validate extracted LMP source ModDesc: {error}"))
+        }
+    }
+}
+
+pub fn resolve_imported_package(sha256: &str) -> Result<PathBuf, String> {
+    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("stored LMP archive SHA-256 is malformed".into());
+    }
+    let directory = data_root()?.join(sha256.to_ascii_lowercase());
+    for extension in ["7z", "zip"] {
+        let path = directory.join(format!("lmp-package.{extension}"));
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(format!("content-addressed LMP archive is not a regular file: {}", path.display()));
+            }
+            Ok(_) => {
+                let digest = crate::sha256_file(&path)?;
+                if digest.sha256.eq_ignore_ascii_case(sha256) { return Ok(path); }
+                return Err("content-addressed LMP archive failed its SHA-256 integrity check".into());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("cannot inspect stored LMP archive: {error}")),
+        }
+    }
+    Err("original combined LMP package is missing from Ferrum's import library; import it again before applying a Delta update".into())
+}
+
+pub fn source_library_cache_path(archive_sha256: &str) -> Result<PathBuf, String> {
+    if archive_sha256.len() != 64 || !archive_sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("stored LMP archive SHA-256 is malformed".into());
+    }
+    let imports = data_root()?;
+    let module_data = imports.parent().ok_or("cannot determine Mass Effect module data directory")?;
+    Ok(module_data.join("lmp-library").join(archive_sha256.to_ascii_lowercase()).join("source"))
+}
+
 /// Install an imported, content-addressed LMP package after verifying its
 /// SHA-256 before and after extraction. This is the preferred entry point for
 /// Ferrum-managed imports; the raw-path installer remains useful for tests.
