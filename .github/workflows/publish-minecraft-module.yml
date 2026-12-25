@@ -50,7 +50,7 @@ jobs:
           RUNS="$(gh api --method GET \
             -f branch="$GITHUB_REF_NAME" \
             -f event=push \
-            -f status=success \
+            -f status=completed \
             -f per_page=100 \
             "repos/$GITHUB_REPOSITORY/actions/workflows/minecraft-module-ci.yml/runs")"
           RUN_ID="$(jq -r --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '
