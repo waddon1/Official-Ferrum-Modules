@@ -28,14 +28,9 @@ MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 MIN_REQUEST_INTERVAL = 0.05
 _last_request_at = 0.0
 
-cargo_text = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
-version_match = re.search(
-    r"(?ms)^\[package\]\s+.*?^version\s*=\s*\"([^\"]+)\"",
-    cargo_text,
-)
-if not version_match:
-    raise RuntimeError("Could not determine Ferrum's application version from Cargo.toml")
-APP_VERSION = version_match.group(1)
+# The module repository is separate from the core launcher repository.
+# The maintainer supplies the core package version at execution time.
+APP_VERSION = os.environ.get("FERRUM_NEXUS_APPLICATION_VERSION", "development")
 
 
 class RejectRedirects(urllib.request.HTTPRedirectHandler):
@@ -211,6 +206,13 @@ def build_catalog(api_key: str) -> dict[str, Any]:
 
 
 def main() -> int:
+    if not os.environ.get("FERRUM_NEXUS_APPLICATION_VERSION", "").strip():
+        print(
+            "Set FERRUM_NEXUS_APPLICATION_VERSION to the actual Ferrum core Cargo package version.",
+            file=sys.stderr,
+        )
+        return 2
+
     if os.environ.get("NEXUS_CATALOGUE_REHOSTING_APPROVED") != "true":
         print(
             "Refusing to run: set NEXUS_CATALOGUE_REHOSTING_APPROVED=true only "
