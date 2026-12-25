@@ -1639,9 +1639,6 @@ pub fn update_installation_to_staging<C: MilanPackageCodec>(
                 Some(delta.final_size), Some(delta.from_version.as_str()),
             ).map_err(|error| format!("LMP Delta chain step {} ({} -> {}) failed: {error}", index + 1, delta.from_version, delta.to_version))?;
 
-            if let Some(previous) = final_result.as_ref() {
-                let _ = previous;
-            }
             current_root = step_staging;
             final_result = Some(step_result);
         }
@@ -1680,6 +1677,67 @@ mod tests {
         assert!(version_is_newer("1.10.0", "1.9.9"));
         assert!(!version_is_newer("1.1.0", "1.1.0"));
         assert!(!version_is_newer("1.0.9", "1.1.0"));
+    }
+
+    #[test]
+    fn stable_delta_chain_finds_intermediate_release_path() {
+        let delta = |from: &str, to: &str| OnlineDelta {
+            from_version: from.into(), to_version: to.into(), format_version: 2,
+            playtest: false, size: 10, sha256: "a".repeat(64), bundle_size: 37,
+            final_size: 100, parts: vec![OnlineDeltaPart {
+                size: 10, sha256: "b".repeat(64),
+                urls: vec!["https://example.invalid/delta".into()],
+            }],
+        };
+        let online = OnlineManifest {
+            schema_version: 1,
+            mod_name: "Legendary Edition Multiplayer".into(),
+            mod_developer: String::new(),
+            latest_version: "1.1.1".into(),
+            changelog: String::new(),
+            changelog_url: String::new(),
+            full_release_url: "https://example.invalid/full".into(),
+            updates: vec![
+                delta("1.0.36", "1.1"),
+                delta("1.1", "1.1.1"),
+            ],
+        };
+        let chain = find_stable_delta_chain(&online, "1.0.36").unwrap();
+        assert_eq!(chain.len(), 2);
+        assert!(versions_equal(&chain[0].from_version, "1.0.36"));
+        assert!(versions_equal(&chain[0].to_version, "1.1"));
+        assert!(versions_equal(&chain[1].from_version, "1.1"));
+        assert!(versions_equal(&chain[1].to_version, "1.1.1"));
+        let (selected, check) = select_update(&online, "1.0.36").unwrap();
+        assert!(selected.is_some());
+        assert!(check.delta_available);
+        assert!(check.explanation.contains("2-step"));
+    }
+
+    #[test]
+    fn stable_delta_chain_rejects_missing_intermediate_edge() {
+        let delta = OnlineDelta {
+            from_version: "1.1".into(), to_version: "1.1.1".into(), format_version: 2,
+            playtest: false, size: 10, sha256: "a".repeat(64), bundle_size: 37,
+            final_size: 100, parts: vec![OnlineDeltaPart {
+                size: 10, sha256: "b".repeat(64),
+                urls: vec!["https://example.invalid/delta".into()],
+            }],
+        };
+        let online = OnlineManifest {
+            schema_version: 1,
+            mod_name: "Legendary Edition Multiplayer".into(),
+            mod_developer: String::new(),
+            latest_version: "1.1.1".into(),
+            changelog: String::new(),
+            changelog_url: String::new(),
+            full_release_url: "https://example.invalid/full".into(),
+            updates: vec![delta],
+        };
+        assert!(find_stable_delta_chain(&online, "1.0.36").is_none());
+        let (_, check) = select_update(&online, "1.0.36").unwrap();
+        assert!(!check.delta_available);
+        assert_eq!(check.status, "full_release_required");
     }
 
     #[test]
