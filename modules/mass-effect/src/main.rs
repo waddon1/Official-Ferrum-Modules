@@ -1008,7 +1008,7 @@ mod tests {
         assert!(update_nodes.iter().any(|node| node["id"] == "classic-update-check"
             && node["action"]["method"] == "mass_effect.update.classic.check"
             && node["action"]["params"]["path"]["$input"] == "update-path"
-            && node["action"]["params"]["source_moddesc_path"]["$input"] == "classic-update-source-moddesc"));
+            && node["action"]["params"]["classic_update_code"]["$input"] == "classic-update-code"));
         assert!(update_nodes.iter().any(|node| node["id"] == "classic-update-apply"
             && node["action"]["method"] == "mass_effect.update.classic.apply"
             && node["action"]["params"]["path"]["$input"] == "update-path"));
