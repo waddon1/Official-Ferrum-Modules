@@ -429,6 +429,40 @@ fn find_direct_stable_delta<'a>(online: &'a OnlineManifest, installed: &str) -> 
     })
 }
 
+/// Find the shortest stable v2 Delta path from the selected installed version
+/// to the latest release. Each edge is an independently published upstream
+/// Delta; the caller applies them in order and verifies every intermediate tree.
+fn find_stable_delta_chain(online: &OnlineManifest, installed: &str) -> Option<Vec<OnlineDelta>> {
+    use std::collections::VecDeque;
+
+    let mut queue = VecDeque::new();
+    let mut visited = HashSet::new();
+    queue.push_back((installed.to_owned(), Vec::<OnlineDelta>::new()));
+    visited.insert(installed.to_ascii_lowercase());
+
+    while let Some((version, path)) = queue.pop_front() {
+        if versions_equal(&version, &online.latest_version) {
+            if !path.is_empty() { return Some(path); }
+            continue;
+        }
+
+        for delta in online.updates.iter().filter(|candidate| {
+            !candidate.playtest
+                && candidate.format_version == LMP_UPDATE_FORMAT_VERSION
+                && !candidate.parts.is_empty()
+                && versions_equal(&candidate.from_version, &version)
+                && version_is_newer(&candidate.to_version, &version)
+        }) {
+            let key = delta.to_version.to_ascii_lowercase();
+            if !visited.insert(key) { continue; }
+            let mut next_path = path.clone();
+            next_path.push(delta.clone());
+            queue.push_back((delta.to_version.clone(), next_path));
+        }
+    }
+    None
+}
+
 fn validate_online_delta(delta: &OnlineDelta) -> Result<(), String> {
     validate_hash(&delta.sha256, "LMP update archive")?;
     if delta.format_version != LMP_UPDATE_FORMAT_VERSION {
@@ -491,16 +525,17 @@ fn select_update(online: &OnlineManifest, installed: &str) -> Result<(Option<Onl
             explanation: "The installed LMP library version is already at the latest stable release.".into(),
         }));
     }
-    let selected = find_direct_stable_delta(online, installed).cloned();
-    let explanation = match selected.as_ref() {
-        Some(delta) if delta.format_version == LMP_UPDATE_FORMAT_VERSION =>
-            format!("A verified upstream LMP Delta update is available: {} -> {}.", delta.from_version, delta.to_version),
-        Some(delta) =>
-            format!("An LMP update exists, but format {} is not supported. Download the full release instead.", delta.format_version),
+    let chain = find_stable_delta_chain(online, installed);
+    let selected = chain.as_ref().and_then(|items| items.first()).cloned();
+    let explanation = match chain.as_ref() {
+        Some(items) if items.len() == 1 =>
+            format!("A verified upstream LMP Delta update is available: {} -> {}.", items[0].from_version, items[0].to_version),
+        Some(items) =>
+            format!("A verified {}-step official LMP Delta chain is available: {}. Ferrum will apply and verify every intermediate version before publishing the final update.", items.len(),
+                items.iter().map(|delta| format!("{} -> {}", delta.from_version, delta.to_version)).collect::<Vec<_>>().join(", ")),
         None =>
-            "No direct stable Delta bundle is published for this installed version. Use the official full-release download and install it through Ferrum's full-package workflow.".into(),
+            "No complete stable Delta chain is published for this installed version. Use the official full-release download and install it through Ferrum's full-package workflow.".into(),
     };
-    let selected = selected.filter(|delta| delta.format_version == LMP_UPDATE_FORMAT_VERSION);
     if let Some(delta) = &selected { validate_online_delta(delta)?; }
     let check = LmpDeltaUpdateCheck {
         status: if selected.is_some() { "delta_available" } else { "full_release_required" }.into(),
@@ -1548,42 +1583,91 @@ pub fn update_installation_to_staging<C: MilanPackageCodec>(
 ) -> Result<LmpDeltaBuildResult, String> {
     let check = check_installation_update_for_version(installation_root, installed_version)?;
     if !check.delta_available {
-        return Err(format!("No direct official .lmpdelta is available for {} -> {}. Full release: {}", check.installed_version, check.latest_version, check.full_release_url));
+        return Err(format!("No complete official .lmpdelta chain is available for {} -> {}. Full release: {}", check.installed_version, check.latest_version, check.full_release_url));
     }
+
     let client = build_client()?;
     let online = fetch_online_manifest(&client)?;
-    let delta = find_direct_stable_delta(&online, installed_version.trim())
-        .ok_or_else(|| format!("no direct stable .lmpdelta is published for {} -> {}; full release: {}", installed_version, online.latest_version, online.full_release_url))?;
-    validate_online_delta(delta)?;
-    let archive_path = download_delta_archive(delta)?;
+    let chain = find_stable_delta_chain(&online, installed_version.trim())
+        .ok_or_else(|| format!("no complete stable .lmpdelta chain is published for {} -> {}; full release: {}", installed_version, online.latest_version, online.full_release_url))?;
+    if !online.mod_name.eq_ignore_ascii_case("Legendary Edition Multiplayer") {
+        return Err("official LMP update service returned an unexpected mod identity".into());
+    }
+
     let workspace = std::env::temp_dir().join(format!(
-        "ferrum-lmp-delta-install-{}-{}",
+        "ferrum-lmp-delta-chain-{}-{}",
         std::process::id(), DELTA_WORKSPACE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    let components = extract_update_archive(&archive_path, &workspace)?;
-    if !versions_equal(&components.manifest.from_version, &delta.from_version)
-        || !versions_equal(&components.manifest.to_version, &delta.to_version)
-        || !versions_equal(&components.manifest.from_version, installed_version.trim())
-    {
-        let _ = fs::remove_dir_all(&workspace);
-        return Err("downloaded LMP Delta version range does not match the selected installed version and official update service".into());
-    }
-    if components.manifest.bundle_length != delta.bundle_size {
-        let _ = fs::remove_dir_all(&workspace);
-        return Err("downloaded LMP Delta bundle size does not match the online update service".into());
-    }
-    if !online.mod_developer.trim().is_empty()
-        && !components.manifest.mod_developer.trim().is_empty()
-        && !online.mod_developer.eq_ignore_ascii_case(&components.manifest.mod_developer) {
-        let _ = fs::remove_dir_all(&workspace);
-        return Err("LMP Delta developer does not match the official online update manifest".into());
-    }
-    let result = build_update_from_components(
-        installation_root, staging_root, &components, codec, delta.sha256.clone(),
-        Some(delta.final_size), Some(installed_version.trim()),
-    );
+    create_real_dir(&workspace)?;
+    let mut current_root = installation_root.to_path_buf();
+    let mut final_result: Option<LmpDeltaBuildResult> = None;
+
+    let result = (|| -> Result<LmpDeltaBuildResult, String> {
+        for (index, delta) in chain.iter().enumerate() {
+            validate_online_delta(delta)?;
+            let archive_path = download_delta_archive(delta)?;
+            let extraction_root = workspace.join(format!("delta-{index}-extract"));
+            let components = extract_update_archive(&archive_path, &extraction_root)?;
+
+            if !versions_equal(&components.manifest.from_version, &delta.from_version)
+                || !versions_equal(&components.manifest.to_version, &delta.to_version)
+                || !versions_equal(&components.manifest.from_version, &current_version_for_chain(&current_root, installed_version, &chain, index))
+            {
+                return Err(format!("downloaded LMP Delta {} version range does not match the expected chain step {} -> {}", index + 1, delta.from_version, delta.to_version));
+            }
+            if components.manifest.bundle_length != delta.bundle_size {
+                return Err(format!("LMP Delta {} bundle size does not match the official update service", index + 1));
+            }
+            if !online.mod_developer.trim().is_empty()
+                && !components.manifest.mod_developer.trim().is_empty()
+                && !online.mod_developer.eq_ignore_ascii_case(&components.manifest.mod_developer) {
+                return Err(format!("LMP Delta {} developer does not match the official online update manifest", index + 1));
+            }
+            let manifest_final_size = components.manifest.final_files.iter().try_fold(0u64, |total, file| {
+                total.checked_add(file.size).ok_or("LMP Delta final inventory size overflow")
+            })?;
+            verify_expected_final_size(delta.final_size, manifest_final_size)?;
+
+            let is_last = index + 1 == chain.len();
+            let step_staging = if is_last {
+                staging_root.to_path_buf()
+            } else {
+                workspace.join(format!("delta-{index}-staged"))
+            };
+            let step_result = build_update_from_components(
+                &current_root, &step_staging, &components, codec, delta.sha256.clone(),
+                Some(delta.final_size), Some(delta.from_version.as_str()),
+            ).map_err(|error| format!("LMP Delta chain step {} ({} -> {}) failed: {error}", index + 1, delta.from_version, delta.to_version))?;
+
+            if let Some(previous) = final_result.as_ref() {
+                let _ = previous;
+            }
+            current_root = step_staging;
+            final_result = Some(step_result);
+        }
+
+        let mut result = final_result.ok_or("official update service returned an empty LMP Delta chain")?;
+        result.explanation = format!(
+            "Ferrum applied and verified all {} official LMP Delta steps in order ({} -> {}). The original installation was not modified during staging; the caller can publish the final staged tree with rollback.",
+            chain.len(), installed_version.trim(), online.latest_version
+        );
+        Ok(result)
+    })();
+
     let _ = fs::remove_dir_all(&workspace);
     result
+}
+
+/// The chain planner's selected version is authoritative for the first step;
+/// each later step must start at the preceding Delta's target version.
+fn current_version_for_chain(
+    _current_root: &Path,
+    installed_version: &str,
+    chain: &[OnlineDelta],
+    index: usize,
+) -> String {
+    if index == 0 { installed_version.trim().to_owned() }
+    else { chain[index - 1].to_version.clone() }
 }
 
 #[cfg(test)]
