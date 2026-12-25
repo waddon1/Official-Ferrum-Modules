@@ -551,12 +551,12 @@ fn download_to_file(client: &Client, url: &str, path: &Path, expected_size: u64,
     if parsed.scheme() != "https" {
         return Err("LMP update download URL must use HTTPS".into());
     }
-    let mut response = client.get(parsed).send()
+    let response = client.get(parsed).send()
         .map_err(|error| format!("cannot download LMP update part: {error}"))?;
     if response.url().scheme() != "https" {
         return Err("LMP update download redirected to a non-HTTPS URL".into());
     }
-    response.error_for_status()
+    let mut response = response.error_for_status()
         .map_err(|error| format!("LMP update mirror returned an error: {error}"))?;
     if response.content_length().is_some_and(|length| length != expected_size) {
         return Err("LMP update mirror returned an unexpected content length".into());
@@ -720,7 +720,7 @@ fn validate_archive_entry_name(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
-fn write_extracted_file(root: &Path, name: &str, reader: &mut impl Read, expected_size: u64) -> Result<PathBuf, String> {
+fn write_extracted_file(root: &Path, name: &str, reader: &mut (impl Read + ?Sized), expected_size: u64) -> Result<PathBuf, String> {
     let relative = validate_archive_entry_name(name)?;
     let filename = Path::new(&relative).file_name()
         .ok_or("LMP update archive entry has no filename")?;
@@ -1140,7 +1140,7 @@ fn apply_operation<C: MilanPackageCodec>(
         "pkgdelta" => {
             let source_relative = operation.source.as_deref().ok_or("pkgdelta has no source")?;
             let source_path = safe_existing_path(source_root, source_relative)?;
-            let (source_size, source_hash) = sha256_file(&source_path)?;
+            let (source_size, _source_hash) = sha256_file(&source_path)?;
             let payload = operation.payload.as_ref().ok_or("pkgdelta has no payload")?;
             if source_size > MAX_PACKAGE_DELTA_INPUT_BYTES || payload.length > MAX_PACKAGE_DELTA_INPUT_BYTES {
                 return Err(format!("package delta source or patch for {} exceeds the 1 GiB memory safety limit", operation.path));

@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     env,
     fs::{self, File, OpenOptions},
     io::{Read, Write},
@@ -1036,7 +1036,7 @@ fn write_zip_entry_from_file(
     Ok(())
 }
 
-fn write_zip_entry_from_reader<R: Read>(
+fn write_zip_entry_from_reader<R: Read + ?Sized>(
     zip: &mut zip::ZipWriter<File>,
     archive_name: &str,
     reader: &mut R,
