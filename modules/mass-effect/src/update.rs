@@ -23,6 +23,9 @@ const MAX_PARALLEL_DOWNLOADS: usize = 4;
 const FERRUM_LMP_METADATA_DIRECTORY: &str = ".ferrum-lmp";
 const FERRUM_LMP_METADATA_FILE: &str = "installation.json";
 const MAX_FERRUM_LMP_METADATA_BYTES: u64 = 64 * 1024;
+const PENDING_CLASSIC_UPDATE_FILE: &str = "pending-classic-update.json";
+const MAX_PENDING_CLASSIC_UPDATE_BYTES: u64 = 12 * 1024 * 1024;
+const PENDING_CLASSIC_UPDATE_TTL_SECS: u64 = 30 * 60;
 static TRANSACTION_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone)]
@@ -1254,6 +1257,242 @@ pub fn apply_update(root: &Path, installed_version: &str, manifest_xml: &str, ap
     let completed = build_plan(&root, &manifest.version, &manifest, false)?;
     Ok(completed)
 }
+
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingClassicUpdate {
+    schema_version: u32,
+    installation_root: String,
+    installed_version: String,
+    update_code: u32,
+    plan_id: String,
+    manifest_xml: String,
+    expires_at_unix: u64,
+}
+
+fn pending_classic_update_path(root: &Path) -> Result<(PathBuf, PathBuf), String> {
+    let metadata = fs::symlink_metadata(root)
+        .map_err(|error| format!("cannot inspect selected LMP root: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("selected LMP root must be a real directory, not a symbolic link".into());
+    }
+    let canonical = root.canonicalize()
+        .map_err(|error| format!("cannot resolve selected LMP root: {error}"))?;
+    let directory = canonical.join(FERRUM_LMP_METADATA_DIRECTORY);
+    match fs::symlink_metadata(&directory) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+            return Err("Ferrum LMP metadata directory must be a real directory".into()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir(&directory)
+                .map_err(|error| format!("cannot create Ferrum LMP metadata directory: {error}"))?;
+        }
+        Err(error) => return Err(format!("cannot inspect Ferrum LMP metadata directory: {error}")),
+    }
+    Ok((canonical.clone(), directory.join(PENDING_CLASSIC_UPDATE_FILE)))
+}
+
+fn remove_pending_classic_update(root: &Path) -> Result<(), String> {
+    let (_, path) = pending_classic_update_path(root)?;
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() =>
+            Err("pending LMP update record must be a regular file".into()),
+        Ok(_) => fs::remove_file(&path)
+            .map_err(|error| format!("cannot remove pending LMP update record: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("cannot inspect pending LMP update record: {error}")),
+    }
+}
+
+fn store_pending_classic_update(root: &Path, check: &UpdateCheck) -> Result<(), String> {
+    if check.status != "update_available" || check.update_code == 0
+        || check.plan_id.len() != 64
+        || check.manifest_xml.is_empty()
+        || check.manifest_xml.len() as u64 > MAX_PENDING_CLASSIC_UPDATE_BYTES {
+        return Err("refusing to store an incomplete or invalid LMP update plan".into());
+    }
+    let (canonical, destination) = pending_classic_update_path(root)?;
+    let pending = PendingClassicUpdate {
+        schema_version: 1,
+        installation_root: canonical.display().to_string(),
+        installed_version: check.installed_version.clone(),
+        update_code: check.update_code,
+        plan_id: check.plan_id.clone(),
+        manifest_xml: check.manifest_xml.clone(),
+        expires_at_unix: now_unix().saturating_add(PENDING_CLASSIC_UPDATE_TTL_SECS),
+    };
+    let bytes = serde_json::to_vec(&pending)
+        .map_err(|error| format!("cannot serialize pending LMP update plan: {error}"))?;
+    if bytes.len() as u64 > MAX_PENDING_CLASSIC_UPDATE_BYTES {
+        return Err("pending LMP update plan exceeds the 12 MiB limit".into());
+    }
+    let transaction = TRANSACTION_ID.fetch_add(1, Ordering::Relaxed);
+    let temporary = destination.with_file_name(format!(
+        "{PENDING_CLASSIC_UPDATE_FILE}.{}.{}.tmp",
+        std::process::id(), transaction
+    ));
+    #[cfg(unix)]
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)
+            .map_err(|error| format!("cannot create pending LMP update record: {error}"))?
+    };
+    #[cfg(not(unix))]
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .map_err(|error| format!("cannot create pending LMP update record: {error}"))?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot write pending LMP update record: {error}"));
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temporary, &destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("cannot publish pending LMP update record: {error}"));
+    }
+    Ok(())
+}
+
+fn read_pending_classic_update(root: &Path) -> Result<PendingClassicUpdate, String> {
+    let (canonical, path) = pending_classic_update_path(root)?;
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|error| if error.kind() == std::io::ErrorKind::NotFound {
+            "No reviewed LMP update is waiting to be applied. Check for updates first.".to_owned()
+        } else {
+            format!("cannot inspect pending LMP update record: {error}")
+        })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("pending LMP update record must be a regular file".into());
+    }
+    if metadata.len() > MAX_PENDING_CLASSIC_UPDATE_BYTES {
+        return Err("pending LMP update record exceeds the 12 MiB limit".into());
+    }
+    let bytes = fs::read(&path)
+        .map_err(|error| format!("cannot read pending LMP update record: {error}"))?;
+    let pending: PendingClassicUpdate = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("pending LMP update record is invalid: {error}"))?;
+    if pending.schema_version != 1
+        || pending.installation_root != canonical.display().to_string()
+        || pending.update_code == 0
+        || pending.plan_id.len() != 64
+        || !pending.plan_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || pending.manifest_xml.is_empty()
+        || pending.manifest_xml.len() as u64 > MAX_PENDING_CLASSIC_UPDATE_BYTES {
+        return Err("pending LMP update record failed validation".into());
+    }
+    if now_unix() >= pending.expires_at_unix {
+        let _ = fs::remove_file(&path);
+        return Err("The reviewed LMP update plan expired. Check for updates again before applying.".into());
+    }
+    Ok(pending)
+}
+
+fn now_unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |duration| duration.as_secs())
+}
+
+fn compact_update_check(check: &UpdateCheck) -> serde_json::Value {
+    json!({
+        "status": check.status,
+        "installed_version": check.installed_version,
+        "target_version": check.target_version,
+        "update_code": check.update_code,
+        "plan_id": check.plan_id,
+        "changelog": check.changelog,
+        "changed_files": check.changed_files,
+        "reused_files": check.reused_files,
+        "files_to_delete": check.files_to_delete,
+        "download_size": check.download_size,
+        "files": check.files,
+        "tracked_paths": check.tracked_paths,
+        "explanation": check.explanation
+    })
+}
+
+/// Checks the upstream ME3Tweaks updater and stores a short-lived review token
+/// for an explicit second-step apply action. No files are modified here.
+pub fn check_classic_lmp_update(
+    root: &Path,
+    source_moddesc: Option<&Path>,
+) -> Result<serde_json::Value, String> {
+    let metadata = read_classic_mod_metadata(root)?;
+    let ferrum_metadata = read_ferrum_lmp_install_metadata(root)?;
+    let installed_version = ferrum_metadata.as_ref().and_then(|value| value.mod_version.clone())
+        .or_else(|| metadata.mod_version.clone())
+        .ok_or("installed LMP version could not be identified from Ferrum metadata or the deployed ModDesc")?;
+    let mut update_code = ferrum_metadata.as_ref().and_then(|value| value.update_code)
+        .or(metadata.update_code);
+    if update_code.is_none() {
+        if let Some(source_moddesc) = source_moddesc {
+            update_code = Some(read_classic_update_code_from_moddesc(source_moddesc)?);
+        }
+    }
+    let update_code = update_code.ok_or(
+        "the classic ME3Tweaks update code is not stored for this LMP installation. Select the original LMP ModDesc.ini from the combined archive or ME3Tweaks library, then check again."
+    )?;
+    let check = check_update(root, &installed_version, update_code, false)?;
+    if check.status == "update_available" {
+        store_pending_classic_update(root, &check)?;
+    } else {
+        remove_pending_classic_update(root)?;
+    }
+    Ok(compact_update_check(&check))
+}
+
+/// Applies only the most recently reviewed, unexpired plan for this exact
+/// installation. apply_update re-fetches the server manifest and rechecks the
+/// on-disk fingerprint before it writes anything.
+pub fn apply_reviewed_classic_lmp_update(root: &Path) -> Result<serde_json::Value, String> {
+    let pending = read_pending_classic_update(root)?;
+    let result = apply_update(
+        root,
+        &pending.installed_version,
+        &pending.manifest_xml,
+        &pending.plan_id,
+        true,
+    )?;
+    let mut response = compact_update_check(&result);
+    if let Err(error) = remove_pending_classic_update(root) {
+        response["cleanup_warning"] = serde_json::Value::String(format!(
+            "The LMP update was applied and verified, but its temporary review record could not be removed: {error}"
+        ));
+    }
+    Ok(response)
+}
+
+    #[test]
+    fn reviewed_classic_update_plan_is_private_bound_to_install_and_expires() {
+        let root = std::env::temp_dir().join(format!("ferrum-pending-update-{}", TRANSACTION_ID.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(&root).unwrap();
+        let check = UpdateCheck {
+            status: "update_available".into(),
+            installed_version: "1.0.0".into(),
+            target_version: "1.1.0".into(),
+            update_code: 42,
+            plan_id: "a".repeat(64),
+            server_folder: "lmp".into(),
+            changelog: String::new(),
+            changed_files: 1,
+            reused_files: 0,
+            files_to_delete: Vec::new(),
+            delete_file_md5: BTreeMap::new(),
+            download_size: 10,
+            files: Vec::new(),
+            tracked_paths: Vec::new(),
+            manifest_xml: "<mods/>".into(),
+            explanation: "test".into(),
+        };
+        store_pending_classic_update(&root, &check).unwrap();
+        let pending = read_pending_classic_update(&root).unwrap();
+        assert_eq!(pending.installation_root, root.canonicalize().unwrap().display().to_string());
+        assert_eq!(pending.plan_id, "a".repeat(64));
+        assert_eq!(pending.manifest_xml, "<mods/>");
+
+        let other_root = root.with_extension("other");
+        fs::create_dir_all(&other_root).unwrap();
+        assert!(read_pending_classic_update(&other_root).is_err());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(other_root).unwrap();
+    }
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "source": {
+    "provider": "nexus_mods_api_v3",
+    "game_domain": "masseffectlegendaryedition",
+    "mod_id": 2009,
+    "mod_uid": null,
+    "api_chain_metadata": "experimental"
+  },
+  "seed_sequence": [
+    {
+      "file_id": "14807",
+      "chain_id": null,
+      "position": null
+    },
+    {
+      "file_id": "14988",
+      "chain_id": null,
+      "position": null
+    }
+  ],
+  "seed_policy": "pending_first_authenticated_sync",
+  "chains": []
+}
