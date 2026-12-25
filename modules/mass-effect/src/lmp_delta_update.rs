@@ -536,8 +536,20 @@ fn select_update(online: &OnlineManifest, installed: &str) -> Result<(Option<Onl
         Some(items) =>
             format!("A verified {}-step official LMP Delta chain is available: {}. Ferrum will apply and verify every intermediate version before publishing the final update.", items.len(),
                 items.iter().map(|delta| format!("{} -> {}", delta.from_version, delta.to_version)).collect::<Vec<_>>().join(", ")),
-        None =>
-            "No complete stable Delta chain is published for this installed version. Use the official full-release download and install it through Ferrum's full-package workflow.".into(),
+        None => {
+            let edges = online.updates.iter()
+                .filter(|delta| !delta.playtest && delta.format_version == LMP_UPDATE_FORMAT_VERSION && !delta.parts.is_empty())
+                .map(|delta| format!("{} -> {}", delta.from_version, delta.to_version))
+                .collect::<Vec<_>>();
+            if edges.is_empty() {
+                "The official service advertises no stable v2 Delta edges. Ferrum cannot manufacture missing upstream Delta packages; use the official full release.".into()
+            } else {
+                format!(
+                    "No complete stable Delta chain reaches {} from {}. Stable v2 edges advertised by the official service: {}. Ferrum will not apply an unrelated Delta; use the full release unless the missing intermediate edge is published.",
+                    online.latest_version, installed, edges.join("; ")
+                )
+            }
+        },
     };
     if let Some(delta) = &selected { validate_online_delta(delta)?; }
     let check = LmpDeltaUpdateCheck {
