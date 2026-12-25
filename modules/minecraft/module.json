@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "io.github.waddon1.minecraft",
   "name": "Minecraft",
-  "version": "0.1.65",
+  "version": "0.1.66",
   "description": "Minecraft module using Modrinth Theseus as the sole runtime for modpack installation, installed instances, content management, updates and launching; Ferrum Mod Engine remains for Modpack Studio authoring and supported individual-mod provider workflows.",
   "protocol": {
     "major": 1,
