@@ -238,7 +238,7 @@ fn dispatch(request: Request) -> Response {
                                 {"type":"status","id":"official-lmp-delta-apply-result","key":"apply-official-lmp-delta"}
                             ]},
                             {"type":"group","id":"full-package-lmp-update-workflow","label":"Full-package update (fallback)","children":[
-                                {"type":"text","id":"full-package-lmp-update-intro","text":"Use this when no direct official Delta is available or the installation predates Ferrum source-package tracking. Select the latest complete combined Project Milan package, not a .lmpdelta file. Ferrum preflights the inputs, builds a replacement beside the current LMP installation and retains the previous directory as a rollback backup."},
+                                {"type":"text","id":"full-package-lmp-update-intro","text":"Use this only when no direct official Delta is available for the selected starting version, or the selected installation does not match the Delta source inventory. Select the latest complete combined Project Milan package, not a .lmpdelta file. Ferrum preflights the inputs, builds a replacement beside the current LMP installation and retains the previous directory as a rollback backup."},
                                 {"type":"file_picker","id":"full-lmp-update-archive","label":"Latest full LMP package archive","placeholder":"Select the official complete .7z or .zip archive"},
                                 {"type":"folder_picker","id":"full-lmp-update-game-root","label":"Original LE3 source game directory","placeholder":"Select Game/ME3 from your Mass Effect Legendary Edition installation"},
                                 {"type":"folder_picker","id":"full-lmp-update-backup-root","label":"Optional ME3Tweaks backup directory","placeholder":"Select your backup if required to resolve original files"},
@@ -974,8 +974,11 @@ mod tests {
             .find(|node| node["id"] == "official-lmp-delta-workflow")
             .and_then(|node| node["children"].as_array())
             .expect("official LMP Delta workflow must contain its actions");
+        assert!(delta_nodes.iter().any(|node| node["id"] == "delta-installed-version"
+            && node["type"] == "text_input"));
         assert!(delta_nodes.iter().any(|node| node["id"] == "check-official-lmp-delta"
-            && node["action"]["method"] == "mass_effect.lmp.update.delta.check"));
+            && node["action"]["method"] == "mass_effect.lmp.update.delta.check"
+            && node["action"]["params"]["installed_version"]["$input"] == "delta-installed-version"));
         assert!(delta_nodes.iter().any(|node| node["id"] == "apply-official-lmp-delta"
             && node["action"]["method"] == "mass_effect.lmp.update.delta.apply"));
         let full_package_nodes = update_nodes.iter()
