@@ -71,6 +71,42 @@ fn canonical_real_directory(path: &Path, label: &str) -> Result<PathBuf, String>
         .map_err(|error| format!("cannot resolve {label} {}: {error}", path.display()))
 }
 
+/// Accept the Steam Legendary Edition library root shown by Steam as well as
+/// the actual ME3 game root used by the upstream Milan CopyManifest. On Steam
+/// the executable/content tree is nested under Game/ME3; treating the library
+/// root as the ME3 root makes valid files such as Content/Foundry/... appear
+/// missing during full-package preflight.
+fn canonical_le3_game_root(path: &Path) -> Result<PathBuf, String> {
+    let selected = canonical_real_directory(path, "LE3 source root")?;
+    let candidates = [
+        selected.clone(),
+        selected.join("Game").join("ME3"),
+        selected.join("ME3"),
+    ];
+    for candidate in candidates {
+        let metadata = match fs::symlink_metadata(&candidate) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("cannot inspect possible ME3 game root {}: {error}", candidate.display())),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            continue;
+        }
+        let binaries = candidate.join("Binaries");
+        let biogame = candidate.join("BioGame");
+        let binaries_ok = fs::symlink_metadata(&binaries).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+        let biogame_ok = fs::symlink_metadata(&biogame).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
+        if binaries_ok && biogame_ok {
+            return candidate.canonicalize()
+                .map_err(|error| format!("cannot resolve ME3 game root {}: {error}", candidate.display()));
+        }
+    }
+    Err(format!(
+        "selected directory {} is not a supported Legendary Edition source root: expected Binaries/ and BioGame/ directly inside it, or under Game/ME3/",
+        selected.display()
+    ))
+}
+
 fn validate_target(target: &Path, game_root: &Path, backup_root: Option<&Path>) -> Result<PathBuf, String> {
     let name = target.file_name()
         .ok_or("LMP installation target must have a final directory name")?;
@@ -163,7 +199,7 @@ pub fn preflight_project_milan_install(
     backup_root: Option<&Path>,
     target_root: &Path,
 ) -> Result<LmpInstallPreflight, String> {
-    let game_root = canonical_real_directory(game_root, "LE3 source root")?;
+    let game_root = canonical_le3_game_root(game_root)?;
     let backup_root = backup_root
         .map(|path| canonical_real_directory(path, "LE3 backup root"))
         .transpose()?;
