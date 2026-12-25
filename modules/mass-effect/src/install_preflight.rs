@@ -388,6 +388,30 @@ mod tests {
     }
 
     #[test]
+    fn resolves_steam_legendary_edition_library_root_to_game_me3() {
+        let root = temp_root("steam-le3-root");
+        let me3 = root.join("Game/ME3");
+        fs::create_dir_all(me3.join("Binaries")).unwrap();
+        fs::create_dir_all(me3.join("BioGame/DLC")).unwrap();
+
+        let resolved = canonical_le3_game_root(&root).unwrap();
+        assert_eq!(resolved, me3.canonicalize().unwrap());
+
+        let direct = canonical_le3_game_root(&me3).unwrap();
+        assert_eq!(direct, resolved);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn rejects_directory_without_a_legendary_edition_game_layout() {
+        let root = temp_root("not-le3-root");
+        fs::create_dir_all(&root).unwrap();
+        let error = canonical_le3_game_root(&root).unwrap_err();
+        assert!(error.contains("not a supported Legendary Edition source root"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_target_inside_original_game_directory() {
         let root = temp_root("overlap");
         fs::create_dir_all(&root).unwrap();
