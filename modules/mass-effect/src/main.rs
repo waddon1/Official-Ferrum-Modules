@@ -219,10 +219,10 @@ fn dispatch(request: Request) -> Response {
                     "title": "LMP Updates",
                     "nodes": [
                         {"type":"group","id":"lmp-update-workflow","label":"LMP mod updates and manual fallback","children":[
-                            {"type":"text","id":"update-intro","text":"Check for LMP mod updates using the supported ME3Tweaks classic incremental updater. Ferrum verifies the manifest and current files, reuses matching files, downloads and verifies changed payloads, stages replacements, and keeps rollback copies. Review the file plan first, then explicitly apply it. The official .lmpdelta workflow is available below and is separate from the classic XML updater."},
+                            {"type":"text","id":"update-intro","text":"Check for classic ME3Tweaks incremental updates when a classic UpdateCode is available. Deployed LMP installations use _metacmm.txt for version detection and do not contain the original ModDesc.ini. Ferrum stores a manually entered numeric UpdateCode after a successful check, so it is needed only once for older installations. Review the file plan before applying. The official .lmpdelta and Nexus update-chain routes are separate."},
                             {"type":"folder_picker","id":"update-path","label":"LMP installation folder (optional)","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
-                            {"type":"file_picker","id":"classic-update-source-moddesc","label":"Original LMP ModDesc.ini (only needed for older installs without a stored update code)"},
-                            {"type":"action","id":"classic-update-check","label":"Check for LMP mod updates","action":{"method":"mass_effect.update.classic.check","params":{"path":{"$input":"update-path"},"source_moddesc_path":{"$input":"classic-update-source-moddesc"}}}},
+                            {"type":"text_input","id":"classic-update-code","label":"Classic ME3Tweaks UpdateCode (only required for older installs without a stored code)","placeholder":"Numeric [Updates] UpdateCode; not Nexus mod ID 2009"},
+                            {"type":"action","id":"classic-update-check","label":"Check classic LMP incremental updates","action":{"method":"mass_effect.update.classic.check","params":{"path":{"$input":"update-path"},"classic_update_code":{"$input":"classic-update-code"}}}},
                             {"type":"status","id":"classic-update-check-result","key":"classic-update-check"},
                             {"type":"data_list","id":"classic-update-file-plan","key":"classic-update-check","collection":"files","primary_field":"path","secondary_fields":["state","expected_size"]},
                             {"type":"action","id":"classic-update-apply","label":"Apply reviewed LMP mod update","action":{"method":"mass_effect.update.classic.apply","params":{"path":{"$input":"update-path"}}}},
@@ -597,10 +597,10 @@ fn dispatch(request: Request) -> Response {
                 Ok(root) => root,
                 Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
-            let source_moddesc = request.params.get("source_moddesc_path")
-                .and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty())
-                .map(Path::new);
-            match ferrum_mass_effect_module::update::check_classic_lmp_update(&root, source_moddesc) {
+            let manual_update_code = request.params.get("classic_update_code")
+                .and_then(|value| value.as_u64().or_else(|| value.as_str()?.trim().parse::<u64>().ok()))
+                .and_then(|value| u32::try_from(value).ok());
+            match ferrum_mass_effect_module::update::check_classic_lmp_update(&root, manual_update_code) {
                 Ok(mut result) => {
                     if let Some(object) = result.as_object_mut() {
                         object.insert("root".into(), json!(root.display().to_string()));
