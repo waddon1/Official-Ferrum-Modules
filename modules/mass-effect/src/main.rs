@@ -908,13 +908,21 @@ mod tests {
             && node["id"] == "update-path"));
         assert!(update_nodes.iter().any(|node| node["type"] == "file_picker"
             && node["id"] == "classic-update-source-moddesc"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "check-official-lmp-delta"
+        let delta_nodes = update_nodes.iter()
+            .find(|node| node["id"] == "official-lmp-delta-workflow")
+            .and_then(|node| node["children"].as_array())
+            .expect("official LMP Delta workflow must contain its actions");
+        assert!(delta_nodes.iter().any(|node| node["id"] == "check-official-lmp-delta"
             && node["action"]["method"] == "mass_effect.lmp.update.delta.check"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "apply-official-lmp-delta"
+        assert!(delta_nodes.iter().any(|node| node["id"] == "apply-official-lmp-delta"
             && node["action"]["method"] == "mass_effect.lmp.update.delta.apply"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "preflight-full-lmp-update"
+        let full_package_nodes = update_nodes.iter()
+            .find(|node| node["id"] == "full-package-lmp-update-workflow")
+            .and_then(|node| node["children"].as_array())
+            .expect("full-package LMP update workflow must contain its actions");
+        assert!(full_package_nodes.iter().any(|node| node["id"] == "preflight-full-lmp-update"
             && node["action"]["method"] == "mass_effect.lmp.update.full.preflight"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "apply-full-lmp-update"
+        assert!(full_package_nodes.iter().any(|node| node["id"] == "apply-full-lmp-update"
             && node["action"]["method"] == "mass_effect.lmp.update.full.apply"));
         assert!(update_nodes.iter().any(|node| node["id"] == "classic-update-check"
             && node["action"]["method"] == "mass_effect.update.classic.check"
