@@ -244,6 +244,11 @@ fn dispatch(request: Request) -> Response {
                                 {"type":"action","id":"apply-full-lmp-update","label":"Apply full-package LMP update","action":{"method":"mass_effect.lmp.update.full.apply","params":{"archive_path":{"$input":"full-lmp-update-archive"},"game_root":{"$input":"full-lmp-update-game-root"},"target_root":{"$input":"update-path"},"backup_root":{"$input":"full-lmp-update-backup-root"}}}},
                                 {"type":"status","id":"full-lmp-update-apply-result","key":"apply-full-lmp-update"}
                             ]},
+                            {"type":"text","id":"nexus-core-metadata-intro","text":"Fetch the current Project Milan LMP file list and author-declared update links using your connected Nexus account. Core handles authentication; the module receives metadata only. This does not download or install files."},
+                            {"type":"action","id":"fetch-nexus-lmp-files","label":"Fetch Nexus LMP metadata","action":{"method":"mass_effect.nexus.lmp_files","params":{}}},
+                            {"type":"status","id":"fetch-nexus-lmp-files-result","key":"fetch-nexus-lmp-files"},
+                            {"type":"data_list","id":"nexus-lmp-files","key":"fetch-nexus-lmp-files","collection":"nexus_files","primary_field":"name","secondary_fields":["version","category_name","file_id"]},
+                            {"type":"data_list","id":"nexus-lmp-file-updates","key":"fetch-nexus-lmp-files","collection":"nexus_file_updates","primary_field":"new_file_name","secondary_fields":["old_file_name","new_file_id"]},
                             {"type":"text","id":"nexus-chain-fallback-intro","text":"Nexus incremental file-chain reference only. These links can be downloaded for manual recovery, but their archives are not applied by Ferrum."},
                             {"type":"action","id":"inspect-installed-version","label":"Detect installed LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
                             {"type":"action","id":"check-updates","label":"View Nexus file-chain reference","action":{"method":"mass_effect.update.chain.check","params":{"path":{"$input":"update-path"}}}},
@@ -621,6 +626,17 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => failure(request.id, "classic_lmp_update_apply_failed", error),
             }
         }
+        "mass_effect.nexus.lmp_files" => {
+            success(request.id, json!({
+                "status": "requesting",
+                "nexus_requests": [{
+                    "id": "lmp-files",
+                    "operation": "mod_files",
+                    "game_domain": "masseffectlegendaryedition",
+                    "mod_id": 2009
+                }]
+            }))
+        }
         "mass_effect.update.chain.check" => {
             let root = match resolve_lmp_root(&request.params) {
                 Ok(root) => root,
@@ -817,6 +833,7 @@ fn main() {
             "mass_effect.lmp.package.list".into(),
             "mass_effect.lmp.install.preflight".into(),
             "mass_effect.lmp.install.execute".into(),
+            "mass_effect.nexus.lmp_files".into(),
             "mass_effect.update.chain.check".into(),
             "mass_effect.milanlauncher.update.check".into(),
             "mass_effect.milanlauncher.update.apply".into(),
@@ -980,6 +997,16 @@ mod tests {
         assert!(update_nodes.iter().any(|node| node["id"] == "check-updates"
             && node["action"]["method"] == "mass_effect.update.chain.check"
             && node["action"]["params"]["path"]["$input"] == "update-path"));
+        assert!(update_nodes.iter().any(|node| node["id"] == "fetch-nexus-lmp-files"
+            && node["action"]["method"] == "mass_effect.nexus.lmp_files"));
+        assert!(update_nodes.iter().any(|node| node["type"] == "data_list"
+            && node["id"] == "nexus-lmp-files"
+            && node["key"] == "fetch-nexus-lmp-files"
+            && node["collection"] == "nexus_files"));
+        assert!(update_nodes.iter().any(|node| node["type"] == "data_list"
+            && node["id"] == "nexus-lmp-file-updates"
+            && node["key"] == "fetch-nexus-lmp-files"
+            && node["collection"] == "nexus_file_updates"));
         assert!(update_nodes.iter().any(|node| node["type"] == "status"
             && node["id"] == "ordered-updates-result" && node["key"] == "check-updates"));
         assert!(!update_nodes.iter().any(|node| node["type"] == "text_input"
