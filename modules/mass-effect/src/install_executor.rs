@@ -556,7 +556,7 @@ pub fn execute_project_milan_delta_update(
     let (installation_root, installed) = canonical_existing_lmp_root(installation_root)?;
     let check = crate::lmp_delta_update::check_installation_update_for_version(&installation_root, installed_version)?;
     if !check.delta_available {
-        return Err(format!("No direct official .lmpdelta is available for {} -> {}. Full release: {}", check.installed_version, check.latest_version, check.full_release_url));
+        return Err(format!("{} Full release: {}", check.explanation, check.full_release_url));
     }
 
     let selection = crate::proton::discover_steam_proton()?;
