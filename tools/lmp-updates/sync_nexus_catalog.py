@@ -1,47 +1,99 @@
 #!/usr/bin/env python3
-"""Synchronise the LMP Nexus file/update-chain catalogue.
+"""Locally synchronise Nexus LMP file-chain metadata after written permission.
 
-The Nexus API key is read only from NEXUS_API_KEY. No credentials are written
-into the generated catalogue or logs.
+This is deliberately not a scheduled GitHub Actions task. The API key is read
+only from the local process environment and is never written to the catalogue.
+Nexus permission to republish the returned metadata is a hard prerequisite.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
+import time
 import urllib.error
 import urllib.request
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 API_ROOT = "https://api.nexusmods.com/v3"
 GAME_DOMAIN = "masseffectlegendaryedition"
 GAME_SCOPED_MOD_ID = "2009"
 SEED_FILE_IDS = ("14807", "14988")
-OUTPUT = Path("modules/mass-effect/data/lmp-update-catalog.json")
+OUTPUT = REPO_ROOT / "modules/mass-effect/data/lmp-update-catalog.json"
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+MIN_REQUEST_INTERVAL = 0.05
+_last_request_at = 0.0
+
+cargo_text = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
+version_match = re.search(
+    r"(?ms)^\[package\]\s+.*?^version\s*=\s*\"([^\"]+)\"",
+    cargo_text,
+)
+if not version_match:
+    raise RuntimeError("Could not determine Ferrum's application version from Cargo.toml")
+APP_VERSION = version_match.group(1)
+
+
+class RejectRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, request, response, code, message, headers, new_url):
+        return None
+
+
+HTTP = urllib.request.build_opener(RejectRedirects())
+
+
+def pace_requests() -> None:
+    global _last_request_at
+    now = time.monotonic()
+    delay = MIN_REQUEST_INTERVAL - (now - _last_request_at)
+    if delay > 0:
+        time.sleep(delay)
+    _last_request_at = time.monotonic()
 
 
 def api_get(path: str, api_key: str) -> dict[str, Any]:
+    if not path.startswith("/") or "?" in path or "#" in path or "\\" in path:
+        raise RuntimeError("Refusing an unsafe Nexus API path")
+    if any(part in ("", ".", "..") for part in path.split("/")[1:]):
+        raise RuntimeError("Refusing an unsafe Nexus API path")
+
+    pace_requests()
     request = urllib.request.Request(
         API_ROOT + path,
         headers={
-            "apikey": api_key,
+            "APIKEY": api_key,
             "Accept": "application/json",
-            "Application-Name": "Ferrum",
+            "Application-Name": "Ferrum Launcher",
+            "Application-Version": APP_VERSION,
+            "User-Agent": f"FerrumLauncher/{APP_VERSION}",
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            payload = json.loads(response.read().decode("utf-8"))
+        with HTTP.open(request, timeout=30) as response:
+            raw = response.read(MAX_RESPONSE_BYTES + 1)
+            if len(raw) > MAX_RESPONSE_BYTES:
+                raise RuntimeError("Nexus API response exceeded the 8 MiB safety limit")
+            payload = json.loads(raw.decode("utf-8"))
     except urllib.error.HTTPError as error:
-        # Do not include request headers or credentials in diagnostics.
+        if error.code == 429:
+            retry_after = error.headers.get("Retry-After", "not supplied")
+            raise RuntimeError(
+                f"Nexus rate limit reached (HTTP 429; Retry-After: {retry_after}). "
+                "No automatic retry was attempted."
+            ) from None
         detail = error.read(2048).decode("utf-8", errors="replace")
         raise RuntimeError(
             f"Nexus API returned HTTP {error.code} for {path}: {detail[:500]}"
         ) from None
     except (urllib.error.URLError, TimeoutError) as error:
         raise RuntimeError(f"Nexus API request failed for {path}: {error}") from None
+    except json.JSONDecodeError as error:
+        raise RuntimeError(f"Nexus API returned invalid JSON for {path}: {error}") from None
+
     if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
         raise RuntimeError(f"Nexus API returned an unexpected response for {path}")
     return payload["data"]
@@ -159,11 +211,19 @@ def build_catalog(api_key: str) -> dict[str, Any]:
 
 
 def main() -> int:
+    if os.environ.get("NEXUS_CATALOGUE_REHOSTING_APPROVED") != "true":
+        print(
+            "Refusing to run: set NEXUS_CATALOGUE_REHOSTING_APPROVED=true only "
+            "after written Nexus Mods permission to republish LMP file-chain metadata.",
+            file=sys.stderr,
+        )
+        return 2
+
     api_key = os.environ.get("NEXUS_API_KEY", "").strip()
     if not api_key:
         print(
-            "NEXUS_API_KEY is not configured. Add a Nexus Mods API key as the "
-            "NEXUS_API_KEY repository Actions secret.",
+            "NEXUS_API_KEY is not configured. Enter it locally as a hidden "
+            "environment variable; do not put it in source control or GitHub Actions.",
             file=sys.stderr,
         )
         return 2
@@ -181,7 +241,7 @@ def main() -> int:
         return 0
     OUTPUT.write_text(encoded, encoding="utf-8")
     print(
-        f"Updated {OUTPUT} with {len(catalog['chains'])} Nexus file chains "
+        f"Updated {OUTPUT.relative_to(REPO_ROOT)} with {len(catalog['chains'])} Nexus file chains "
         f"and {sum(len(chain['versions']) for chain in catalog['chains'])} versions."
     )
     return 0
