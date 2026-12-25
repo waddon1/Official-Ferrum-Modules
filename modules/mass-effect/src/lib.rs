@@ -25,7 +25,7 @@ pub mod native_mods;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, VecDeque},
     env,
     fs::{self, File},
     io::Read,
@@ -292,17 +292,58 @@ pub struct LmpInstallCandidate {
     pub inspection: LmpInspection,
 }
 
-/// Detect LMP without asking the user to browse for its directory.
-///
-/// The initial detector checks the Steam-discovered Legendary Edition root and
-/// conventional LMP subdirectories. It deliberately does not recursively crawl
-/// the entire home directory or infer LMP from the base game's executable.
+/// Find likely LMP roots below a selected directory. The scan is bounded,
+/// skips hidden and known-heavy directories, and never follows symlinks.
+fn find_lmp_candidate_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
+    reject_symlink_components(root)?;
+    let canonical = root.canonicalize().map_err(|error| format!("cannot resolve scan directory: {error}"))?;
+    if !real_directory(&canonical) { return Err("scan location must be a real directory".into()); }
+    const MAX_DEPTH: usize = 5;
+    const MAX_DIRECTORIES: usize = 10_000;
+    let mut pending = VecDeque::from([(canonical, 0usize)]);
+    let mut visited = BTreeSet::new();
+    let mut matches = BTreeSet::new();
+    while let Some((directory, depth)) = pending.pop_front() {
+        if !visited.insert(directory.clone()) { continue; }
+        if visited.len() > MAX_DIRECTORIES { break; }
+        if real_directory(&directory.join("Binaries/Win64"))
+            || real_directory(&directory.join("Game/ME3/Binaries/Win64")) {
+            matches.insert(directory);
+            continue;
+        }
+        if depth >= MAX_DEPTH { continue; }
+        let Ok(entries) = fs::read_dir(&directory) else { continue; };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if name.starts_with('.') || matches!(name.as_str(), "compatdata" | "shadercache" | "workshop" | "node_modules" | ".git") { continue; }
+            let Ok(metadata) = fs::symlink_metadata(&path) else { continue; };
+            if metadata.file_type().is_symlink() || !metadata.is_dir() { continue; }
+            pending.push_back((path, depth + 1));
+        }
+    }
+    Ok(matches.into_iter().collect())
+}
+
+/// Search a user-selected parent directory for standalone LMP installations.
+pub fn scan_lmp_installs(root: &Path) -> Result<Vec<LmpInspection>, String> {
+    let mut results = Vec::new();
+    for candidate in find_lmp_candidate_dirs(root)? {
+        if let Ok(inspection) = inspect_lmp_install(&candidate) {
+            if inspection.status != "not_lmp" { results.push(inspection); }
+        }
+    }
+    Ok(results)
+}
+
+/// Detect LMP in Steam libraries, including non-standard sibling folders.
+/// Each common directory is scanned to a fixed depth and directory-count limit.
 pub fn discover_lmp_installs() -> Vec<LmpInstallCandidate> {
     let mut seen = BTreeSet::new();
     let mut results = Vec::new();
     for game in discover_steam_installs() {
         let game_root = PathBuf::from(&game.game_root);
-        let candidates = [
+        let mut candidates = vec![
             game_root.clone(),
             game_root.join("Game/LMP"),
             game_root.join("Game/ME3/LMP"),
@@ -311,6 +352,8 @@ pub fn discover_lmp_installs() -> Vec<LmpInstallCandidate> {
             game_root.join("LMP/ME3"),
             game_root.join("Mass Effect Legendary Edition Multiplayer"),
         ];
+        let common = PathBuf::from(&game.steam_library).join("steamapps/common");
+        if let Ok(found) = find_lmp_candidate_dirs(&common) { candidates.extend(found); }
         for candidate in candidates {
             let Ok(canonical) = candidate.canonicalize() else { continue; };
             if !canonical.is_dir() || !seen.insert(canonical.clone()) { continue; }
@@ -574,6 +617,24 @@ mod tests {
         let result = inspect_existing_install(&root).unwrap();
         assert_eq!(result.status, "recognized");
         assert_eq!(result.executable.as_deref(), Some("Game/ME3/Binaries/Win64/MassEffect3.exe"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn bounded_lmp_scan_finds_nonstandard_nested_installation() {
+        let root = env::temp_dir().join(format!("ferrum-me-lmp-scan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let lmp = root.join("custom/location/Multiplayer");
+        let dlc = lmp.join("BioGame/DLC/DLC_MOD_ProjectMilan");
+        fs::create_dir_all(lmp.join("Binaries/Win64")).unwrap();
+        fs::create_dir_all(&dlc).unwrap();
+        fs::write(lmp.join("Binaries/Win64/MassEffectMultiplayer.exe"), b"test executable").unwrap();
+        fs::write(dlc.join("_metacmm.txt"), "Legendary Edition Multiplayer\n1.1\n143\n").unwrap();
+        let results = scan_lmp_installs(&root).unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, "recognized");
+        assert_eq!(results[0].version.as_deref(), Some("1.1"));
+        assert_eq!(PathBuf::from(&results[0].root), lmp.canonicalize().unwrap());
         fs::remove_dir_all(root).unwrap();
     }
 

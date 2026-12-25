@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "io.github.waddon1.mass-effect",
   "name": "Mass Effect Legendary Edition",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Linux-first Mass Effect Legendary Edition Multiplayer management for Ferrum.",
   "protocol": {
     "major": 1,
@@ -22,7 +22,7 @@
   "permissions": [
     {
       "permission": "read_game_directory",
-      "reason": "Discover Steam libraries and read the user-selected LE3 source installation or ME3Tweaks backup during installation planning."
+      "reason": "Discover Steam libraries and scan user-selected parent folders for existing LMP installations; read the user-selected LE3 source installation or ME3Tweaks backup during installation planning."
     },
     {
       "permission": "write_game_directory",
@@ -151,6 +151,12 @@
         "network_access",
         "read_module_data",
         "write_module_data"
+      ]
+    },
+    {
+      "method": "mass_effect.lmp.scan",
+      "permissions": [
+        "read_game_directory"
       ]
     }
   ]
