@@ -41,7 +41,7 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: Locate successful CI run for this exact commit
+      - name: Locate and wait for successful CI run for this exact commit
         id: ci-run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,24 +50,27 @@ jobs:
           RUNS="$(gh api --method GET \
             -f head_sha="$GITHUB_SHA" \
             -f per_page=100 \
-            "repos/$GITHUB_REPOSITORY/actions/runs")"
+            "repos/$GITHUB_REPOSITORY/actions/workflows/minecraft-module-ci.yml/runs")"
           RUN_ID="$(jq -r --arg sha "$GITHUB_SHA" --arg branch "$GITHUB_REF_NAME" '
             .workflow_runs
             | map(select(
                 .head_sha == $sha
                 and .head_branch == $branch
                 and .event == "push"
-                and .status == "completed"
-                and .conclusion == "success"
-                and (.path | endswith("/minecraft-module-ci.yml"))
               ))
             | sort_by(.run_number)
             | last
             | .id // empty
           ' <<< "$RUNS")"
           if [[ -z "$RUN_ID" ]]; then
-            echo "No successful Minecraft CI push run exists for $GITHUB_SHA on $GITHUB_REF_NAME." >&2
-            echo "Push this commit to the Minecraft-Module branch and wait for both CI jobs to pass before publishing." >&2
+            echo "No Minecraft CI run exists yet for $GITHUB_SHA on $GITHUB_REF_NAME." >&2
+            exit 1
+          fi
+          echo "Waiting for Minecraft CI run $RUN_ID for commit $GITHUB_SHA."
+          gh run watch "$RUN_ID" --repo "$GITHUB_REPOSITORY" --exit-status
+          CONCLUSION="$(gh run view "$RUN_ID" --repo "$GITHUB_REPOSITORY" --json conclusion --jq .conclusion)"
+          if [[ "$CONCLUSION" != "success" ]]; then
+            echo "Minecraft CI run $RUN_ID concluded: $CONCLUSION" >&2
             exit 1
           fi
           echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
