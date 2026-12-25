@@ -209,7 +209,8 @@
       "method": "mass_effect.update.chain.check",
       "permissions": [
         "read_game_directory",
-        "network_access"
+        "network_access",
+        "use_stored_credentials"
       ]
     },
     {
