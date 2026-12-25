@@ -1412,24 +1412,31 @@ fn compact_update_check(check: &UpdateCheck) -> serde_json::Value {
 /// for an explicit second-step apply action. No files are modified here.
 pub fn check_classic_lmp_update(
     root: &Path,
-    source_moddesc: Option<&Path>,
+    manual_update_code: Option<u32>,
 ) -> Result<serde_json::Value, String> {
     let metadata = read_classic_mod_metadata(root)?;
     let ferrum_metadata = read_ferrum_lmp_install_metadata(root)?;
     let installed_version = ferrum_metadata.as_ref().and_then(|value| value.mod_version.clone())
         .or_else(|| metadata.mod_version.clone())
-        .ok_or("installed LMP version could not be identified from Ferrum metadata or the deployed ModDesc")?;
-    let mut update_code = ferrum_metadata.as_ref().and_then(|value| value.update_code)
-        .or(metadata.update_code);
-    if update_code.is_none() {
-        if let Some(source_moddesc) = source_moddesc {
-            update_code = Some(read_classic_update_code_from_moddesc(source_moddesc)?);
-        }
+        .ok_or("installed LMP version could not be identified from Ferrum metadata or deployed _metacmm.txt")?;
+    if manual_update_code == Some(0) {
+        return Err("classic ME3Tweaks UpdateCode must be a positive integer".into());
     }
-    let update_code = update_code.ok_or(
-        "the classic ME3Tweaks update code is not stored for this LMP installation. Select the original LMP ModDesc.ini from the combined archive or ME3Tweaks library, then check again."
-    )?;
+    let update_code = ferrum_metadata.as_ref().and_then(|value| value.update_code)
+        .or(metadata.update_code)
+        .or(manual_update_code)
+        .ok_or("this deployed LMP installation has no stored classic update code. The deployed _metacmm.txt does not contain it; enter the numeric [Updates] UpdateCode once. Do not enter Nexus mod ID 2009.")?;
     let check = check_update(root, &installed_version, update_code, false)?;
+    // Persist a manually supplied code only after the upstream check succeeds.
+    if manual_update_code.is_some() && ferrum_metadata.as_ref().and_then(|value| value.update_code).is_none() {
+        write_ferrum_lmp_install_metadata(root, &FerrumLmpInstallMetadata {
+            schema_version: 1,
+            update_code: Some(update_code),
+            mod_name: ferrum_metadata.as_ref().and_then(|value| value.mod_name.clone()).or(metadata.mod_name.clone()),
+            mod_version: Some(installed_version.clone()),
+            archive_sha256: ferrum_metadata.as_ref().and_then(|value| value.archive_sha256.clone()),
+        })?;
+    }
     if check.status == "update_available" {
         store_pending_classic_update(root, &check)?;
     } else {
