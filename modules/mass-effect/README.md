@@ -59,9 +59,9 @@ The Project Milan Launcher integration is updated independently from both LMP an
 
 ## Nexus file-chain reference
 
-Ferrum also synchronises a credential-free catalogue of Nexus LMP file groups and version positions using the Nexus Mods API v3. The scheduled workflow requires the repository Actions secret `NEXUS_API_KEY` and opens a pull request when catalogue metadata changes. The catalogue preserves the confirmed initial sequence `14807 -> 14988`.
+Ferrum retains a credential-free catalogue format for Nexus LMP file-group and version-position metadata. The synchronisation script is maintainer-only and runs locally; the scheduled GitHub Actions workflow has been removed. It refuses to run unless the maintainer explicitly sets `NEXUS_CATALOGUE_REHOSTING_APPROVED=true`, and that flag must only be used after written Nexus Mods permission to republish this metadata. The developer's personal API key is supplied through a local hidden environment variable and is not stored in GitHub Actions or the repository. API requests identify Ferrum consistently, are paced, are size-limited and do not automatically retry rate-limit responses. The catalogue preserves the confirmed initial sequence `14807 -> 14988`.
 
-This Nexus view is a **manual recovery/reference path**, not the official LMP Delta updater. Nexus file order does not prove that an archive is a binary delta. Nexus archives are not automatically extracted or applied by this path. Free-account downloads may require the short-lived `key` and `expires` values from the website's Download with Manager flow; Ferrum does not fabricate those tokens.
+This Nexus view is a **manual recovery/reference path**, not the official LMP Delta updater. Nexus file order does not prove that an archive is a binary delta. Nexus archives are not automatically extracted or applied by this path. Free-account downloads may require the short-lived `key` and `expires` values from the website's Download with Manager flow; Ferrum does not fabricate those tokens. Until Nexus grants written permission for metadata republication, leave the synchronisation script unused and rely on the manually confirmed file references.
 
 ## Linux Steam discovery
 
