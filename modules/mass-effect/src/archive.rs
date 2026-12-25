@@ -1976,10 +1976,14 @@ mod tests {
         let imported = repack_project_milan_with_updated_library(&original, &source, &rebuilt).unwrap();
         let imported_path = PathBuf::from(&imported.stored_path);
         let preview = inspect_project_milan_mod_archive(&imported_path).unwrap();
-        assert!(preview.launcher_mod_found);
-        assert!(preview.milan_delta_manifest_found);
-        assert!(preview.slash_manifest_found);
+        assert_eq!(preview.mod_name, "Legendary Edition Multiplayer");
+        assert_eq!(preview.mod_version.as_deref(), Some("1.1"));
+        assert!(!preview.files.is_empty());
+        assert!(preview.files.iter().any(|file| file.source_path.ends_with("ProjectMilan/new.pcc")));
 
+        // Import validates the combined LMP, companion Launcher, MilanDelta
+        // and slash components together. The dedicated launcher planner then
+        // verifies the companion content independently.
         let launcher = inspect_project_milan_launcher_mod_archive(&imported_path).unwrap();
         assert_eq!(launcher.mod_name, "Project Milan Launcher");
         assert_eq!(launcher.files.len(), 1);
