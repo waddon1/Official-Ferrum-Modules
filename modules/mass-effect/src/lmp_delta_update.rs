@@ -308,7 +308,7 @@ fn validate_hash(value: &str, label: &str) -> Result<(), String> {
 
 fn sha256_reader(reader: &mut impl Read) -> Result<String, String> {
     let mut hasher = Sha256::new();
-    let mut buffer = [0u8; DOWNLOAD_BUFFER_BYTES];
+    let mut buffer = vec![0u8; DOWNLOAD_BUFFER_BYTES];
     loop {
         let count = reader.read(&mut buffer).map_err(|error| format!("cannot hash data: {error}"))?;
         if count == 0 { break; }
@@ -568,7 +568,7 @@ fn download_to_file(client: &Client, url: &str, path: &Path, expected_size: u64,
         .map_err(|error| format!("cannot create temporary LMP update download: {error}"))?;
     let mut hasher = Sha256::new();
     let mut written = 0u64;
-    let mut buffer = [0u8; DOWNLOAD_BUFFER_BYTES];
+    let mut buffer = vec![0u8; DOWNLOAD_BUFFER_BYTES];
     let result = (|| -> Result<(), String> {
         loop {
             let count = response.read(&mut buffer)
@@ -658,7 +658,7 @@ fn download_delta_archive(delta: &OnlineDelta) -> Result<PathBuf, String> {
         let mut hasher = Sha256::new();
         let mut total = 0u64;
         let result = (|| -> Result<(), String> {
-            let mut buffer = [0u8; DOWNLOAD_BUFFER_BYTES];
+            let mut buffer = vec![0u8; DOWNLOAD_BUFFER_BYTES];
             for part in &part_paths {
                 let mut input = File::open(part)
                     .map_err(|error| format!("cannot open verified LMP update part: {error}"))?;
@@ -1110,7 +1110,7 @@ fn apply_tfc_build(
         .map_err(|error| format!("cannot create TFC build output: {error}"))?;
     let mut offset = 4usize;
     let mut output_size = 0u64;
-    let mut buffer = [0u8; DOWNLOAD_BUFFER_BYTES];
+    let mut buffer = vec![0u8; DOWNLOAD_BUFFER_BYTES];
     for _ in 0..count {
         let kind = range_table[offset];
         let source_index = i32::from_le_bytes(range_table[offset + 1..offset + 5].try_into().unwrap());

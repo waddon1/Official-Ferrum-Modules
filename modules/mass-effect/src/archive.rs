@@ -656,7 +656,7 @@ pub fn import(path: &Path) -> Result<PackageImport, String> {
         .map_err(|e| format!("cannot create temporary archive import: {e}"))?;
     let mut hasher = Sha256::new();
     let mut copied = 0u64;
-    let mut buffer = [0u8; 1024 * 1024];
+    let mut buffer = vec![0u8; 1024 * 1024];
     let copy_result = (|| -> Result<(), String> {
         loop {
             let count = input.read(&mut buffer).map_err(|e| format!("cannot read source archive: {e}"))?;
@@ -707,7 +707,7 @@ pub fn import(path: &Path) -> Result<PackageImport, String> {
         }
         let mut cached = File::open(&stored_path).map_err(|e| format!("cannot read cached archive: {e}"))?;
         let mut cached_hash = Sha256::new();
-        let mut cache_buffer = [0u8; 1024 * 1024];
+        let mut cache_buffer = vec![0u8; 1024 * 1024];
         loop {
             let count = cached.read(&mut cache_buffer).map_err(|e| format!("cannot verify cached archive: {e}"))?;
             if count == 0 { break; }
