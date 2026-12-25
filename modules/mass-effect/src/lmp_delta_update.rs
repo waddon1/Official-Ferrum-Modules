@@ -422,7 +422,7 @@ fn build_client() -> Result<Client, String> {
 fn find_direct_stable_delta<'a>(online: &'a OnlineManifest, installed: &str) -> Option<&'a OnlineDelta> {
     online.updates.iter().find(|delta| {
         !delta.playtest
-            && delta.format_version <= LMP_UPDATE_FORMAT_VERSION
+            && delta.format_version == LMP_UPDATE_FORMAT_VERSION
             && versions_equal(&delta.from_version, installed)
             && versions_equal(&delta.to_version, &online.latest_version)
             && !delta.parts.is_empty()
@@ -893,6 +893,16 @@ fn validate_update_manifest(manifest: &UpdateManifest) -> Result<(), String> {
             }
         }
     }
+    for final_file in &manifest.final_files {
+        if !manifest.operations.iter().any(|operation| path_key(&operation.path) == path_key(&final_file.path)) {
+            let source = manifest.source_files.iter()
+                .find(|file| path_key(&file.path) == path_key(&final_file.path))
+                .ok_or_else(|| format!("unchanged final file {} is absent from sourcefiles", final_file.path))?;
+            if source.size != final_file.size || !source.sha256.eq_ignore_ascii_case(&final_file.sha256) {
+                return Err(format!("unchanged file {} has different source and final metadata but no operation", final_file.path));
+            }
+        }
+    }
     for directory in &manifest.directories {
         validate_manifest_path(directory)?;
     }
@@ -1016,13 +1026,60 @@ fn write_payload_to_file(
     reader: &BundleReader,
     payload: &UpdatePayload,
     destination: &Path,
+    expected_size: u64,
 ) -> Result<(), String> {
+    if payload.length != expected_size {
+        return Err(format!("write payload size {} does not match final file size {expected_size}", payload.length));
+    }
     let mut input = reader.open_payload(payload)?;
     let mut output = OpenOptions::new().write(true).create_new(true).open(destination)
         .map_err(|error| format!("cannot create LMP update output {}: {error}", destination.display()))?;
-    io::copy(&mut input, &mut output)
+    let written = io::copy(&mut input, &mut output)
         .map_err(|error| format!("cannot write LMP update output {}: {error}", destination.display()))?;
+    if written != expected_size {
+        return Err(format!("write operation produced {written} bytes; expected {expected_size}"));
+    }
     output.sync_all().map_err(|error| format!("cannot flush LMP update output: {error}"))?;
+    Ok(())
+}
+
+struct SizeLimitedWriter<W> {
+    inner: W,
+    limit: u64,
+    written: u64,
+}
+
+impl<W> SizeLimitedWriter<W> {
+    fn new(inner: W, limit: u64) -> Self {
+        Self { inner, limit, written: 0 }
+    }
+
+    fn finish(self) -> (W, u64) {
+        (self.inner, self.written)
+    }
+}
+
+impl<W: Write> Write for SizeLimitedWriter<W> {
+    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+        let remaining = self.limit.saturating_sub(self.written);
+        if buffer.len() as u64 > remaining {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "LMP Delta output exceeded its declared final size"));
+        }
+        let written = self.inner.write(buffer)?;
+        self.written = self.written.checked_add(written as u64)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "LMP Delta output size overflow"))?;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+fn verify_expected_final_size(expected: u64, actual: u64) -> Result<(), String> {
+    if expected != actual {
+        return Err(format!("LMP Delta final size mismatch: official feed declares {expected} bytes, reconstructed library contains {actual} bytes"));
+    }
     Ok(())
 }
 
@@ -1031,6 +1088,7 @@ fn apply_tfc_build(
     operation: &UpdateOperation,
     destination: &Path,
     source_root: &Path,
+    expected_size: u64,
 ) -> Result<(), String> {
     let ranges = operation.ranges.as_ref().ok_or("tfcbuild operation has no ranges")?;
     let range_table = reader.read_payload_limited(ranges, MAX_RANGE_TABLE_BYTES)?;
@@ -1051,6 +1109,7 @@ fn apply_tfc_build(
     let mut output = OpenOptions::new().write(true).create_new(true).open(destination)
         .map_err(|error| format!("cannot create TFC build output: {error}"))?;
     let mut offset = 4usize;
+    let mut output_size = 0u64;
     let mut buffer = [0u8; DOWNLOAD_BUFFER_BYTES];
     for _ in 0..count {
         let kind = range_table[offset];
@@ -1085,9 +1144,16 @@ fn apply_tfc_build(
             let count = source.read(&mut buffer[..amount])
                 .map_err(|error| format!("cannot read TFC range: {error}"))?;
             if count == 0 { return Err("TFC range ended before its declared length".into()); }
+            output_size = output_size.checked_add(count as u64).ok_or("TFC output size overflow")?;
+            if output_size > expected_size {
+                return Err(format!("TFC build output exceeded its declared final size of {expected_size} bytes"));
+            }
             output.write_all(&buffer[..count]).map_err(|error| format!("cannot write TFC build output: {error}"))?;
             remaining -= count as u64;
         }
+    }
+    if output_size != expected_size {
+        return Err(format!("TFC build output size mismatch: expected {expected_size}, found {output_size}"));
     }
     output.sync_all().map_err(|error| format!("cannot flush TFC build output: {error}"))?;
     Ok(())
@@ -1116,26 +1182,37 @@ fn strip_lecl(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
 fn apply_operation<C: MilanPackageCodec>(
     reader: &BundleReader,
     operation: &UpdateOperation,
+    expected_size: u64,
     source_root: &Path,
     staging_root: &Path,
     codec: &C,
 ) -> Result<(), String> {
     let destination = safe_output_path(staging_root, &operation.path)?;
     match operation.op.as_str() {
-        "write" => write_payload_to_file(reader, operation.payload.as_ref().ok_or("write operation has no payload")?, &destination)?,
+        "write" => write_payload_to_file(reader, operation.payload.as_ref().ok_or("write operation has no payload")?, &destination, expected_size)?,
         "copy" => {
             let source = safe_existing_path(source_root, operation.source.as_deref().ok_or("copy operation has no source")?)?;
+            let source_size = fs::metadata(&source)
+                .map_err(|error| format!("cannot inspect LMP copy source: {error}"))?.len();
+            if source_size != expected_size {
+                return Err(format!("copy source is {source_size} bytes; final inventory expects {expected_size}"));
+            }
             fs::copy(&source, &destination).map_err(|error| format!("cannot copy LMP update source: {error}"))?;
         }
         "rawdelta" => {
             let source_path = safe_existing_path(source_root, operation.source.as_deref().ok_or("rawdelta has no source")?)?;
             let mut source = File::open(&source_path).map_err(|error| format!("cannot open raw delta source: {error}"))?;
             let mut patch = reader.open_payload(operation.payload.as_ref().ok_or("rawdelta has no payload")?)?;
-            let mut output = OpenOptions::new().write(true).create_new(true).open(&destination)
+            let output_file = OpenOptions::new().write(true).create_new(true).open(&destination)
                 .map_err(|error| format!("cannot create raw delta output: {error}"))?;
+            let mut output = SizeLimitedWriter::new(output_file, expected_size);
             crate::jpatch::apply_jpatch(&mut source, &mut patch, &mut output)
                 .map_err(|error| format!("JPatch failed for {}: {error}", operation.path))?;
-            output.sync_all().map_err(|error| format!("cannot flush raw delta output: {error}"))?;
+            let (output_file, written) = output.finish();
+            if written != expected_size {
+                return Err(format!("raw delta produced {written} bytes; expected {expected_size}"));
+            }
+            output_file.sync_all().map_err(|error| format!("cannot flush raw delta output: {error}"))?;
         }
         "pkgdelta" => {
             let source_relative = operation.source.as_deref().ok_or("pkgdelta has no source")?;
@@ -1186,12 +1263,15 @@ fn apply_operation<C: MilanPackageCodec>(
                 return Err(format!("LEC package serializer returned an empty file for {}", operation.path));
             }
             let serialized = strip_lecl(serialized)?;
+            if serialized.len() as u64 != expected_size {
+                return Err(format!("package delta produced {} bytes; expected {expected_size}", serialized.len()));
+            }
             let mut output = OpenOptions::new().write(true).create_new(true).open(&destination)
                 .map_err(|error| format!("cannot create serialized package delta output: {error}"))?;
             output.write_all(&serialized).map_err(|error| format!("cannot write serialized package delta output: {error}"))?;
             output.sync_all().map_err(|error| format!("cannot flush serialized package delta output: {error}"))?;
         }
-        "tfcbuild" => apply_tfc_build(reader, operation, &destination, source_root)?,
+        "tfcbuild" => apply_tfc_build(reader, operation, &destination, source_root, expected_size)?,
         unknown => return Err(format!("unsupported LMP Delta operation: {unknown}")),
     }
     Ok(())
@@ -1240,7 +1320,7 @@ pub fn build_staged_library_update<C: MilanPackageCodec>(
     }
 
     let built = build_update_from_components(
-        &source_root, staging_root, &components, codec, archive_sha256.clone(),
+        &source_root, staging_root, &components, codec, archive_sha256.clone(), None,
     );
     let _ = fs::remove_dir_all(&workspace);
     built
@@ -1252,6 +1332,7 @@ fn build_update_from_components<C: MilanPackageCodec>(
     components: &UpdateBundleFiles,
     codec: &C,
     archive_sha256: String,
+    expected_final_size: Option<u64>,
 ) -> Result<LmpDeltaBuildResult, String> {
     let manifest = &components.manifest;
     let current = crate::update::read_classic_mod_metadata(source_root)?;
@@ -1312,7 +1393,9 @@ fn build_update_from_components<C: MilanPackageCodec>(
         if !final_files.contains_key(&path_key(&operation.path)) {
             return Err(format!("LMP Delta operation output is not in finalfiles: {}", operation.path));
         }
-        apply_operation(&bundle, operation, source_root, staging_root, codec)
+        let expected = final_files.get(&path_key(&operation.path))
+            .ok_or_else(|| format!("LMP Delta operation output is not in finalfiles: {}", operation.path))?;
+        apply_operation(&bundle, operation, expected.size, source_root, staging_root, codec)
             .map_err(|error| format!("LMP Delta operation for {} failed: {error}", operation.path))?;
     }
 
@@ -1329,6 +1412,9 @@ fn build_update_from_components<C: MilanPackageCodec>(
         total_output = total_output.checked_add(size).ok_or("LMP Delta final output size overflow")?;
     }
 
+    if let Some(expected_size) = expected_final_size {
+        verify_expected_final_size(expected_size, total_output)?;
+    }
     let updated = crate::update::read_classic_mod_metadata(staging_root)?;
     if !updated.mod_name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&manifest.mod_name)) {
         return Err("updated LMP ModDesc no longer identifies the expected mod".into());
@@ -1417,8 +1503,21 @@ pub fn update_library_to_staging<C: MilanPackageCodec>(
         let _ = fs::remove_dir_all(&workspace);
         return Err("downloaded LMP Delta bundle size does not match the online update service".into());
     }
+    if !online.mod_developer.trim().is_empty()
+        && !components.manifest.mod_developer.trim().is_empty()
+        && !online.mod_developer.eq_ignore_ascii_case(&components.manifest.mod_developer) {
+        let _ = fs::remove_dir_all(&workspace);
+        return Err("LMP Delta developer does not match the official online update manifest".into());
+    }
+    let manifest_final_size = components.manifest.final_files.iter().try_fold(0u64, |total, file| {
+        total.checked_add(file.size).ok_or("LMP Delta final inventory size overflow")
+    })?;
+    if let Err(error) = verify_expected_final_size(delta.final_size, manifest_final_size) {
+        let _ = fs::remove_dir_all(&workspace);
+        return Err(error);
+    }
     let result = build_update_from_components(
-        library_root, staging_root, &components, codec, delta.sha256.clone(),
+        library_root, staging_root, &components, codec, delta.sha256.clone(), Some(delta.final_size),
     );
     let _ = fs::remove_dir_all(&workspace);
     result
@@ -1461,12 +1560,125 @@ mod tests {
     }
 
     #[test]
+    fn official_final_size_is_enforced() {
+        assert!(verify_expected_final_size(100, 100).is_ok());
+        assert!(verify_expected_final_size(100, 99).is_err());
+        assert!(verify_expected_final_size(99, 100).is_err());
+    }
+
+    #[test]
+    fn lmpd_header_binds_manifest_and_payload_hashes() {
+        let manifest_bytes = br#"{"formatversion":2,"game":"LMP"}"#;
+        let payload = b"delta payload";
+        let mut bundle_bytes = Vec::from(&b"LMPD"[..]);
+        bundle_bytes.push(2);
+        bundle_bytes.extend_from_slice(&Sha256::digest(manifest_bytes));
+        bundle_bytes.extend_from_slice(payload);
+
+        let root = std::env::temp_dir().join(format!("ferrum-lmpd-header-{}-{}", std::process::id(),
+            DELTA_WORKSPACE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        fs::write(&root, &bundle_bytes).unwrap();
+        let manifest = UpdateManifest {
+            format_version: 2,
+            game: "LMP".into(),
+            mod_name: "Legendary Edition Multiplayer".into(),
+            mod_developer: String::new(),
+            from_version: "1.0".into(),
+            to_version: "1.1".into(),
+            bundle_length: bundle_bytes.len() as u64,
+            source_files: vec![UpdateFileEntry { path:"ModDesc.ini".into(),size:1,sha256:"a".repeat(64) }],
+            final_files: vec![UpdateFileEntry { path:"ModDesc.ini".into(),size:1,sha256:"a".repeat(64) }],
+            directories: vec![],
+            operations: vec![UpdateOperation {
+                op:"write".into(),path:"ModDesc.ini".into(),source:None,sources:vec![],
+                payload:Some(UpdatePayload { offset:BUNDLE_HEADER_SIZE,length:payload.len() as u64,sha256:format!("{:x}",Sha256::digest(payload)) }),
+                ranges:None,decompressed_source_sha256:None,decompressed_dest_sha256:None
+            }]
+        };
+        let reader = BundleReader { path:root.clone(),length:bundle_bytes.len() as u64 };
+        assert!(verify_bundle_header(&reader,manifest_bytes,&manifest).is_ok());
+        assert!(reader.verify_payloads(&manifest).is_ok());
+        assert!(verify_bundle_header(&reader,b"different manifest",&manifest).is_err());
+
+        fs::remove_file(&root).unwrap();
+    }
+
+    #[test]
+    fn tfcbuild_reconstructs_ranges_and_enforces_declared_output_size() {
+        let temp = std::env::temp_dir().join(format!("ferrum-lmpd-tfc-{}-{}", std::process::id(),
+            DELTA_WORKSPACE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        fs::create_dir(&temp).unwrap();
+        let source_root = temp.join("source");
+        fs::create_dir(&source_root).unwrap();
+        fs::write(source_root.join("old.tfc"), b"ABCDEF").unwrap();
+
+        let range_payload_offset = BUNDLE_HEADER_SIZE;
+        let data_payload_offset = range_payload_offset + 46;
+        let mut ranges = Vec::new();
+        ranges.extend_from_slice(&2i32.to_le_bytes());
+        // kind 0: bytes 1..3 from source 0 ("BC")
+        ranges.push(0);
+        ranges.extend_from_slice(&0i32.to_le_bytes());
+        ranges.extend_from_slice(&1i64.to_le_bytes());
+        ranges.extend_from_slice(&2i64.to_le_bytes());
+        // kind 1: bytes 1..3 from data payload ("XY")
+        ranges.push(1);
+        ranges.extend_from_slice(&(-1i32).to_le_bytes());
+        ranges.extend_from_slice(&1i64.to_le_bytes());
+        ranges.extend_from_slice(&2i64.to_le_bytes());
+        let data = b"WXYZ";
+        let mut bundle_bytes = vec![0u8; BUNDLE_HEADER_SIZE as usize];
+        bundle_bytes.extend_from_slice(&ranges);
+        bundle_bytes.extend_from_slice(data);
+        let bundle_path = temp.join("bundle.bin");
+        fs::write(&bundle_path,&bundle_bytes).unwrap();
+
+        let operation = UpdateOperation {
+            op:"tfcbuild".into(),path:"new.tfc".into(),source:None,sources:vec!["old.tfc".into()],
+            payload:Some(UpdatePayload {offset:data_payload_offset,length:data.len() as u64,sha256:format!("{:x}",Sha256::digest(data))}),
+            ranges:Some(UpdatePayload {offset:range_payload_offset,length:ranges.len() as u64,sha256:format!("{:x}",Sha256::digest(&ranges))}),
+            decompressed_source_sha256:None,decompressed_dest_sha256:None,
+        };
+        let reader = BundleReader {path:bundle_path,length:bundle_bytes.len() as u64};
+        let output = temp.join("out.tfc");
+        apply_tfc_build(&reader,&operation,&output,&source_root,4).unwrap();
+        assert_eq!(fs::read(&output).unwrap(),b"BCXY");
+        let oversized = temp.join("oversized.tfc");
+        assert!(apply_tfc_build(&reader,&operation,&oversized,&source_root,3).is_err());
+        let _ = fs::remove_dir_all(&temp);
+    }
+
+    #[test]
     fn payload_ranges_must_be_inside_bundle_after_header() {
         let valid = UpdatePayload { offset: 37, length: 10, sha256: "a".repeat(64) };
         assert!(validate_payload_range(&valid, 47).is_ok());
         assert!(validate_payload_range(&valid, 46).is_err());
         let header = UpdatePayload { offset: 0, length: 1, sha256: "a".repeat(64) };
         assert!(validate_payload_range(&header, 47).is_err());
+    }
+
+    #[test]
+    fn unsupported_delta_format_falls_back_to_full_release() {
+        let online = OnlineManifest {
+            schema_version: 1,
+            mod_name: "Legendary Edition Multiplayer".into(),
+            mod_developer: String::new(),
+            latest_version: "1.1".into(),
+            changelog: String::new(),
+            changelog_url: String::new(),
+            full_release_url: "https://example.invalid/full".into(),
+            updates: vec![OnlineDelta {
+                from_version:"1.0".into(), to_version:"1.1".into(), format_version:1,
+                playtest:false, size:10, sha256:"a".repeat(64), bundle_size:37,
+                final_size:100, parts:vec![OnlineDeltaPart {
+                    size:10,sha256:"b".repeat(64),urls:vec!["https://example.invalid/delta".into()]
+                }]
+            }]
+        };
+        let (selected, check) = select_update(&online,"1.0").unwrap();
+        assert!(selected.is_none());
+        assert_eq!(check.status,"full_release_required");
+        assert!(!check.delta_available);
     }
 
     #[test]
