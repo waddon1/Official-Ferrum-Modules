@@ -10,9 +10,9 @@
 //! - write/copy/rawdelta/pkgdelta/tfcbuild operations are supported
 //! - every produced file is checked against the final inventory
 //!
-//! The updater deliberately works on the Mod Manager library copy, not the
-//! deployed game directory. After a successful library update, Ferrum must
-//! rebuild/redeploy the game installation from that updated source.
+//! The updater can operate directly on a selected deployed LMP directory.
+//! The user-selected starting version selects the official delta; source and
+//! final inventories are still verified before the staged tree is published.
 
 use crate::installer::MilanPackageCodec;
 use reqwest::blocking::{Client, Response};
