@@ -1030,8 +1030,11 @@ mod tests {
             && node["id"] == "lmp-update-steps"
             && node["key"] == "check-updates"
             && node["collection"] == "steps"
-            && node["secondary_fields"][2] == "nexus_url"
-            && node.get("row_action").is_none()));
+            && node["secondary_fields"][2] == "category_name"
+            && node["row_action"]["method"] == "mass_effect.nexus.file.download"
+            && node["row_action"]["params"]["file_id"]["$item"] == "file_id"
+            && node["row_action"]["params"]["file_name"]["$item"] == "file_name"
+            && node["row_action"]["params"]["expected_size"]["$item"] == "size_in_bytes"));
         let install_nodes = contribution["screens"][1]["nodes"][0]["children"].as_array().unwrap();
         assert_eq!(contribution["screens"][1]["nodes"][0]["type"], "group");
         assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));
