@@ -540,75 +540,23 @@ pub fn execute_project_milan_update(
     Ok(result)
 }
 
-fn get_or_extract_lmp_source_library(
-    metadata: &crate::update::FerrumLmpInstallMetadata,
-) -> Result<(PathBuf, PathBuf), String> {
-    let archive_hash = metadata.archive_sha256.as_deref()
-        .ok_or("this LMP installation has no Ferrum source-package record; import and reinstall it with Ferrum before automatic Delta updates")?;
-    let archive = crate::archive::resolve_imported_package(archive_hash)?;
-    let library_root = crate::archive::source_library_cache_path(archive_hash)?;
-    match fs::symlink_metadata(&library_root) {
-        Ok(info) if info.file_type().is_symlink() || !info.is_dir() => return Err("Ferrum LMP source library cache path is not a real directory".into()),
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(library_root.parent().ok_or("LMP source library cache has no parent")?)
-                .map_err(|error| format!("cannot create Ferrum LMP source library cache: {error}"))?;
-            crate::archive::extract_project_milan_library(&archive, &library_root)?;
-        }
-        Err(error) => return Err(format!("cannot inspect Ferrum LMP source library: {error}")),
-    }
-    let cached = crate::update::read_classic_mod_metadata(&library_root)?;
-    if let Some(expected) = metadata.mod_name.as_deref() {
-        if !cached.mod_name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(expected)) {
-            return Err("Ferrum LMP source library name does not match installed LMP metadata".into());
-        }
-    }
-    if let (Some(expected), Some(actual)) = (metadata.mod_version.as_deref(), cached.mod_version.as_deref()) {
-        if !compare_lmp_versions(expected, actual).is_eq() {
-            return Err(format!("Ferrum source library is at {actual}, but installed LMP is at {expected}; source and game versions do not match"));
-        }
-    }
-    Ok((archive, library_root))
-}
-
 pub fn check_project_milan_delta_update(
     installation_root: &Path,
+    installed_version: &str,
 ) -> Result<crate::lmp_delta_update::LmpDeltaUpdateCheck, String> {
-    let (root, inspection) = canonical_existing_lmp_root(installation_root)?;
-    let metadata = crate::update::read_ferrum_lmp_install_metadata(&root)?
-        .ok_or("this LMP installation was not installed by Ferrum; import and reinstall it once to enable automatic .lmpdelta updates")?;
-    let (_, library_root) = get_or_extract_lmp_source_library(&metadata)?;
-    let source = crate::update::read_classic_mod_metadata(&library_root)?;
-    let game_version = inspection.version.as_deref()
-        .ok_or("installed LMP release version could not be established; automatic Delta update is unsafe")?;
-    let source_version = source.mod_version.as_deref()
-        .ok_or("Ferrum source Mod Manager library has no release version; automatic Delta update is unsafe")?;
-    if !compare_lmp_versions(game_version, source_version).is_eq() {
-        return Err(format!("LMP game version {game_version} differs from Ferrum source library version {source_version}; automatic Delta updates are blocked"));
-    }
-    crate::lmp_delta_update::check_library_update(&library_root)
+    let (root, _) = canonical_existing_lmp_root(installation_root)?;
+    crate::lmp_delta_update::check_installation_update_for_version(&root, installed_version)
 }
 
 pub fn execute_project_milan_delta_update(
     installation_root: &Path,
+    installed_version: &str,
     game_root: &Path,
-    backup_root: Option<&Path>,
 ) -> Result<serde_json::Value, String> {
     let (installation_root, installed) = canonical_existing_lmp_root(installation_root)?;
-    let metadata = crate::update::read_ferrum_lmp_install_metadata(&installation_root)?
-        .ok_or("this LMP installation has no Ferrum-managed source package metadata; use the full-package update workflow")?;
-    let (original_archive, library_root) = get_or_extract_lmp_source_library(&metadata)?;
-    let game_version = installed.version.as_deref()
-        .ok_or("installed LMP release version could not be established; automatic Delta update is unsafe")?;
-    let source_metadata = crate::update::read_classic_mod_metadata(&library_root)?;
-    let source_version = source_metadata.mod_version.as_deref()
-        .ok_or("Ferrum source Mod Manager library has no release version; automatic Delta update is unsafe")?;
-    if !compare_lmp_versions(game_version, source_version).is_eq() {
-        return Err(format!("LMP game version {game_version} differs from Ferrum source library version {source_version}; automatic Delta update is blocked"));
-    }
-    let check = crate::lmp_delta_update::check_library_update(&library_root)?;
+    let check = crate::lmp_delta_update::check_installation_update_for_version(&installation_root, installed_version)?;
     if !check.delta_available {
-        return Err(format!("No direct official .lmpdelta is available for {} -> {}. Use the full-release workflow: {}", check.installed_version, check.latest_version, check.full_release_url));
+        return Err(format!("No direct official .lmpdelta is available for {} -> {}. Full release: {}", check.installed_version, check.latest_version, check.full_release_url));
     }
 
     let selection = crate::proton::discover_steam_proton()?;
@@ -627,25 +575,46 @@ pub fn execute_project_milan_delta_update(
         module_data.join("oodle-cache"), module_data.join("lmp-proton-compatdata"),
     )?;
 
-    let workspace = TemporaryWorkspace::create()?;
-    let updated_library = workspace.path().join("updated-library");
-    let delta = crate::lmp_delta_update::update_library_to_staging(&library_root, &updated_library, &codec)?;
-    if let Some(current) = installed.version.as_deref() {
-        if !compare_lmp_versions(&delta.updated_version, current).is_gt() {
-            return Err("official Delta target version is not newer than the installed game version".into());
+    let stage_root = allocate_update_sibling(&installation_root, "delta-stage")?;
+    let delta = match crate::lmp_delta_update::update_installation_to_staging(
+        &installation_root, installed_version, &stage_root, &codec,
+    ) {
+        Ok(result) => result,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&stage_root);
+            return Err(error);
         }
+    };
+    let staged = crate::inspect_lmp_install(&stage_root)?;
+    if staged.status == "not_lmp" || !staged.lmp_mod_found {
+        let _ = fs::remove_dir_all(&stage_root);
+        return Err("official LMP Delta output failed installation recognition; the original installation was left untouched".into());
     }
-    let rebuilt_package = workspace.path().join("updated-combined-package.zip");
-    let imported = crate::archive::repack_project_milan_with_updated_library(
-        &original_archive, &updated_library, &rebuilt_package,
-    )?;
-    let install = execute_project_milan_update(
-        Path::new(&imported.stored_path), game_root, backup_root, &installation_root,
-    )?;
+    if !staged.version.as_deref().is_some_and(|version| compare_lmp_versions(version, &delta.updated_version).is_eq()) {
+        let _ = fs::remove_dir_all(&stage_root);
+        return Err(format!("staged LMP version does not match official Delta target {}", delta.updated_version));
+    }
+    if !compare_lmp_versions(&delta.updated_version, installed_version).is_gt() {
+        let _ = fs::remove_dir_all(&stage_root);
+        return Err("official Delta target version is not newer than the selected installed version".into());
+    }
+
+    let rollback_root = allocate_update_sibling(&installation_root, "rollback")?;
+    fs::rename(&installation_root, &rollback_root)
+        .map_err(|error| format!("cannot move current LMP installation to rollback backup: {error}"))?;
+    if let Err(publish_error) = fs::rename(&stage_root, &installation_root) {
+        if let Err(restore_error) = fs::rename(&rollback_root, &installation_root) {
+            return Err(format!("publishing official LMP Delta failed ({publish_error}); restoring the previous installation also failed ({restore_error}); previous installation remains at {}", rollback_root.display()));
+        }
+        let _ = fs::remove_dir_all(&stage_root);
+        return Err(format!("publishing official LMP Delta failed; previous installation restored: {publish_error}"));
+    }
+
     Ok(serde_json::json!({
-        "status":install.status,
+        "status":"updated",
         "update_method":"official_me3tweaks_lmp_delta_v2",
-        "installed_version":check.installed_version,
+        "installed_version":installed.version,
+        "selected_installed_version":installed_version,
         "updated_version":delta.updated_version,
         "latest_version":check.latest_version,
         "delta_archive_sha256":delta.archive_sha256,
@@ -653,22 +622,12 @@ pub fn execute_project_milan_delta_update(
         "source_file_count":delta.source_file_count,
         "final_file_count":delta.final_file_count,
         "operation_count":delta.operation_count,
-        "new_package_sha256":imported.sha256,
-        "installation_root":install.installation_root,
-        "retained_backup":install.retained_backup,
-        "lmp_tracked_paths":install.lmp_tracked_paths,
-        "milanhost_version":install.milanhost_version,
-        "milanhost_tracked_paths":install.milanhost_tracked_paths,
-        "launcher_installation_root":install.launcher_installation_root,
-        "launcher_mod_version":install.launcher_mod_version,
-        "launcher_mod_warning":install.launcher_mod_warning,
-        "launcher_support_files":install.launcher_support_files,
-        "launcher_support_warning":install.launcher_support_warning,
-        "explanation":"Ferrum updated the source library using the official Delta, repacked the combined package, then rebuilt and replaced the LMP game installation. The prior game directory is retained as a rollback backup."
+        "installation_root":installation_root.display().to_string(),
+        "retained_backup":rollback_root.display().to_string(),
+        "milanhost_note":"The LMP Delta updates LMP files only. MilanHost remains independently managed and can be checked/updated separately.",
+        "explanation":"The official LMP Delta was applied directly to the selected installation. Source inventory, payloads and final files were verified before the staged update was published."
     }))
 }
-
-
 fn compare_milanhost_versions(left: &str, right: &str) -> std::cmp::Ordering {
     let parse = |value: &str| {
         value.split('.')

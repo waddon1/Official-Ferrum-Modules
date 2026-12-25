@@ -329,9 +329,13 @@ fn find_lmp_candidate_dirs(root: &Path) -> Result<Vec<PathBuf>, String> {
 /// Search a user-selected parent directory for standalone LMP installations.
 pub fn scan_lmp_installs(root: &Path) -> Result<Vec<LmpInspection>, String> {
     let mut results = Vec::new();
+    let mut seen_executables = BTreeSet::new();
     for candidate in find_lmp_candidate_dirs(root)? {
         if let Ok(inspection) = inspect_lmp_install(&candidate) {
-            if inspection.status != "not_lmp" { results.push(inspection); }
+            if inspection.status == "not_lmp" { continue; }
+            if let Some(identity) = lmp_executable_identity(&inspection) {
+                if seen_executables.insert(identity) { results.push(inspection); }
+            }
         }
     }
     Ok(results)
@@ -340,7 +344,8 @@ pub fn scan_lmp_installs(root: &Path) -> Result<Vec<LmpInspection>, String> {
 /// Detect LMP in Steam libraries, including non-standard sibling folders.
 /// Each common directory is scanned to a fixed depth and directory-count limit.
 pub fn discover_lmp_installs() -> Vec<LmpInstallCandidate> {
-    let mut seen = BTreeSet::new();
+    let mut seen_roots = BTreeSet::new();
+    let mut seen_executables = BTreeSet::new();
     let mut results = Vec::new();
     for game in discover_steam_installs() {
         let game_root = PathBuf::from(&game.game_root);
@@ -357,9 +362,13 @@ pub fn discover_lmp_installs() -> Vec<LmpInstallCandidate> {
         if let Ok(found) = find_lmp_candidate_dirs(&common) { candidates.extend(found); }
         for candidate in candidates {
             let Ok(canonical) = candidate.canonicalize() else { continue; };
-            if !canonical.is_dir() || !seen.insert(canonical.clone()) { continue; }
+            if !canonical.is_dir() || !seen_roots.insert(canonical.clone()) { continue; }
             let Ok(inspection) = inspect_lmp_install(&canonical) else { continue; };
             if inspection.status == "not_lmp" { continue; }
+            // The Steam game root and its nested Game/ME3 directory can both
+            // describe the same executable. Count the physical executable once.
+            let Some(executable_identity) = lmp_executable_identity(&inspection) else { continue; };
+            if !seen_executables.insert(executable_identity) { continue; }
             results.push(LmpInstallCandidate {
                 source: game.source.clone(),
                 steam_library: game.steam_library.clone(),
@@ -372,6 +381,22 @@ pub fn discover_lmp_installs() -> Vec<LmpInstallCandidate> {
     results
 }
 
+/// Resolve an installation identity from the actual executable, rather than
+/// the directory selected by a scanner. Enclosing game roots and nested
+/// Game/ME3 roots can otherwise report the same physical installation twice.
+fn lmp_executable_identity(inspection: &LmpInspection) -> Option<PathBuf> {
+    let relative = inspection.executable.as_deref()?;
+    Path::new(&inspection.root).join(relative).canonicalize().ok()
+}
+
+fn is_proton_prefix_or_user_data(path: &Path) -> bool {
+    path.components().filter_map(|component| match component {
+        std::path::Component::Normal(value) => Some(value.to_string_lossy().to_ascii_lowercase()),
+        _ => None,
+    }).any(|component| matches!(component.as_str(),
+        "compatdata" | "pfx" | "drive_c" | "documents" | "save" | "saves"))
+}
+
 /// Inspects a standalone Legendary Edition Multiplayer (LMP) directory.
 /// Recognition requires the 64-bit ME3 executable and a custom DLC whose
 /// ModDesc identifies it as Legendary Edition Multiplayer / Project Milan.
@@ -381,6 +406,20 @@ pub fn inspect_lmp_install(root: &Path) -> Result<LmpInspection, String> {
     let metadata = fs::symlink_metadata(&canonical).map_err(|e| format!("cannot inspect selected directory: {e}"))?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return Err("selected LMP installation must be a real directory".into());
+    }
+    // A Proton prefix's Documents/BioWare/.../Save/LMP tree is profile data,
+    // never a game installation. Reject these roots even if a broad parent
+    // scan or manual folder selection points into the prefix.
+    if is_proton_prefix_or_user_data(&canonical) {
+        return Ok(LmpInspection {
+            status: "not_lmp".into(),
+            root: canonical.display().to_string(),
+            version: None,
+            version_source: None,
+            lmp_mod_found: false,
+            executable: None,
+            explanation: "This path is inside Proton compatibility data or a save/profile directory, not an LMP game installation.".into(),
+        });
     }
 
     // Project Milan creates a standalone target and renames the executable
@@ -669,6 +708,38 @@ mod tests {
         assert_eq!(result.version.as_deref(), Some("1.0.36"));
         assert_eq!(result.executable.as_deref(), Some("Binaries/Win64/MassEffectMultiplayer.exe"));
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn proton_prefix_save_lmp_directory_is_not_an_installation() {
+        let root = env::temp_dir().join(format!("ferrum-me-proton-save-{}", std::process::id()))
+            .join("steamapps/compatdata/1328670/pfx/drive_c/users/steamuser/Documents/BioWare/Mass Effect Legendary Edition/Save/LMP");
+        let _ = fs::remove_dir_all(root.ancestors().nth(8).unwrap_or(&root));
+        fs::create_dir_all(root.join("Binaries/Win64")).unwrap();
+        fs::create_dir_all(root.join("BioGame/DLC/DLC_MOD_ProjectMilan")).unwrap();
+        fs::write(root.join("Binaries/Win64/MassEffectMultiplayer.exe"), b"not a real game").unwrap();
+        fs::write(root.join("BioGame/DLC/DLC_MOD_ProjectMilan/_metacmm.txt"),
+            "Legendary Edition Multiplayer\\n1.0.36\\n143\\n").unwrap();
+        let result = inspect_lmp_install(&root).unwrap();
+        assert_eq!(result.status, "not_lmp");
+        assert!(result.explanation.contains("Proton"));
+        let _ = fs::remove_dir_all(root.ancestors().nth(8).unwrap_or(&root));
+    }
+
+    #[test]
+    fn enclosing_and_nested_game_roots_share_one_executable_identity() {
+        let root = env::temp_dir().join(format!("ferrum-me-lmp-identity-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let nested = root.join("Game/ME3");
+        fs::create_dir_all(nested.join("Binaries/Win64")).unwrap();
+        fs::create_dir_all(nested.join("BioGame/DLC/DLC_MOD_ProjectMilan")).unwrap();
+        fs::write(nested.join("Binaries/Win64/MassEffect3.exe"), b"same executable").unwrap();
+        fs::write(nested.join("BioGame/DLC/DLC_MOD_ProjectMilan/_metacmm.txt"),
+            "Legendary Edition Multiplayer\\n1.0.36\\n143\\n").unwrap();
+        let outer = inspect_lmp_install(&root).unwrap();
+        let inner = inspect_lmp_install(&nested).unwrap();
+        assert_eq!(lmp_executable_identity(&outer), lmp_executable_identity(&inner));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

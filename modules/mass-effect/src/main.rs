@@ -219,26 +219,26 @@ fn dispatch(request: Request) -> Response {
                     "title": "LMP Updates",
                     "nodes": [
                         {"type":"group","id":"lmp-update-workflow","label":"LMP mod updates and manual fallback","children":[
-                            {"type":"text","id":"update-intro","text":"Check for LMP mod updates using the supported ME3Tweaks classic incremental updater. Ferrum verifies the manifest and current files, reuses matching files, downloads and verifies changed payloads, stages replacements, and keeps rollback copies. Review the file plan first, then explicitly apply it. The official .lmpdelta workflow is available below and is separate from the classic XML updater."},
+                            {"type":"text","id":"update-intro","text":"Check for classic ME3Tweaks incremental updates when a classic UpdateCode is available. Deployed LMP installations use _metacmm.txt for version detection and do not contain the original ModDesc.ini. Ferrum stores a manually entered numeric UpdateCode after a successful check, so it is needed only once for older installations. Review the file plan before applying. The official .lmpdelta and Nexus update-chain routes are separate."},
                             {"type":"folder_picker","id":"update-path","label":"LMP installation folder (optional)","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
-                            {"type":"file_picker","id":"classic-update-source-moddesc","label":"Original LMP ModDesc.ini (only needed for older installs without a stored update code)"},
-                            {"type":"action","id":"classic-update-check","label":"Check for LMP mod updates","action":{"method":"mass_effect.update.classic.check","params":{"path":{"$input":"update-path"},"source_moddesc_path":{"$input":"classic-update-source-moddesc"}}}},
+                            {"type":"text_input","id":"classic-update-code","label":"Classic ME3Tweaks UpdateCode (only required for older installs without a stored code)","placeholder":"Numeric [Updates] UpdateCode; not Nexus mod ID 2009"},
+                            {"type":"action","id":"classic-update-check","label":"Check classic LMP incremental updates","action":{"method":"mass_effect.update.classic.check","params":{"path":{"$input":"update-path"},"classic_update_code":{"$input":"classic-update-code"}}}},
                             {"type":"status","id":"classic-update-check-result","key":"classic-update-check"},
                             {"type":"data_list","id":"classic-update-file-plan","key":"classic-update-check","collection":"files","primary_field":"path","secondary_fields":["state","expected_size"]},
                             {"type":"action","id":"classic-update-apply","label":"Apply reviewed LMP mod update","action":{"method":"mass_effect.update.classic.apply","params":{"path":{"$input":"update-path"}}}},
                             {"type":"status","id":"classic-update-apply-result","key":"classic-update-apply"},
                             {"type":"group","id":"official-lmp-delta-workflow","label":"Official ME3Tweaks Delta update (automatic)","children":[
-                                {"type":"text","id":"lmp-delta-intro","text":"For Ferrum-managed LMP installations, check the official ME3Tweaks LMP update service. Ferrum applies the .lmpdelta to its separate source Mod Manager library, verifies every source/payload/final SHA-256, rebuilds the combined package and stages a complete replacement LMP game installation. The old game directory is retained as a rollback backup. MilanHost and Project Milan Launcher support are refreshed with the new package. Close the game before applying. Older installs without Ferrum's source-package record must use the full-package route once."},
-                                {"type":"action","id":"check-official-lmp-delta","label":"Check official LMP Delta updates","action":{"method":"mass_effect.lmp.update.delta.check","params":{"path":{"$input":"update-path"}}}},
+                                {"type":"text","id":"lmp-delta-intro","text":"Use the official ME3Tweaks LMP Delta updater directly against an existing installation. Select the LMP installation folder above and enter its currently installed version (for example 1.0.36). Ferrum downloads the matching official .lmpdelta, verifies every required source file and payload, builds a staged update, verifies the final inventory, and publishes it with rollback protection. No Ferrum source-package record or ModDesc.ini picker is required. The selected version chooses the Delta chain; file hashes remain authoritative. MilanHost is managed separately. Close the game before applying."},
+                                {"type":"text_input","id":"delta-installed-version","label":"Currently installed LMP version","placeholder":"e.g. 1.0.36"},
+                                {"type":"action","id":"check-official-lmp-delta","label":"Check official LMP Delta updates","action":{"method":"mass_effect.lmp.update.delta.check","params":{"path":{"$input":"update-path"},"installed_version":{"$input":"delta-installed-version"}}}},
                                 {"type":"status","id":"official-lmp-delta-check-result","key":"check-official-lmp-delta"},
                                 {"type":"data_list","id":"official-lmp-delta-details","key":"check-official-lmp-delta","collection":"updates","primary_field":"to_version","secondary_fields":["from_version","size","format_version"]},
-                                {"type":"folder_picker","id":"delta-update-game-root","label":"Original LE3 source game directory","placeholder":"Select the same Mass Effect Legendary Edition Game/ME3 directory used during LMP installation"},
-                                {"type":"folder_picker","id":"delta-update-backup-root","label":"Optional ME3Tweaks LE3 backup directory","placeholder":"Select the backup directory if used during installation"},
-                                {"type":"action","id":"apply-official-lmp-delta","label":"Apply Delta and update installed LMP","action":{"method":"mass_effect.lmp.update.delta.apply","params":{"path":{"$input":"update-path"},"game_root":{"$input":"delta-update-game-root"},"backup_root":{"$input":"delta-update-backup-root"}}}},
+                                {"type":"folder_picker","id":"delta-update-game-root","label":"Mass Effect Legendary Edition game directory","placeholder":"Select Game/ME3 from the same Steam installation"},
+                                {"type":"action","id":"apply-official-lmp-delta","label":"Apply official LMP Delta","action":{"method":"mass_effect.lmp.update.delta.apply","params":{"path":{"$input":"update-path"},"installed_version":{"$input":"delta-installed-version"},"game_root":{"$input":"delta-update-game-root"}}}},
                                 {"type":"status","id":"official-lmp-delta-apply-result","key":"apply-official-lmp-delta"}
                             ]},
                             {"type":"group","id":"full-package-lmp-update-workflow","label":"Full-package update (fallback)","children":[
-                                {"type":"text","id":"full-package-lmp-update-intro","text":"Use this when no direct official Delta is available or the installation predates Ferrum source-package tracking. Select the latest complete combined Project Milan package, not a .lmpdelta file. Ferrum preflights the inputs, builds a replacement beside the current LMP installation and retains the previous directory as a rollback backup."},
+                                {"type":"text","id":"full-package-lmp-update-intro","text":"Use this only when no direct official Delta is available for the selected starting version, or the selected installation does not match the Delta source inventory. Select the latest complete combined Project Milan package, not a .lmpdelta file. Ferrum preflights the inputs, builds a replacement beside the current LMP installation and retains the previous directory as a rollback backup."},
                                 {"type":"file_picker","id":"full-lmp-update-archive","label":"Latest full LMP package archive","placeholder":"Select the official complete .7z or .zip archive"},
                                 {"type":"folder_picker","id":"full-lmp-update-game-root","label":"Original LE3 source game directory","placeholder":"Select Game/ME3 from your Mass Effect Legendary Edition installation"},
                                 {"type":"folder_picker","id":"full-lmp-update-backup-root","label":"Optional ME3Tweaks backup directory","placeholder":"Select your backup if required to resolve original files"},
@@ -429,7 +429,10 @@ fn dispatch(request: Request) -> Response {
                 Ok(root) => root,
                 Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
-            match ferrum_mass_effect_module::install_executor::check_project_milan_delta_update(&root) {
+            let Some(installed_version) = request.params.get("installed_version").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Enter the currently installed LMP version");
+            };
+            match ferrum_mass_effect_module::install_executor::check_project_milan_delta_update(&root, installed_version) {
                 Ok(result) => {
                     let mut value = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
                     if let Some(object) = value.as_object_mut() {
@@ -460,47 +463,25 @@ fn dispatch(request: Request) -> Response {
                 Ok(root) => root,
                 Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
-            let Some(game_root) = request.params.get("game_root").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "Select the original LE3 source game directory first");
+            let Some(installed_version) = request.params.get("installed_version").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Enter the currently installed LMP version");
             };
-            let backup_root = request.params.get("backup_root").and_then(Value::as_str)
-                .filter(|path| !path.trim().is_empty()).map(Path::new);
+            let Some(game_root) = request.params.get("game_root").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select the Mass Effect Legendary Edition game directory first");
+            };
             match ferrum_mass_effect_module::install_executor::execute_project_milan_delta_update(
-                &root, Path::new(game_root), backup_root,
+                &root, installed_version, Path::new(game_root),
             ) {
                 Ok(mut value) => {
                     if let Some(object) = value.as_object_mut() {
                         let version = object.get("updated_version").cloned().unwrap_or(Value::Null);
-                        let lmp_paths = object.get("lmp_tracked_paths").cloned().unwrap_or_else(||json!([]));
-                        let milanhost_version = object.get("milanhost_version").cloned().unwrap_or(Value::Null);
-                        let milanhost_paths = object.get("milanhost_tracked_paths").cloned().unwrap_or_else(||json!([]));
-                        let launcher_root = object.get("launcher_installation_root").cloned().unwrap_or(Value::Null);
-                        let launcher_version = object.get("launcher_mod_version").cloned().unwrap_or(Value::Null);
-                        let launcher_paths = object.get("launcher_support_files").cloned().unwrap_or_else(||json!([]));
-                        let events = json!([
-                            {
-                                "component_id":"lmp",
-                                "installation_root":root.display().to_string(),
-                                "version":version,
-                                "source":"ferrum_official_lmp_delta_update",
-                                "tracked_paths":lmp_paths
-                            },
-                            {
-                                "component_id":"milanhost",
-                                "installation_root":root.display().to_string(),
-                                "version":milanhost_version,
-                                "source":"ferrum_official_lmp_delta_update",
-                                "tracked_paths":milanhost_paths
-                            },
-                            {
-                                "component_id":"milan-launcher",
-                                "installation_root":launcher_root,
-                                "version":launcher_version,
-                                "source":"ferrum_official_lmp_delta_update",
-                                "tracked_paths":launcher_paths
-                            }
-                        ]);
-                        object.insert("fme_installation_events".into(), events);
+                        object.insert("fme_installation_events".into(), json!([{
+                            "component_id":"lmp",
+                            "installation_root":root.display().to_string(),
+                            "version":version,
+                            "source":"ferrum_official_lmp_delta_v2",
+                            "tracked_paths":[]
+                        }]));
                     }
                     success(request.id, value)
                 }
@@ -597,10 +578,10 @@ fn dispatch(request: Request) -> Response {
                 Ok(root) => root,
                 Err(error) => return failure(request.id, "lmp_discovery_failed", error),
             };
-            let source_moddesc = request.params.get("source_moddesc_path")
-                .and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty())
-                .map(Path::new);
-            match ferrum_mass_effect_module::update::check_classic_lmp_update(&root, source_moddesc) {
+            let manual_update_code = request.params.get("classic_update_code")
+                .and_then(|value| value.as_u64().or_else(|| value.as_str()?.trim().parse::<u64>().ok()))
+                .and_then(|value| u32::try_from(value).ok());
+            match ferrum_mass_effect_module::update::check_classic_lmp_update(&root, manual_update_code) {
                 Ok(mut result) => {
                     if let Some(object) = result.as_object_mut() {
                         object.insert("root".into(), json!(root.display().to_string()));
@@ -987,14 +968,17 @@ mod tests {
         let update_nodes = contribution["screens"][2]["nodes"][0]["children"].as_array().unwrap();
         assert!(update_nodes.iter().any(|node| node["type"] == "folder_picker"
             && node["id"] == "update-path"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "file_picker"
-            && node["id"] == "classic-update-source-moddesc"));
+        assert!(update_nodes.iter().any(|node| node["type"] == "text_input"
+            && node["id"] == "classic-update-code"));
         let delta_nodes = update_nodes.iter()
             .find(|node| node["id"] == "official-lmp-delta-workflow")
             .and_then(|node| node["children"].as_array())
             .expect("official LMP Delta workflow must contain its actions");
+        assert!(delta_nodes.iter().any(|node| node["id"] == "delta-installed-version"
+            && node["type"] == "text_input"));
         assert!(delta_nodes.iter().any(|node| node["id"] == "check-official-lmp-delta"
-            && node["action"]["method"] == "mass_effect.lmp.update.delta.check"));
+            && node["action"]["method"] == "mass_effect.lmp.update.delta.check"
+            && node["action"]["params"]["installed_version"]["$input"] == "delta-installed-version"));
         assert!(delta_nodes.iter().any(|node| node["id"] == "apply-official-lmp-delta"
             && node["action"]["method"] == "mass_effect.lmp.update.delta.apply"));
         let full_package_nodes = update_nodes.iter()
@@ -1008,7 +992,7 @@ mod tests {
         assert!(update_nodes.iter().any(|node| node["id"] == "classic-update-check"
             && node["action"]["method"] == "mass_effect.update.classic.check"
             && node["action"]["params"]["path"]["$input"] == "update-path"
-            && node["action"]["params"]["source_moddesc_path"]["$input"] == "classic-update-source-moddesc"));
+            && node["action"]["params"]["classic_update_code"]["$input"] == "classic-update-code"));
         assert!(update_nodes.iter().any(|node| node["id"] == "classic-update-apply"
             && node["action"]["method"] == "mass_effect.update.classic.apply"
             && node["action"]["params"]["path"]["$input"] == "update-path"));
