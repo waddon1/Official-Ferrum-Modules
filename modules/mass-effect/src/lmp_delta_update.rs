@@ -526,22 +526,33 @@ fn select_update(online: &OnlineManifest, installed: &str) -> Result<(Option<Onl
 /// the supplied ME3Tweaks library-copy root (the folder containing ModDesc.ini).
 pub fn check_library_update(library_root: &Path) -> Result<LmpDeltaUpdateCheck, String> {
     let metadata = crate::update::read_classic_mod_metadata(library_root)?;
-    let name = metadata.mod_name.as_deref().ok_or("LMP ModDesc.ini has no ModName")?;
-    if !name.to_ascii_lowercase().contains("legendary edition multiplayer")
-        && !name.to_ascii_lowercase().contains("milan")
-        && !name.to_ascii_lowercase().starts_with("lmp")
+    let installed = metadata.mod_version.as_deref().ok_or("LMP installed version is unavailable; enter it manually")?;
+    check_installation_update_for_version(library_root, installed)
+}
+
+/// Checks the official service using a manually selected starting version.
+/// The selected installation identity is checked here; source hashes verify
+/// the actual installed files before any Delta is staged.
+pub fn check_installation_update_for_version(
+    installation_root: &Path,
+    installed_version: &str,
+) -> Result<LmpDeltaUpdateCheck, String> {
+    let version = installed_version.trim();
+    if version.is_empty() || version.len() > 64
+        || !version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
     {
-        return Err(format!("selected ModDesc belongs to {name}, not Legendary Edition Multiplayer"));
+        return Err("Enter a valid installed LMP version (for example, 1.0.36)".into());
     }
-    let installed = metadata.mod_version.as_deref().ok_or("LMP ModDesc.ini has no ModVer; cannot safely choose a binary delta")?;
+    let metadata = crate::update::read_classic_mod_metadata(installation_root)?;
+    let name = metadata.mod_name.as_deref().ok_or("selected folder has no LMP deployment metadata")?;
+    if !name.eq_ignore_ascii_case("Legendary Edition Multiplayer") {
+        return Err(format!("selected folder identifies {name}, not Legendary Edition Multiplayer"));
+    }
     let client = build_client()?;
     let online = fetch_online_manifest(&client)?;
-    let (_, check) = select_update(&online, installed)?;
+    let (_, check) = select_update(&online, version)?;
     if !online.mod_name.eq_ignore_ascii_case(name) {
-        return Err(format!(
-            "official update service identifies '{}', but selected library copy is '{}'",
-            online.mod_name, name
-        ));
+        return Err(format!("official update service identifies '{}', but selected installation is '{}'", online.mod_name, name));
     }
     Ok(check)
 }
@@ -1320,7 +1331,7 @@ pub fn build_staged_library_update<C: MilanPackageCodec>(
     }
 
     let built = build_update_from_components(
-        &source_root, staging_root, &components, codec, archive_sha256.clone(), None,
+        &source_root, staging_root, &components, codec, archive_sha256.clone(), None, None,
     );
     let _ = fs::remove_dir_all(&workspace);
     built
@@ -1333,13 +1344,16 @@ fn build_update_from_components<C: MilanPackageCodec>(
     codec: &C,
     archive_sha256: String,
     expected_final_size: Option<u64>,
+    installed_version_override: Option<&str>,
 ) -> Result<LmpDeltaBuildResult, String> {
     let manifest = &components.manifest;
     let current = crate::update::read_classic_mod_metadata(source_root)?;
-    let installed_version = current.mod_version.clone()
-        .ok_or("LMP library ModDesc.ini does not include a version")?;
+    let installed_version = installed_version_override
+        .map(str::to_owned)
+        .or_else(|| current.mod_version.clone())
+        .ok_or("LMP installed version is unavailable; enter it manually")?;
     if !versions_equal(&manifest.from_version, &installed_version) {
-        return Err("LMP library version changed before the Delta was applied".into());
+        return Err(format!("LMP Delta starts at {}, but the selected installation version is {}", manifest.from_version, installed_version));
     }
     if !current.mod_name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(&manifest.mod_name)) {
         return Err("LMP update manifest does not match the library ModDesc name".into());
@@ -1517,7 +1531,56 @@ pub fn update_library_to_staging<C: MilanPackageCodec>(
         return Err(error);
     }
     let result = build_update_from_components(
-        library_root, staging_root, &components, codec, delta.sha256.clone(), Some(delta.final_size),
+        library_root, staging_root, &components, codec, delta.sha256.clone(), Some(delta.final_size), None,
+    );
+    let _ = fs::remove_dir_all(&workspace);
+    result
+}
+
+/// Applies the official stable .lmpdelta directly to a selected deployed LMP
+/// folder. No Ferrum source archive or imported-package record is required.
+/// The selected version chooses the Delta; source hashes verify the files.
+pub fn update_installation_to_staging<C: MilanPackageCodec>(
+    installation_root: &Path,
+    installed_version: &str,
+    staging_root: &Path,
+    codec: &C,
+) -> Result<LmpDeltaBuildResult, String> {
+    let check = check_installation_update_for_version(installation_root, installed_version)?;
+    if !check.delta_available {
+        return Err(format!("No direct official .lmpdelta is available for {} -> {}. Full release: {}", check.installed_version, check.latest_version, check.full_release_url));
+    }
+    let client = build_client()?;
+    let online = fetch_online_manifest(&client)?;
+    let delta = find_direct_stable_delta(&online, installed_version.trim())
+        .ok_or_else(|| format!("no direct stable .lmpdelta is published for {} -> {}; full release: {}", installed_version, online.latest_version, online.full_release_url))?;
+    validate_online_delta(delta)?;
+    let archive_path = download_delta_archive(delta)?;
+    let workspace = std::env::temp_dir().join(format!(
+        "ferrum-lmp-delta-install-{}-{}",
+        std::process::id(), DELTA_WORKSPACE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let components = extract_update_archive(&archive_path, &workspace)?;
+    if !versions_equal(&components.manifest.from_version, &delta.from_version)
+        || !versions_equal(&components.manifest.to_version, &delta.to_version)
+        || !versions_equal(&components.manifest.from_version, installed_version.trim())
+    {
+        let _ = fs::remove_dir_all(&workspace);
+        return Err("downloaded LMP Delta version range does not match the selected installed version and official update service".into());
+    }
+    if components.manifest.bundle_length != delta.bundle_size {
+        let _ = fs::remove_dir_all(&workspace);
+        return Err("downloaded LMP Delta bundle size does not match the online update service".into());
+    }
+    if !online.mod_developer.trim().is_empty()
+        && !components.manifest.mod_developer.trim().is_empty()
+        && !online.mod_developer.eq_ignore_ascii_case(&components.manifest.mod_developer) {
+        let _ = fs::remove_dir_all(&workspace);
+        return Err("LMP Delta developer does not match the official online update manifest".into());
+    }
+    let result = build_update_from_components(
+        installation_root, staging_root, &components, codec, delta.sha256.clone(),
+        Some(delta.final_size), Some(installed_version.trim()),
     );
     let _ = fs::remove_dir_all(&workspace);
     result
