@@ -628,6 +628,60 @@ pub fn execute_project_milan_delta_update(
         "explanation":"The official LMP Delta was applied directly to the selected installation. Source inventory, payloads and final files were verified before the staged update was published."
     }))
 }
+fn compare_milanhost_versions(left: &str, right: &str) -> std::cmp::Ordering {
+    let parse = |value: &str| {
+        value.split('.')
+            .map(|part| part.parse::<u64>().unwrap_or(0))
+            .collect::<Vec<_>>()
+    };
+    let left = parse(left);
+    let right = parse(right);
+    for index in 0..left.len().max(right.len()) {
+        let left_part = left.get(index).copied().unwrap_or(0);
+        let right_part = right.get(index).copied().unwrap_or(0);
+        match left_part.cmp(&right_part) {
+            std::cmp::Ordering::Equal => {}
+            ordering => return ordering,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn find_installed_milanhost(root: &Path) -> (Option<String>, Vec<String>) {
+    let asi_root = root.join("Binaries/Win64/ASI");
+    let metadata = match fs::symlink_metadata(&asi_root) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+            return (None, Vec::new()),
+        Ok(metadata) => metadata,
+        Err(_) => return (None, Vec::new()),
+    };
+    let _ = metadata;
+    let mut found = Vec::new();
+    let Ok(entries) = fs::read_dir(&asi_root) else { return (None, Vec::new()); };
+    for entry in entries {
+        let Ok(entry) = entry else { continue; };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = name.strip_prefix("LMPMilanHost-v").and_then(|value| value.strip_suffix(".asi")) else {
+            continue;
+        };
+        if version.is_empty() || !version.split('.').all(|part| {
+            !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+        }) {
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(entry.path()) else { continue; };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            continue;
+        }
+        found.push((version.to_owned(), format!("Binaries/Win64/ASI/{name}")));
+    }
+    found.sort_by(|left, right| compare_milanhost_versions(&left.0, &right.0));
+    let Some((version, path)) = found.pop() else {
+        return (None, Vec::new());
+    };
+    (Some(version), vec![path])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
