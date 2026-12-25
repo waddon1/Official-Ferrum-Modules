@@ -540,37 +540,6 @@ pub fn execute_project_milan_update(
     Ok(result)
 }
 
-fn get_or_extract_lmp_source_library(
-    metadata: &crate::update::FerrumLmpInstallMetadata,
-) -> Result<(PathBuf, PathBuf), String> {
-    let archive_hash = metadata.archive_sha256.as_deref()
-        .ok_or("this LMP installation has no Ferrum source-package record; import and reinstall it with Ferrum before automatic Delta updates")?;
-    let archive = crate::archive::resolve_imported_package(archive_hash)?;
-    let library_root = crate::archive::source_library_cache_path(archive_hash)?;
-    match fs::symlink_metadata(&library_root) {
-        Ok(info) if info.file_type().is_symlink() || !info.is_dir() => return Err("Ferrum LMP source library cache path is not a real directory".into()),
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            fs::create_dir_all(library_root.parent().ok_or("LMP source library cache has no parent")?)
-                .map_err(|error| format!("cannot create Ferrum LMP source library cache: {error}"))?;
-            crate::archive::extract_project_milan_library(&archive, &library_root)?;
-        }
-        Err(error) => return Err(format!("cannot inspect Ferrum LMP source library: {error}")),
-    }
-    let cached = crate::update::read_classic_mod_metadata(&library_root)?;
-    if let Some(expected) = metadata.mod_name.as_deref() {
-        if !cached.mod_name.as_deref().is_some_and(|name| name.eq_ignore_ascii_case(expected)) {
-            return Err("Ferrum LMP source library name does not match installed LMP metadata".into());
-        }
-    }
-    if let (Some(expected), Some(actual)) = (metadata.mod_version.as_deref(), cached.mod_version.as_deref()) {
-        if !compare_lmp_versions(expected, actual).is_eq() {
-            return Err(format!("Ferrum source library is at {actual}, but installed LMP is at {expected}; source and game versions do not match"));
-        }
-    }
-    Ok((archive, library_root))
-}
-
 pub fn check_project_milan_delta_update(
     installation_root: &Path,
     installed_version: &str,
