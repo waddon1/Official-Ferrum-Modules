@@ -970,6 +970,73 @@ mod tests {
 
 
     #[test]
+    fn installed_milan_launcher_detection_uses_numeric_version_order_and_hashes_asset() {
+        let root = std::env::temp_dir().join(format!("ferrum-milan-launcher-detect-{}", std::process::id()));
+        let asi_dir = root.join("ASI");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&asi_dir).unwrap();
+        fs::write(asi_dir.join("LELMilanLauncher-v2.9.asi"), b"older").unwrap();
+        fs::write(asi_dir.join("LELMilanLauncher-v2.10.asi"), b"newer").unwrap();
+        fs::write(asi_dir.join("OtherPlugin.asi"), b"unmanaged").unwrap();
+
+        let (version, digest) = inspect_installed_milan_launcher(&root).unwrap();
+        assert_eq!(version.as_deref(), Some("2.10"));
+        let expected_digest = format!("{:x}", Sha256::digest(b"newer"));
+        assert_eq!(digest.as_deref(), Some(expected_digest.as_str()));
+        assert!(asi_dir.join("OtherPlugin.asi").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn launcher_dependency_check_reports_missing_managed_files() {
+        let root = std::env::temp_dir().join(format!("ferrum-milan-launcher-deps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let problems = inspect_milan_launcher_dependencies(&root).unwrap();
+        assert_eq!(problems.len(), 6);
+        assert!(problems.iter().any(|problem| problem.contains("bink2w64.dll")));
+        assert!(problems.iter().any(|problem| problem.contains("vcruntime140.dll")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn launcher_update_rollback_restores_replaced_files_and_removes_new_files() {
+        let root = std::env::temp_dir().join(format!("ferrum-milan-launcher-rollback-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("ASI")).unwrap();
+        fs::write(root.join("bink2w64.dll"), b"original-proxy").unwrap();
+        let affected = vec!["bink2w64.dll".to_owned(), "ASI/LELMilanLauncher-v2.0.asi".to_owned()];
+        let snapshots = snapshot_launcher_files(&root, &affected).unwrap();
+
+        write_asset(&root, "bink2w64.dll", b"replacement-proxy").unwrap();
+        write_asset(&root, "ASI/LELMilanLauncher-v2.0.asi", b"new-launcher").unwrap();
+        assert!(root.join("ASI/LELMilanLauncher-v2.0.asi").is_file());
+
+        let failures = rollback_launcher_files(&root, &snapshots);
+        assert!(failures.is_empty(), "{failures:?}");
+        assert_eq!(fs::read(root.join("bink2w64.dll")).unwrap(), b"original-proxy");
+        assert!(!root.join("ASI/LELMilanLauncher-v2.0.asi").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launcher_dependency_inspection_rejects_symlinked_files() {
+        use std::os::unix::fs::symlink;
+        let root = std::env::temp_dir().join(format!("ferrum-milan-launcher-symlink-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let outside = root.parent().unwrap().join(format!("ferrum-outside-{}.dll", std::process::id()));
+        fs::write(&outside, b"outside").unwrap();
+        symlink(&outside, root.join("bink2w64.dll")).unwrap();
+
+        assert!(inspect_milan_launcher_dependencies(&root).is_err());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_file(outside).unwrap();
+    }
+
+    #[test]
     fn official_me3tweaks_native_assets_match_pinned_hashes_in_ci() {
         let Ok(proxy_path) = std::env::var("FERRUM_TEST_BINK_PROXY_PATH") else { return; };
         let enhanced_path = std::env::var("FERRUM_TEST_BINK_ENHANCED_PATH").unwrap();
