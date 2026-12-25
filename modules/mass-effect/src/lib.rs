@@ -3,6 +3,7 @@ pub mod installer;
 pub mod lec_bridge;
 pub mod proton;
 pub mod jpatch;
+pub mod lmp_delta_update;
 pub mod source;
 pub mod slash;
 pub mod update;
@@ -617,24 +618,6 @@ mod tests {
         let result = inspect_existing_install(&root).unwrap();
         assert_eq!(result.status, "recognized");
         assert_eq!(result.executable.as_deref(), Some("Game/ME3/Binaries/Win64/MassEffect3.exe"));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn bounded_lmp_scan_finds_nonstandard_nested_installation() {
-        let root = env::temp_dir().join(format!("ferrum-me-lmp-scan-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let lmp = root.join("custom/location/Multiplayer");
-        let dlc = lmp.join("BioGame/DLC/DLC_MOD_ProjectMilan");
-        fs::create_dir_all(lmp.join("Binaries/Win64")).unwrap();
-        fs::create_dir_all(&dlc).unwrap();
-        fs::write(lmp.join("Binaries/Win64/MassEffectMultiplayer.exe"), b"test executable").unwrap();
-        fs::write(dlc.join("_metacmm.txt"), "Legendary Edition Multiplayer\n1.1\n143\n").unwrap();
-        let results = scan_lmp_installs(&root).unwrap();
-        assert_eq!(results.len(), 1);
-        assert_eq!(results[0].status, "recognized");
-        assert_eq!(results[0].version.as_deref(), Some("1.1"));
-        assert_eq!(PathBuf::from(&results[0].root), lmp.canonicalize().unwrap());
         fs::remove_dir_all(root).unwrap();
     }
 
