@@ -104,8 +104,7 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
                                     { "type": "text", "id": "microsoft-sign-in-intro", "text": "Press Start, then scan the QR code with your phone and approve the sign-in. Ferrum finishes by itself." },
                                     { "type": "action", "id": "microsoft-sign-in", "label": "Start Microsoft sign-in", "action": { "method": "minecraft.account.begin_login", "params": {} } },
                                     { "type": "status", "id": "account-sign-in-result", "key": "microsoft-sign-in" },
-                                    { "type": "action", "id": "microsoft-sign-in-complete", "label": "Complete sign-in", "action": { "method": "minecraft.account.complete_login", "params": {} } },
-                                    { "type": "status", "id": "account-complete-result", "key": "microsoft-sign-in-auto-complete" }
+                                    { "type": "text", "id": "microsoft-sign-in-waiting", "text": "After you approve the QR request, Ferrum automatically completes sign-in and refreshes the account status." }
                                 ] },
                                 { "type": "action", "id": "microsoft-sign-out", "label": "Sign out", "action": { "method": "minecraft.account.logout", "params": {} } },
                                 { "type": "status", "id": "account-status-result", "key": "account-status" },
