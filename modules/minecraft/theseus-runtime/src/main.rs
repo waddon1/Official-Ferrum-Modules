@@ -77,22 +77,26 @@ fn fallback_socket_path(uid: u32) -> Result<PathBuf> {
     Ok(socket)
 }
 
-fn socket_path() -> Result<PathBuf> {
-    let uid = fs::metadata("/proc/self")
-        .context("determining current user ID")?.uid();
-    let configured = env::var_os("FERRUM_THESEUS_SOCKET_PATH").map(PathBuf::from);
-    let path = match configured {
-        Some(path) if path.is_absolute() && path.as_os_str().as_encoded_bytes().len() <= 100 => path,
+fn select_socket_path(configured: Option<PathBuf>, uid: u32) -> Result<PathBuf> {
+    match configured {
+        Some(path) if path.is_absolute() && path.as_os_str().as_encoded_bytes().len() <= 100 => Ok(path),
         Some(path) => {
             eprintln!(
                 "Ignoring invalid or overlong Theseus socket path ({} bytes): {}",
                 path.as_os_str().as_encoded_bytes().len(),
                 path.display()
             );
-            fallback_socket_path(uid)?
+            fallback_socket_path(uid)
         }
-        None => fallback_socket_path(uid)?,
-    };
+        None => fallback_socket_path(uid),
+    }
+}
+
+fn socket_path() -> Result<PathBuf> {
+    let uid = fs::metadata("/proc/self")
+        .context("determining current user ID")?.uid();
+    let configured = env::var_os("FERRUM_THESEUS_SOCKET_PATH").map(PathBuf::from);
+    let path = select_socket_path(configured, uid)?;
     let parent = path.parent().context("Theseus socket path has no parent directory")?;
     let metadata = fs::symlink_metadata(parent)
         .context("inspecting private Theseus socket directory")?;
@@ -1009,6 +1013,24 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+
+#[cfg(test)]
+mod socket_path_tests {
+    use super::*;
+
+    #[test]
+    fn overlong_configured_socket_uses_a_short_private_fallback() {
+        let uid = fs::metadata("/proc/self").unwrap().uid();
+        let long_path = PathBuf::from(format!("/tmp/{}", "long-directory-name/".repeat(12)))
+            .join("runtime.sock");
+        assert!(long_path.as_os_str().as_encoded_bytes().len() > 100);
+
+        let selected = select_socket_path(Some(long_path), uid).unwrap();
+
+        assert!(selected.is_absolute());
+        assert!(selected.as_os_str().as_encoded_bytes().len() <= 100);
+    }
+}
 
 #[cfg(test)]
 mod update_preview_tests {
