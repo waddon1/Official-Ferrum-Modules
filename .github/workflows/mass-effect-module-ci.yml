@@ -56,6 +56,8 @@ jobs:
         run: python3 -m unittest discover -s tools/lmp-updates -p 'test_*.py' -v
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: modules/mass-effect -> ../../target
       - name: Run tests
         run: cargo test --manifest-path modules/mass-effect/Cargo.toml --all-targets
       - name: Upload VDB2 interoperability fixtures
