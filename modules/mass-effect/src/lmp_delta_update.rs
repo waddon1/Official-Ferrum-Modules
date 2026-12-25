@@ -103,6 +103,8 @@ pub struct LmpDeltaUpdateCheck {
     pub latest_version: String,
     pub update_available: bool,
     pub delta_available: bool,
+    /// Stable v2 edges advertised by the upstream service, for diagnosing gaps in a requested chain.
+    pub available_stable_delta_edges: Vec<String>,
     pub delta_from_version: Option<String>,
     pub delta_to_version: Option<String>,
     pub delta_archive_size: Option<u64>,
@@ -513,6 +515,7 @@ fn select_update(online: &OnlineManifest, installed: &str) -> Result<(Option<Onl
             latest_version: online.latest_version.clone(),
             update_available: false,
             delta_available: false,
+            available_stable_delta_edges: online.updates.iter().filter(|delta| !delta.playtest && delta.format_version == LMP_UPDATE_FORMAT_VERSION && !delta.parts.is_empty()).map(|delta| format!("{} -> {}", delta.from_version, delta.to_version)).collect(),
             delta_from_version: None,
             delta_to_version: None,
             delta_archive_size: None,
@@ -543,6 +546,7 @@ fn select_update(online: &OnlineManifest, installed: &str) -> Result<(Option<Onl
         latest_version: online.latest_version.clone(),
         update_available: true,
         delta_available: selected.is_some(),
+        available_stable_delta_edges: online.updates.iter().filter(|delta| !delta.playtest && delta.format_version == LMP_UPDATE_FORMAT_VERSION && !delta.parts.is_empty()).map(|delta| format!("{} -> {}", delta.from_version, delta.to_version)).collect(),
         delta_from_version: selected.as_ref().map(|delta| delta.from_version.clone()),
         delta_to_version: selected.as_ref().map(|delta| delta.to_version.clone()),
         delta_archive_size: selected.as_ref().map(|delta| delta.size),
@@ -1520,56 +1524,13 @@ pub fn update_library_to_staging<C: MilanPackageCodec>(
     staging_root: &Path,
     codec: &C,
 ) -> Result<LmpDeltaBuildResult, String> {
-    let source = crate::update::read_classic_mod_metadata(library_root)?;
-    let installed = source.mod_version.as_deref().ok_or("LMP ModDesc.ini has no version")?.to_owned();
-    let client = build_client()?;
-    let online = fetch_online_manifest(&client)?;
-    if !version_is_newer(&online.latest_version, &installed) {
-        return Err("LMP library is already at the latest stable release".into());
-    }
-    if !online.mod_name.eq_ignore_ascii_case(source.mod_name.as_deref().unwrap_or_default()) {
-        return Err("official LMP update service mod name does not match the selected library copy".into());
-    }
-    let delta = find_direct_stable_delta(&online, &installed)
-        .ok_or_else(|| format!(
-            "no direct stable .lmpdelta is published for {} -> {}; use full release: {}",
-            installed, online.latest_version, online.full_release_url
-        ))?;
-    validate_online_delta(delta)?;
-    let archive_path = download_delta_archive(delta)?;
-    let workspace = std::env::temp_dir().join(format!(
-        "ferrum-lmp-delta-apply-{}-{}",
-        std::process::id(), DELTA_WORKSPACE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let components = extract_update_archive(&archive_path, &workspace)?;
-    if !versions_equal(&components.manifest.from_version, &delta.from_version)
-        || !versions_equal(&components.manifest.to_version, &delta.to_version)
-    {
-        let _ = fs::remove_dir_all(&workspace);
-        return Err("downloaded LMP Delta manifest version range does not match the online update service".into());
-    }
-    if components.manifest.bundle_length != delta.bundle_size {
-        let _ = fs::remove_dir_all(&workspace);
-        return Err("downloaded LMP Delta bundle size does not match the online update service".into());
-    }
-    if !online.mod_developer.trim().is_empty()
-        && !components.manifest.mod_developer.trim().is_empty()
-        && !online.mod_developer.eq_ignore_ascii_case(&components.manifest.mod_developer) {
-        let _ = fs::remove_dir_all(&workspace);
-        return Err("LMP Delta developer does not match the official online update manifest".into());
-    }
-    let manifest_final_size = components.manifest.final_files.iter().try_fold(0u64, |total, file| {
-        total.checked_add(file.size).ok_or("LMP Delta final inventory size overflow")
-    })?;
-    if let Err(error) = verify_expected_final_size(delta.final_size, manifest_final_size) {
-        let _ = fs::remove_dir_all(&workspace);
-        return Err(error);
-    }
-    let result = build_update_from_components(
-        library_root, staging_root, &components, codec, delta.sha256.clone(), Some(delta.final_size), None,
-    );
-    let _ = fs::remove_dir_all(&workspace);
-    result
+    let metadata = crate::update::read_classic_mod_metadata(library_root)?;
+    let installed = metadata.mod_version.as_deref()
+        .ok_or("LMP library metadata has no installed version")?;
+    // Keep the library-copy entry point on the same multi-hop implementation
+    // as deployed installations. A direct-only path here caused old callers
+    // to reject valid intermediate-version update chains.
+    update_installation_to_staging(library_root, installed, staging_root, codec)
 }
 
 /// Applies the official stable .lmpdelta directly to a selected deployed LMP
