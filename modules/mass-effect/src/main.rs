@@ -67,6 +67,17 @@ fn resolve_lmp_root(params: &Value) -> Result<std::path::PathBuf, String> {
     }
 }
 
+
+fn resolve_launcher_root(params: &Value) -> Result<std::path::PathBuf, String> {
+    if let Some(path) = params.get("launcher_path").and_then(Value::as_str)
+        .filter(|path| !path.trim().is_empty()) {
+        return Ok(std::path::PathBuf::from(path));
+    }
+    let lmp_root = resolve_lmp_root(params)?;
+    let parent = lmp_root.parent().ok_or("LMP installation has no sibling Launcher directory")?;
+    Ok(parent.join("Launcher"))
+}
+
 fn dispatch(request: Request) -> Response {
     if request.protocol.major != PROTOCOL.major {
         return failure(request.id, "protocol_mismatch", "Unsupported protocol major version");
@@ -205,7 +216,7 @@ fn dispatch(request: Request) -> Response {
                     "title": "LMP Updates",
                     "nodes": [
                         {"type":"group","id":"lmp-update-workflow","label":"LMP mod updates and manual fallback","children":[
-                            {"type":"text","id":"update-intro","text":"Check for LMP mod updates using the ME3Tweaks classic incremental updater. Ferrum verifies the update manifest and current files, reuses matching files, downloads and verifies changed payloads, stages replacements, and keeps rollback copies. Review the file plan first, then explicitly apply it. Newer dedicated LMP Delta bundles are not yet supported."},
+                            {"type":"text","id":"update-intro","text":"Check for LMP mod updates using the supported ME3Tweaks classic incremental updater. Ferrum verifies the manifest and current files, reuses matching files, downloads and verifies changed payloads, stages replacements, and keeps rollback copies. Review the file plan first, then explicitly apply it. The separate newer LMP Delta bundle format is not yet supported by this path."},
                             {"type":"folder_picker","id":"update-path","label":"LMP installation folder (optional)","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
                             {"type":"file_picker","id":"classic-update-source-moddesc","label":"Original LMP ModDesc.ini (only needed for older installs without a stored update code)"},
                             {"type":"action","id":"classic-update-check","label":"Check for LMP mod updates","action":{"method":"mass_effect.update.classic.check","params":{"path":{"$input":"update-path"},"source_moddesc_path":{"$input":"classic-update-source-moddesc"}}}},
@@ -220,6 +231,28 @@ fn dispatch(request: Request) -> Response {
                             {"type":"status","id":"inspect-version-result","key":"inspect-installed-version"},
                             {"type":"status","id":"ordered-updates-result","key":"check-updates"},
                             {"type":"data_list","id":"lmp-update-steps","key":"check-updates","collection":"steps","primary_field":"version","secondary_fields":["name","file_id"],"row_action":{"method":"core.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","file_version_id":{"$item":"file_id"},"expected_size":{"$item":"size_in_bytes"},"nxm_link":{"$input":"nxm-link"}}},"row_action_label":"Download only (manual recovery)"}
+                        ]}
+                    ]
+                },
+                {
+                    "id": "milan-launcher-updates",
+                    "title": "Milan Launcher Updates",
+                    "nodes": [
+                        {"type":"group","id":"milan-launcher-update-workflow","label":"Milan Launcher support updates","children":[
+                            {"type":"text","id":"milan-launcher-update-intro","text":"Check and update the Project Milan integration installed in the separate Legendary Edition Launcher directory. This checks the official Milan Launcher ASI, Bink proxy/original files and VC145 runtime independently of the LMP game and MilanHost. Unrelated ASI plugins are preserved. Select the Launcher folder manually only when automatic sibling discovery cannot find the correct directory."},
+                            {"type":"group","id":"milan-launcher-auto-update-group","label":"Automatic discovery from LMP installation","children":[
+                                {"type":"action","id":"check-milan-launcher-updates-auto","label":"Check Milan Launcher support automatically","action":{"method":"mass_effect.milanlauncher.update.check","params":{}}},
+                                {"type":"status","id":"milan-launcher-auto-check-result","key":"check-milan-launcher-updates-auto"},
+                                {"type":"action","id":"apply-milan-launcher-update-auto","label":"Install or repair Milan Launcher support","action":{"method":"mass_effect.milanlauncher.update.apply","params":{}}},
+                                {"type":"status","id":"milan-launcher-auto-apply-result","key":"apply-milan-launcher-update-auto"}
+                            ]},
+                            {"type":"group","id":"milan-launcher-manual-update-group","label":"Manual Launcher folder fallback","children":[
+                                {"type":"folder_picker","id":"milan-launcher-path","label":"Legendary Edition Launcher directory","placeholder":"Select the folder containing MassEffectLauncher.exe and Content/"},
+                                {"type":"action","id":"check-milan-launcher-updates-manual","label":"Check selected Launcher directory","action":{"method":"mass_effect.milanlauncher.update.check","params":{"launcher_path":{"$input":"milan-launcher-path"}}}},
+                                {"type":"status","id":"milan-launcher-manual-check-result","key":"check-milan-launcher-updates-manual"},
+                                {"type":"action","id":"apply-milan-launcher-update-manual","label":"Install or repair selected Launcher support","action":{"method":"mass_effect.milanlauncher.update.apply","params":{"launcher_path":{"$input":"milan-launcher-path"}}}},
+                                {"type":"status","id":"milan-launcher-manual-apply-result","key":"apply-milan-launcher-update-manual"}
+                            ]}
                         ]}
                     ]
                 },
@@ -431,6 +464,58 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => failure(request.id, "lmp_update_chain_check_failed", error),
             }
         }
+        "mass_effect.milanlauncher.update.check" => {
+            let root = match resolve_launcher_root(&request.params) {
+                Ok(root) => root,
+                Err(error) => return failure(request.id, "milan_launcher_discovery_failed", error),
+            };
+            match ferrum_mass_effect_module::native_mods::check_milan_launcher_update(&root) {
+                Ok(result) => {
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    if let Some(version) = result.installed_version.as_deref() {
+                        response["fme_installation_queries"] = json!([{
+                            "component_id": "milan-launcher",
+                            "installation_root": root.display().to_string(),
+                            "observed_version": version
+                        }]);
+                    }
+                    success(request.id, response)
+                }
+                Err(error) => failure(request.id, "milan_launcher_update_check_failed", error),
+            }
+        }
+        "mass_effect.milanlauncher.update.apply" => {
+            let root = match resolve_launcher_root(&request.params) {
+                Ok(root) => root,
+                Err(error) => return failure(request.id, "milan_launcher_discovery_failed", error),
+            };
+            match ferrum_mass_effect_module::native_mods::apply_milan_launcher_update(&root) {
+                Ok(result) => {
+                    let mut response = serde_json::to_value(result.clone()).unwrap_or(Value::Null);
+                    if result.status == "updated" {
+                        if let Some(version) = result.installed_version.as_deref() {
+                            response["fme_installation_events"] = json!([{
+                                "component_id": "milan-launcher",
+                                "installation_root": root.display().to_string(),
+                                "version": version,
+                                "source": "ferrum_milan_launcher_updater",
+                                "tracked_paths": [
+                                    format!("ASI/{}", result.asset_name),
+                                    "bink2w64.dll",
+                                    "bink2w64_original.dll",
+                                    "vcruntime140.dll",
+                                    "vcruntime140_1.dll",
+                                    "msvcp140.dll",
+                                    "concrt140.dll"
+                                ]
+                            }]);
+                        }
+                    }
+                    success(request.id, response)
+                }
+                Err(error) => failure(request.id, "milan_launcher_update_failed", error),
+            }
+        }
         "mass_effect.milanhost.update.check" => {
             let root = match resolve_lmp_root(&request.params) {
                 Ok(root) => root,
@@ -541,6 +626,8 @@ fn main() {
             "mass_effect.lmp.install.preflight".into(),
             "mass_effect.lmp.install.execute".into(),
             "mass_effect.update.chain.check".into(),
+            "mass_effect.milanlauncher.update.check".into(),
+            "mass_effect.milanlauncher.update.apply".into(),
             "mass_effect.milanhost.update.check".into(),
             "mass_effect.milanhost.update.apply".into(),
         ],

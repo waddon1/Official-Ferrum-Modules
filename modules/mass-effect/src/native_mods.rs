@@ -599,6 +599,333 @@ pub fn install_milan_launcher_support(launcher_root: &Path) -> Result<Vec<String
     Ok(installed)
 }
 
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct MilanLauncherUpdateCheck {
+    pub status: String,
+    pub installed_version: Option<String>,
+    pub latest_version: String,
+    pub update_available: bool,
+    pub installed_sha256: Option<String>,
+    pub latest_sha256: String,
+    pub dependencies_valid: bool,
+    pub dependency_problems: Vec<String>,
+    pub asset_name: String,
+    pub explanation: String,
+}
+
+fn inspect_installed_milan_launcher(root: &Path) -> Result<(Option<String>, Option<String>), String> {
+    let asi_dir = root.join("ASI");
+    let metadata = match fs::symlink_metadata(&asi_dir) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((None, None)),
+        Err(error) => return Err(format!("cannot inspect Milan Launcher ASI directory: {error}")),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err("Milan Launcher ASI directory must be a real directory, not a symlink".into());
+    }
+    let mut installed: Option<(String, PathBuf)> = None;
+    for entry in fs::read_dir(&asi_dir)
+        .map_err(|error| format!("cannot enumerate Milan Launcher ASI directory: {error}"))? {
+        let entry = entry.map_err(|error| format!("cannot read Milan Launcher ASI entry: {error}"))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(version) = name.strip_prefix(MILAN_LAUNCHER_PREFIX).and_then(|value| value.strip_suffix(".asi")) else {
+            continue;
+        };
+        if version.is_empty() || !version.split('.').all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())) {
+            continue;
+        }
+        let metadata = entry.file_type()
+            .map_err(|error| format!("cannot inspect Milan Launcher ASI {name}: {error}"))?;
+        if metadata.is_symlink() || !metadata.is_file() {
+            return Err(format!("refusing to inspect a non-regular Milan Launcher ASI: {name}"));
+        }
+        if installed.as_ref().is_none_or(|(current, _)| compare_numeric_versions(version, current).is_gt()) {
+            installed = Some((version.to_owned(), entry.path()));
+        }
+    }
+    if let Some((version, path)) = installed {
+        let bytes = fs::read(&path)
+            .map_err(|error| format!("cannot read installed Milan Launcher ASI {}: {error}", path.display()))?;
+        Ok((Some(version), Some(format!("{:x}", Sha256::digest(&bytes)))))
+    } else {
+        Ok((None, None))
+    }
+}
+
+fn inspect_milan_launcher_dependencies(root: &Path) -> Result<Vec<String>, String> {
+    let mut problems = Vec::new();
+    for (relative, expected_sha256) in [
+        ("bink2w64.dll", BINK_PROXY_SHA256),
+        ("bink2w64_original.dll", BINK_ENHANCED_SHA256),
+    ] {
+        let path = root.join(relative);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(format!("Milan Launcher dependency is not a regular file: {relative}"));
+            }
+            Ok(_) => {
+                let bytes = fs::read(&path)
+                    .map_err(|error| format!("cannot read Milan Launcher dependency {relative}: {error}"))?;
+                let actual = format!("{:x}", Sha256::digest(&bytes));
+                if !actual.eq_ignore_ascii_case(expected_sha256) {
+                    problems.push(format!("{relative} does not match the verified ME3Tweaks build"));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                problems.push(format!("{relative} is missing"));
+            }
+            Err(error) => return Err(format!("cannot inspect Milan Launcher dependency {relative}: {error}")),
+        }
+    }
+    for relative in ["vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "concrt140.dll"] {
+        let path = root.join(relative);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(format!("Milan Launcher runtime dependency is not a regular file: {relative}"));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                problems.push(format!("{relative} is missing"));
+            }
+            Err(error) => return Err(format!("cannot inspect Milan Launcher runtime dependency {relative}: {error}")),
+        }
+    }
+    Ok(problems)
+}
+
+/// Check the official Milan Launcher ASI release and the managed Bink/VC145
+/// dependencies in the separate Legendary Edition Launcher directory.
+pub fn check_milan_launcher_update(launcher_root: &Path) -> Result<MilanLauncherUpdateCheck, String> {
+    let root = validate_milan_launcher_target(launcher_root)?;
+    let (installed_version, installed_sha256) = inspect_installed_milan_launcher(&root)?;
+    let dependency_problems = inspect_milan_launcher_dependencies(&root)?;
+    let client = download_client()?;
+    let latest = fetch_latest_milan_launcher(&client)?;
+    let same_version_hash_changed = installed_version.as_deref() == Some(latest.version.as_str())
+        && installed_sha256.as_deref() != Some(latest.sha256.as_str());
+    let asi_update_available = installed_version.as_deref().is_none_or(|version| {
+        compare_numeric_versions(version, &latest.version).is_lt()
+    }) || same_version_hash_changed;
+    let update_available = asi_update_available || !dependency_problems.is_empty();
+    let status = if installed_version.is_none() {
+        "missing"
+    } else if update_available {
+        "update_available"
+    } else {
+        "up_to_date"
+    };
+    let explanation = if installed_version.is_none() {
+        "No managed Milan Launcher ASI was found. The latest official ASI and its verified dependencies can be installed.".to_owned()
+    } else if same_version_hash_changed {
+        "The installed Milan Launcher ASI version matches the latest release tag, but its SHA-256 differs. A verified replacement is available.".to_owned()
+    } else if asi_update_available && !dependency_problems.is_empty() {
+        format!("A newer Milan Launcher ASI is available; {} managed launcher dependency issue(s) were also found.", dependency_problems.len())
+    } else if asi_update_available {
+        "A newer official Milan Launcher ASI release is available.".to_owned()
+    } else if !dependency_problems.is_empty() {
+        format!("The Milan Launcher ASI is current, but {} managed launcher dependency issue(s) need repair.", dependency_problems.len())
+    } else {
+        "The installed Milan Launcher ASI and its managed Bink/VC145 dependencies match the expected release.".to_owned()
+    };
+    Ok(MilanLauncherUpdateCheck {
+        status: status.into(),
+        installed_version,
+        latest_version: latest.version,
+        update_available,
+        installed_sha256,
+        latest_sha256: latest.sha256,
+        dependencies_valid: dependency_problems.is_empty(),
+        dependency_problems,
+        asset_name: latest.asset_name,
+        explanation,
+    })
+}
+
+fn snapshot_launcher_files(root: &Path, paths: &[String]) -> Result<Vec<(String, Option<Vec<u8>>)>, String> {
+    let mut snapshots = Vec::with_capacity(paths.len());
+    for relative in paths {
+        let safe = crate::validate_relative_path(relative)
+            .map_err(|error| format!("unsafe managed Milan Launcher path {relative}: {error}"))?;
+        let path = root.join(safe);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(format!("refusing to replace a non-regular Milan Launcher file: {relative}"));
+            }
+            Ok(_) => snapshots.push((relative.clone(), Some(fs::read(&path)
+                .map_err(|error| format!("cannot back up Milan Launcher file {relative}: {error}"))?))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => snapshots.push((relative.clone(), None)),
+            Err(error) => return Err(format!("cannot inspect Milan Launcher file {relative}: {error}")),
+        }
+    }
+    Ok(snapshots)
+}
+
+fn rollback_launcher_files(root: &Path, snapshots: &[(String, Option<Vec<u8>>)]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (relative, previous) in snapshots.iter().rev() {
+        let path = root.join(relative);
+        let result = match previous {
+            Some(bytes) => write_asset(root, relative, bytes),
+            None => match fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                    Err(format!("refusing to remove non-regular rollback target {}", path.display()))
+                }
+                Ok(_) => fs::remove_file(&path)
+                    .map_err(|error| format!("cannot remove newly installed file {}: {error}", path.display())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(format!("cannot inspect rollback target {}: {error}", path.display())),
+            },
+        };
+        if let Err(error) = result {
+            failures.push(error);
+        }
+    }
+    failures
+}
+
+/// Installs the latest official Milan Launcher ASI and its required Bink and
+/// VC145 runtime files. Every affected file is snapshotted first; a failed
+/// publication restores the prior managed files and never removes unrelated ASIs.
+pub fn apply_milan_launcher_update(launcher_root: &Path) -> Result<MilanLauncherUpdateCheck, String> {
+    let root = validate_milan_launcher_target(launcher_root)?;
+    let client = download_client()?;
+    let latest = fetch_latest_milan_launcher(&client)?;
+    let launcher_asi_bytes = download_verified(
+        &client, &latest.download_url, &latest.sha256, MAX_ASSET_BYTES
+    )?;
+    let bink_proxy = download_verified(&client, BINK_PROXY_URL, BINK_PROXY_SHA256, MAX_ASSET_BYTES)?;
+    verify_md5(&bink_proxy, BINK_PROXY_MD5, "ME3Tweaks Launcher Bink ASI loader")?;
+    let bink_original = download_verified(&client, BINK_ENHANCED_URL, BINK_ENHANCED_SHA256, MAX_ASSET_BYTES)?;
+    let vc145 = download_verified(&client, VC145_URL, VC145_SHA256, MAX_ASSET_BYTES)?;
+    verify_md5(&vc145, VC145_MD5, "ME3Tweaks VC145 runtime archive")?;
+
+    let mut stage_name = None;
+    for attempt in 0..100u32 {
+        let candidate = format!(".ferrum-milan-launcher-stage-{}-{attempt}", std::process::id());
+        let path = root.join(&candidate);
+        match fs::create_dir(&path) {
+            Ok(()) => { stage_name = Some(candidate); break; }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("cannot create Milan Launcher update staging directory: {error}")),
+        }
+    }
+    let stage_name = stage_name.ok_or("could not allocate a unique Milan Launcher update staging directory")?;
+    let stage_root = root.join(&stage_name);
+    let stage_result = (|| -> Result<Vec<String>, String> {
+        let mut staged = extract_vc145_runtime_into(&stage_root, ".", &vc145)?;
+        write_asset(&stage_root, "bink2w64.dll", &bink_proxy)?;
+        write_asset(&stage_root, "bink2w64_original.dll", &bink_original)?;
+        let asi_relative = format!("ASI/{}", latest.asset_name);
+        write_asset(&stage_root, &asi_relative, &launcher_asi_bytes)?;
+        staged.extend([
+            "bink2w64.dll".to_owned(),
+            "bink2w64_original.dll".to_owned(),
+            asi_relative,
+        ]);
+        staged.sort();
+        staged.dedup();
+        Ok(staged)
+    })();
+    let staged_paths = match stage_result {
+        Ok(paths) => paths,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&stage_root);
+            return Err(error);
+        }
+    };
+
+    let asi_dir = root.join("ASI");
+    let mut affected_paths = staged_paths.clone();
+    match fs::symlink_metadata(&asi_dir) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                let _ = fs::remove_dir_all(&stage_root);
+                return Err("Milan Launcher ASI directory must be a real directory, not a symlink".into());
+            }
+            let entries = match fs::read_dir(&asi_dir) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    let _ = fs::remove_dir_all(&stage_root);
+                    return Err(format!("cannot enumerate Milan Launcher ASI directory: {error}"));
+                }
+            };
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        let _ = fs::remove_dir_all(&stage_root);
+                        return Err(format!("cannot read Milan Launcher ASI entry: {error}"));
+                    }
+                };
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with(MILAN_LAUNCHER_PREFIX) && name.ends_with(".asi") && name != latest.asset_name {
+                    affected_paths.push(format!("ASI/{name}"));
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            let _ = fs::remove_dir_all(&stage_root);
+            return Err(format!("cannot inspect Milan Launcher ASI directory: {error}"));
+        }
+    }
+    affected_paths.sort();
+    affected_paths.dedup();
+    let snapshots = match snapshot_launcher_files(&root, &affected_paths) {
+        Ok(snapshots) => snapshots,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&stage_root);
+            return Err(error);
+        }
+    };
+
+    let publish_result = (|| -> Result<(), String> {
+        for relative in &staged_paths {
+            let staged_file = stage_root.join(relative);
+            let bytes = fs::read(&staged_file)
+                .map_err(|error| format!("cannot read staged Milan Launcher file {relative}: {error}"))?;
+            write_asset(&root, relative, &bytes)?;
+        }
+        for relative in &affected_paths {
+            if !relative.starts_with("ASI/") || relative == &format!("ASI/{}", latest.asset_name) {
+                continue;
+            }
+            let path = root.join(relative);
+            fs::remove_file(&path)
+                .map_err(|error| format!("cannot remove previous managed Milan Launcher ASI {relative}: {error}"))?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = publish_result {
+        let rollback_failures = rollback_launcher_files(&root, &snapshots);
+        let _ = fs::remove_dir_all(&stage_root);
+        return if rollback_failures.is_empty() {
+            Err(format!("Milan Launcher update failed and the prior files were restored: {error}"))
+        } else {
+            Err(format!("Milan Launcher update failed: {error}; rollback also reported: {}", rollback_failures.join("; ")))
+        };
+    }
+    let cleanup_warning = fs::remove_dir_all(&stage_root).err()
+        .map(|error| format!("Milan Launcher was updated, but temporary staging cleanup failed: {error}"));
+    let (installed_version, installed_sha256) = inspect_installed_milan_launcher(&root)?;
+    let dependency_problems = inspect_milan_launcher_dependencies(&root)?;
+    Ok(MilanLauncherUpdateCheck {
+        status: "updated".into(),
+        installed_version,
+        latest_version: latest.version,
+        update_available: !dependency_problems.is_empty(),
+        installed_sha256,
+        latest_sha256: latest.sha256,
+        dependencies_valid: dependency_problems.is_empty(),
+        dependency_problems,
+        asset_name: latest.asset_name,
+        explanation: cleanup_warning.unwrap_or_else(|| {
+            "The latest official Milan Launcher ASI and verified Bink/VC145 dependencies were installed. Unrelated ASI plugins were preserved.".into()
+        }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
