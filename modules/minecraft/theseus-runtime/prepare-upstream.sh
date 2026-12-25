@@ -199,6 +199,31 @@ python3 "$SCRIPT_DIR/add-device-login.py" \
     "$UPSTREAM_DIR/packages/app-lib/src/state/minecraft_auth.rs" \
     "$API_SOURCE/minecraft_auth.rs"
 
+# Preserve the Flatpak/Bazzite graphics-driver environment required by LWJGL/GLFW.
+python3 - "$UPSTREAM_DIR/packages/modrinth-sandbox/src/minecraft.rs" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+needle = '    "VK_ICD_FILENAMES",'
+extra = [
+    '    "LD_LIBRARY_PATH",',
+    '    "LD_PRELOAD",',
+    '    "LIBGL_DRIVERS_PATH",',
+    '    "LIBVA_DRIVERS_PATH",',
+    '    "GBM_BACKENDS_PATH",',
+    '    "EGL_PLATFORM",',
+    '    "__EGL_VENDOR_LIBRARY_FILENAMES",',
+    '    "__EGL_VENDOR_LIBRARY_DIRS",',
+]
+if source.count(needle) != 1:
+    raise SystemExit("Could not uniquely locate Linux Minecraft graphics environment allowlist")
+if not all(item in source for item in extra):
+    source = source.replace(needle, needle + "\n" + "\n".join(extra), 1)
+    path.write_text(source)
+PY
+
 STATE_SOURCE="$UPSTREAM_DIR/packages/app-lib/src/state/mod.rs"
 RUN_SOURCE="$UPSTREAM_DIR/packages/app-lib/src/api/instance/run.rs"
 API_SOURCE="$UPSTREAM_DIR/packages/app-lib/src/api"
@@ -211,6 +236,10 @@ grep -Fq 'pub async fn rename(' "$API_SOURCE/instance/lifecycle.rs"
 grep -Fq 'pub async fn edit_settings(' "$API_SOURCE/instance/lifecycle.rs"
 grep -Fq 'edit_settings, remove, rename' "$API_SOURCE/instance.rs"
 grep -Fq 'pub async fn launch_session()' "$API_SOURCE/minecraft_auth.rs"
+grep -Fq '"LD_LIBRARY_PATH"' "$UPSTREAM_DIR/packages/modrinth-sandbox/src/minecraft.rs"
+grep -Fq '"LIBGL_DRIVERS_PATH"' "$UPSTREAM_DIR/packages/modrinth-sandbox/src/minecraft.rs"
+grep -Fq '"GBM_BACKENDS_PATH"' "$UPSTREAM_DIR/packages/modrinth-sandbox/src/minecraft.rs"
+grep -Fq '"__EGL_VENDOR_LIBRARY_FILENAMES"' "$UPSTREAM_DIR/packages/modrinth-sandbox/src/minecraft.rs"
 grep -Fq 'settings.telemetry = false;' "$API_SOURCE/settings.rs"
 grep -Fq 'settings.discord_rpc = false;' "$API_SOURCE/settings.rs"
 grep -Fq 'settings.personalized_ads = false;' "$API_SOURCE/settings.rs"
