@@ -16,15 +16,15 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
             input("modrinth-query", "Search", "Cobblemon, performance, tech…"),
             {"type": "action", "id": "browse-modrinth-search", "label": "Search Modrinth", "action": {"method": "minecraft.modpacks.search_modrinth", "params": {"query": {"$input": "modrinth-query"}}}},
             {"type": "data_list", "id": "browse-modrinth-results", "key": "browse-modrinth-search", "collection": "results",
-             "primary_field": "title", "subtitle_field": "description", "secondary_fields": ["downloads", "project_url"], "versions_field": "versions", "default_version_field": "default_version", "row_action_label": "Install with Theseus",
-             "row_action": {"method": "minecraft.theseus.modpacks.install", "params": {"location": {"type": "fromVersionId", "project_id": {"$item": "project_id"}, "version_id": {"$selected_version": true}, "title": {"$item": "title"}, "icon_url": {"$item": "icon_url"}}}}}
+             "primary_field": "title", "subtitle_field": "description", "secondary_fields": ["downloads", "project_url"], "versions_field": "versions", "default_version_field": "default_version", "row_action_label": "Install natively",
+             "row_action": {"method": "minecraft.instances.install.modrinth", "params": {"project_slug": {"$item": "slug"}, "instance_name": {"$item": "title"}, "selected_version": {"$selected_version": true}}}}
         ]},
-        {"type":"group","id":"browse-local-modpack","label":"Install a local modpack file","children":[
-            input("local-modpack-path","Modpack archive path","/path/to/modpack.mrpack"),
-            {"type":"action","id":"install-local-modpack","label":"Install local modpack with Theseus","action":{"method":"minecraft.theseus.modpacks.install","params":{"location":{"type":"fromFile","path":{"$input":"local-modpack-path"}}}}},
-            {"type":"status","id":"install-local-modpack-status","key":"install-local-modpack"}
+        {"type":"group","id":"browse-curseforge","label":"CurseForge modpacks","children":[
+            input("curseforge-query","Search","Create, Better Minecraft, SkyFactory…"),
+            {"type":"action","id":"browse-curseforge-search","label":"Search CurseForge","action":{"method":"minecraft.modpacks.search_curseforge","params":{"query":{"$input":"curseforge-query"}}}},
+            {"type":"data_list","id":"browse-curseforge-results","key":"browse-curseforge-search","collection":"results","primary_field":"title","subtitle_field":"description","secondary_fields":["downloads","project_url"],"versions_field":"versions","default_version_field":"default_version","row_action_label":"Install natively","row_action":{"method":"minecraft.instances.install.curseforge","params":{"project_id":{"$item":"project_id"},"file_id":{"$selected_version":true},"instance_name":{"$item":"title"}}}}
         ]},
-                {"type":"text","id":"browse-provider-roadmap","text":"Modrinth modpack installation is handled by Theseus. CurseForge modpack runtime support is intentionally unavailable until it can use the same Theseus-owned instance lifecycle."}
+        {"type":"text","id":"browse-local-modpack-roadmap","text":"Local MRPack and CurseForge archive import will be connected to the native installer in a later stage. Existing Theseus installation actions are no longer used for new Modrinth installs."}
     ]});
 
     let instance_mods = json!({"id": "instance-mods", "title": "Manage content", "nodes": [
