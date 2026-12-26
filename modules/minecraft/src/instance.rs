@@ -7,7 +7,7 @@
 use serde_json::{json, Value};
 use std::{
     fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 fn valid_name(name: &str) -> Result<(), String> {
