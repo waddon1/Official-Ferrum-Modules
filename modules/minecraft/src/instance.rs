@@ -35,10 +35,10 @@ fn instance_path(root: &Path, name: &str) -> Result<PathBuf, String> {
 }
 
 fn safe_relative_game_directory(value: &str) -> bool {
-    let path = Path::new(value);
-    !path.as_os_str().is_empty()
-        && !path.is_absolute()
-        && path.components().all(|part| matches!(part, Component::Normal(_)))
+    !value.is_empty()
+        && !value.starts_with('/')
+        && !value.contains(['\\\\', ':'])
+        && value.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 fn read_metadata(path: &Path) -> Result<Value, String> {
