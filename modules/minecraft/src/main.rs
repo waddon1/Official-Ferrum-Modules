@@ -1811,7 +1811,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "module.ui.describe" => match describe_module_ui(&root) {
                 Ok(contribution) => Outcome::Success(contribution),
                 Err(message) => Outcome::Error(ProtocolError {
-                    code: "theseus_runtime_storage_unavailable".into(),
+                    code: "module_ui_describe_failed".into(),
                     message,
                 }),
             },
