@@ -1977,8 +1977,6 @@ async fn search_curseforge_modpacks(query: &str, api_key: &str) -> Result<Value,
         let versions = files.iter()
             .filter_map(|file| {
                 let id = file.get("fileId").and_then(Value::as_u64)?;
-                let name = file.get("filename").or_else(||file.get("fileName"))
-                    .and_then(Value::as_str).unwrap_or("Modpack release");
                 Some(id.to_string())
             })
             .collect::<Vec<_>>();
@@ -1988,8 +1986,6 @@ async fn search_curseforge_modpacks(query: &str, api_key: &str) -> Result<Value,
             .or_else(||files.first())
             .and_then(|file| {
                 let id = file.get("fileId").and_then(Value::as_u64)?;
-                let name = file.get("filename").or_else(||file.get("fileName"))
-                    .and_then(Value::as_str).unwrap_or("Modpack release");
                 Some(id.to_string())
             });
         results.push(json!({
