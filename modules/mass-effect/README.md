@@ -29,7 +29,7 @@ Ferrum exposes three distinct update routes. They must not be confused with one 
 
 ### Official ME3Tweaks LMP Delta v2
 
-For installations created by Ferrum, the preferred updater checks the official ME3Tweaks LMP update manifest and looks for a direct stable, non-playtest Delta from the installed version to the latest stable version.
+The primary Ferrum update route checks the official ME3Tweaks LMP update manifest and looks for a direct stable, non-playtest Delta from the installed version to the latest stable version.
 
 - Downloads multipart archives from HTTPS mirrors and verifies each part's declared size and SHA-256, then verifies the joined archive.
 - Extracts the official 7z container and validates the `.lmpmanifest`, `.lmpdelta`, LMPD header, manifest binding, bundle size and payload hashes.
@@ -64,6 +64,15 @@ The LMP Updates screen has a user-triggered **Fetch Nexus LMP metadata** action.
 Ferrum now uses the user's connected Nexus account to retrieve the live LMP file list and author-declared file-update relationships when checking an installed version. Core follows only the explicit `old_file_id -> new_file_id` graph, and refuses to guess when there are ambiguous branches, missing file entries, cycles or archived/deleted targets. Each resulting file is shown as an ordered download action; this does not infer binary-patch semantics. A separate credential-free catalogue scaffold and maintainer-only synchronisation script remain for reference, but scheduled GitHub Actions scraping has been removed and the script refuses to run unless the maintainer sets `NEXUS_CATALOGUE_REHOSTING_APPROVED=true` after written Nexus permission to republish that metadata. The developer's personal API key is supplied through a local hidden environment variable and is not stored in GitHub Actions or the repository. The maintainer must also supply the actual core launcher version through `FERRUM_NEXUS_APPLICATION_VERSION`. API requests identify Ferrum consistently, are paced, are size-limited and do not automatically retry rate-limit responses. The catalogue preserves the confirmed initial sequence `14807 -> 14988`.
 
 This Nexus view is a **manual recovery/reference path**, not the official ME3Tweaks LMP Delta v2 updater. The live update plan follows only Nexus's author-declared file relationships and explicitly does not assume that a ZIP/7z archive is a binary delta. Archives are downloaded only after a user action and are not automatically extracted, applied or installed by this Nexus path. Free-account downloads may require the short-lived `key` and `expires` values from the website's Download with Manager flow; Ferrum does not fabricate those tokens. Until Nexus grants written permission for metadata republication, leave the synchronisation script unused and rely on the manually confirmed file references.
+
+
+## ME3Tweaks Manager fallback (optional, last resort)
+
+Ferrum's native fresh installer, official LMP Delta v2 updater and independent MilanHost updater are the normal workflows. They do not require ME3Tweaks Mod Manager.
+
+For compatibility recovery only, the module can retrieve the latest GitHub-published ME3Tweaks Mod Manager extractor at version 10.0.2 or newer, verify its published SHA-256 digest, and launch it through the Proton tool Steam selected for Mass Effect Legendary Edition. Complete the upstream extractor/install wizard, then use Ferrum's Manager screen to launch the installed `ME3TweaksModManager.exe` through Proton. The Manager can then perform its own upstream update/install workflow; return to Ferrum to inspect the LMP installation afterward.
+
+The upstream Manager is Windows-only and does not officially support Linux. Running it under Proton is best-effort, not a prerequisite for Ferrum's native installer or Delta updater. Ferrum does not silently route ordinary updates to the Manager, and the Manager fallback does not replace the direct, verified LMP Delta v2 implementation.
 
 ## Linux Steam discovery
 

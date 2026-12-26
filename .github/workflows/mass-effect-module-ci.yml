@@ -36,11 +36,11 @@ jobs:
         run: |
           commit=ece907abbe587442c43058203958eeeeb7f83e20
           base="https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/$commit/ME3TweaksCore/GameFilesystem/Bink/64"
-          curl -fsSL "$base/bink2w64.dll" -o "$RUNNER_TEMP/bink2w64.dll"
-          curl -fsSL "$base/bink2w64_enhanced.dll" -o "$RUNNER_TEMP/bink2w64_enhanced.dll"
-          curl -fsSL "https://github.com/ME3Tweaks/MilanClientServer/releases/download/MilanHost-v25.0/LMPMilanHost-v25.0.asi" -o "$RUNNER_TEMP/LMPMilanHost-v25.0.asi"
-          curl -fsSL "https://github.com/ME3Tweaks/ME3TweaksAssets/releases/download/msvc-v145/vc145.zip" -o "$RUNNER_TEMP/vc145.zip"
-          curl -fsSL "https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/f02727a4343596f8050abdce37a9c6ca5557cc04/ME3TweaksCore/Assets/VanillaDatabase/le3.bin" -o "$RUNNER_TEMP/le3.bin"
+          curl --retry 6 --retry-all-errors --retry-delay 3 --retry-max-time 120 --connect-timeout 30 --max-time 300 -fsSL "$base/bink2w64.dll" -o "$RUNNER_TEMP/bink2w64.dll"
+          curl --retry 6 --retry-all-errors --retry-delay 3 --retry-max-time 120 --connect-timeout 30 --max-time 300 -fsSL "$base/bink2w64_enhanced.dll" -o "$RUNNER_TEMP/bink2w64_enhanced.dll"
+          curl --retry 6 --retry-all-errors --retry-delay 3 --retry-max-time 120 --connect-timeout 30 --max-time 300 -fsSL "https://github.com/ME3Tweaks/MilanClientServer/releases/download/MilanHost-v25.0/LMPMilanHost-v25.0.asi" -o "$RUNNER_TEMP/LMPMilanHost-v25.0.asi"
+          curl --retry 6 --retry-all-errors --retry-delay 3 --retry-max-time 120 --connect-timeout 30 --max-time 300 -fsSL "https://github.com/ME3Tweaks/ME3TweaksAssets/releases/download/msvc-v145/vc145.zip" -o "$RUNNER_TEMP/vc145.zip"
+          curl --retry 6 --retry-all-errors --retry-delay 3 --retry-max-time 120 --connect-timeout 30 --max-time 300 -fsSL "https://raw.githubusercontent.com/ME3Tweaks/ME3TweaksCore/f02727a4343596f8050abdce37a9c6ca5557cc04/ME3TweaksCore/Assets/VanillaDatabase/le3.bin" -o "$RUNNER_TEMP/le3.bin"
           sha256sum "$RUNNER_TEMP/le3.bin"
           echo "FERRUM_TEST_LE3_DATABASE_PATH=$RUNNER_TEMP/le3.bin" >> "$GITHUB_ENV"
           sha256sum "$RUNNER_TEMP/bink2w64.dll" "$RUNNER_TEMP/bink2w64_enhanced.dll" "$RUNNER_TEMP/LMPMilanHost-v25.0.asi" "$RUNNER_TEMP/vc145.zip"

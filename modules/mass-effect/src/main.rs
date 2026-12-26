@@ -2,6 +2,7 @@
 
 use ferrum_mass_effect_module::archive;
 mod lmp_update_chain;
+mod me3tweaks_manager;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -218,17 +219,13 @@ fn dispatch(request: Request) -> Response {
                     "id": "updates",
                     "title": "LMP Updates",
                     "nodes": [
-                        {"type":"group","id":"lmp-update-workflow","label":"LMP mod updates and manual fallback","children":[
-                            {"type":"text","id":"update-intro","text":"Check for classic ME3Tweaks incremental updates when a classic UpdateCode is available. Deployed LMP installations use _metacmm.txt for version detection and do not contain the original ModDesc.ini. Ferrum stores a manually entered numeric UpdateCode after a successful check, so it is needed only once for older installations. Review the file plan before applying. The official .lmpdelta and Nexus update-chain routes are separate."},
+                        {"type":"group","id":"lmp-update-workflow","label":"LMP updates — official Delta first","children":[
+                            {"type":"text","id":"update-intro","text":"Use the official ME3Tweaks LMP Delta v2 updater first. Ferrum reads the deployed _metacmm.txt version metadata or lets you enter the current version manually; normal LMP installations do not need a ModDesc.ini or classic UpdateCode. If no compatible official Delta is available, use the full-package replacement fallback. The legacy classic updater is kept separately for older packages that genuinely publish a classic numeric UpdateCode."},
                             {"type":"folder_picker","id":"update-path","label":"LMP installation folder (optional)","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
-                            {"type":"text_input","id":"classic-update-code","label":"Classic ME3Tweaks UpdateCode (only required for older installs without a stored code)","placeholder":"Numeric [Updates] UpdateCode; not Nexus mod ID 2009"},
-                            {"type":"action","id":"classic-update-check","label":"Check classic LMP incremental updates","action":{"method":"mass_effect.update.classic.check","params":{"path":{"$input":"update-path"},"classic_update_code":{"$input":"classic-update-code"}}}},
-                            {"type":"status","id":"classic-update-check-result","key":"classic-update-check"},
-                            {"type":"data_list","id":"classic-update-file-plan","key":"classic-update-check","collection":"files","primary_field":"path","secondary_fields":["state","expected_size"]},
-                            {"type":"action","id":"classic-update-apply","label":"Apply reviewed LMP mod update","action":{"method":"mass_effect.update.classic.apply","params":{"path":{"$input":"update-path"}}}},
-                            {"type":"status","id":"classic-update-apply-result","key":"classic-update-apply"},
-                            {"type":"group","id":"official-lmp-delta-workflow","label":"Official ME3Tweaks Delta update (automatic)","children":[
-                                {"type":"text","id":"lmp-delta-intro","text":"Use the official ME3Tweaks LMP Delta updater directly against an existing installation. Select the LMP installation folder above and enter its currently installed version (for example 1.0.36). Ferrum downloads the matching official .lmpdelta, verifies every required source file and payload, builds a staged update, verifies the final inventory, and publishes it with rollback protection. No Ferrum source-package record or ModDesc.ini picker is required. The selected version chooses the Delta chain; file hashes remain authoritative. MilanHost is managed separately. Close the game before applying."},
+                            {"type":"group","id":"official-lmp-delta-workflow","label":"Primary: official ME3Tweaks LMP Delta v2 (direct installation)","children":[
+                                {"type":"text","id":"lmp-delta-intro","text":"Use Ferrum's native official ME3Tweaks LMP Delta v2 updater directly against the selected installed LMP directory. Detect the installed version from _metacmm.txt or enter it manually (for example 1.0.36). Ferrum follows the official stable Delta chain, verifies every source file and payload, builds a staged update, verifies the final inventory, then publishes it with a retained rollback backup. No ModDesc.ini, classic UpdateCode, Mod Manager library copy or Ferrum source-package record is required. MilanHost and Milan Launcher support remain independently managed. Close the game before applying."},
+                                {"type":"action","id":"detect-lmp-delta-version","label":"Detect installed LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
+                                {"type":"status","id":"detect-lmp-delta-version-result","key":"detect-lmp-delta-version"},
                                 {"type":"text_input","id":"delta-installed-version","label":"Currently installed LMP version","placeholder":"e.g. 1.0.36"},
                                 {"type":"action","id":"check-official-lmp-delta","label":"Check official LMP Delta updates","action":{"method":"mass_effect.lmp.update.delta.check","params":{"path":{"$input":"update-path"},"installed_version":{"$input":"delta-installed-version"}}}},
                                 {"type":"status","id":"official-lmp-delta-check-result","key":"check-official-lmp-delta"},
@@ -246,6 +243,16 @@ fn dispatch(request: Request) -> Response {
                                 {"type":"status","id":"full-lmp-update-preflight-result","key":"preflight-full-lmp-update"},
                                 {"type":"action","id":"apply-full-lmp-update","label":"Apply full-package LMP update","action":{"method":"mass_effect.lmp.update.full.apply","params":{"archive_path":{"$input":"full-lmp-update-archive"},"game_root":{"$input":"full-lmp-update-game-root"},"target_root":{"$input":"update-path"},"backup_root":{"$input":"full-lmp-update-backup-root"}}}},
                                 {"type":"status","id":"full-lmp-update-apply-result","key":"apply-full-lmp-update"}
+                            ]},
+                            {"type":"group","id":"classic-lmp-legacy-workflow","label":"Legacy compatibility: classic ME3Tweaks updater","children":[
+                                {"type":"text","id":"classic-lmp-legacy-intro","text":"This is not the normal LMP updater. Use it only for an older package that has a numeric [Updates] UpdateCode. Deployed LMP _metacmm.txt metadata and Nexus mod ID 2009 are not classic UpdateCodes. Most installations should use the official Delta v2 workflow above; do not search for or select a ModDesc.ini just to update a normal deployed LMP installation."},
+                            {"type":"text_input","id":"classic-update-code","label":"Classic ME3Tweaks UpdateCode (only required for older installs without a stored code)","placeholder":"Numeric [Updates] UpdateCode; not Nexus mod ID 2009"},
+                            {"type":"action","id":"classic-update-check","label":"Check classic LMP incremental updates","action":{"method":"mass_effect.update.classic.check","params":{"path":{"$input":"update-path"},"classic_update_code":{"$input":"classic-update-code"}}}},
+                            {"type":"status","id":"classic-update-check-result","key":"classic-update-check"},
+                            {"type":"data_list","id":"classic-update-file-plan","key":"classic-update-check","collection":"files","primary_field":"path","secondary_fields":["state","expected_size"]},
+                            {"type":"action","id":"classic-update-apply","label":"Apply reviewed LMP mod update","action":{"method":"mass_effect.update.classic.apply","params":{"path":{"$input":"update-path"}}}},
+                            {"type":"status","id":"classic-update-apply-result","key":"classic-update-apply"},
+
                             ]},
                             {"type":"text","id":"nexus-core-metadata-intro","text":"Fetch the current Project Milan LMP file list and author-declared update links using your connected Nexus account. Core handles authentication; the module receives metadata only. This does not download or install files."},
                             {"type":"action","id":"fetch-nexus-lmp-files","label":"Fetch Nexus LMP metadata","action":{"method":"mass_effect.nexus.lmp_files","params":{}}},
@@ -303,6 +310,20 @@ fn dispatch(request: Request) -> Response {
                                 {"type":"status","id":"milanhost-manual-check-result","key":"check-milanhost-updates-manual"},
                                 {"type":"status","id":"milanhost-manual-apply-result","key":"apply-milanhost-update-manual"}
                             ]}
+                        ]}
+                    ]
+                },
+                {
+                    "id": "me3tweaks-manager",
+                    "title": "ME3Tweaks Manager (Fallback)",
+                    "nodes": [
+                        {"type":"group","id":"me3tweaks-manager-fallback","label":"Optional Proton compatibility fallback","children":[
+                            {"type":"text","id":"me3tweaks-manager-intro","text":"Ferrum's native LMP installer and official Delta v2 updater are the preferred route. Use ME3Tweaks Manager only as a last resort when Ferrum cannot apply an available update. The upstream Manager is Windows-only; Ferrum downloads the latest verified 10.0.2-or-newer installer and opens it through Steam's selected Proton tool. Complete the extractor/install wizard, then select the installed Manager executable below to open it from Ferrum. Its own updater can maintain the Manager. This fallback is not required for fresh Ferrum LMP installs or native Delta updates."},
+                            {"type":"action","id":"install-me3tweaks-manager","label":"Download and run the latest compatible ME3Tweaks installer","action":{"method":"mass_effect.me3tweaks.manager.install","params":{}}},
+                            {"type":"status","id":"install-me3tweaks-manager-result","key":"install-me3tweaks-manager"},
+                            {"type":"file_picker","id":"me3tweaks-manager-executable","label":"ME3Tweaks installer or installed Manager executable","placeholder":"Select ME3TweaksModManagerExtractor.exe or ME3TweaksModManager.exe"},
+                            {"type":"action","id":"launch-me3tweaks-manager","label":"Open selected ME3Tweaks executable through Proton","action":{"method":"mass_effect.me3tweaks.manager.launch","params":{"executable_path":{"$input":"me3tweaks-manager-executable"}}}},
+                            {"type":"status","id":"launch-me3tweaks-manager-result","key":"launch-me3tweaks-manager"}
                         ]}
                     ]
                 },
@@ -767,6 +788,21 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => failure(request.id, "milanhost_update_failed", error),
             }
         }
+        "mass_effect.me3tweaks.manager.install" => {
+            match me3tweaks_manager::download_and_launch_installer() {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "me3tweaks_manager_install_failed", error),
+            }
+        }
+        "mass_effect.me3tweaks.manager.launch" => {
+            let Some(path) = request.params.get("executable_path").and_then(Value::as_str) else {
+                return failure(request.id, "invalid_params", "Select the ME3Tweaks Manager installer or executable first");
+            };
+            match me3tweaks_manager::launch_executable(Path::new(path)) {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "me3tweaks_manager_launch_failed", error),
+            }
+        }
         _ => failure(request.id, "method_not_found", format!("Unknown method: {}", request.method)),
     }
 }
@@ -844,6 +880,8 @@ fn main() {
             "mass_effect.milanlauncher.update.apply".into(),
             "mass_effect.milanhost.update.check".into(),
             "mass_effect.milanhost.update.apply".into(),
+            "mass_effect.me3tweaks.manager.install".into(),
+            "mass_effect.me3tweaks.manager.launch".into(),
         ],
     };
     if serde_json::to_writer(&mut stdout, &initialize_response).is_err()
@@ -968,7 +1006,16 @@ mod tests {
         let update_nodes = contribution["screens"][2]["nodes"][0]["children"].as_array().unwrap();
         assert!(update_nodes.iter().any(|node| node["type"] == "folder_picker"
             && node["id"] == "update-path"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "text_input"
+        let delta_position = update_nodes.iter().position(|node| node["id"] == "official-lmp-delta-workflow")
+            .expect("official Delta updater must be present");
+        let legacy_position = update_nodes.iter().position(|node| node["id"] == "classic-lmp-legacy-workflow")
+            .expect("legacy classic updater must remain available");
+        assert!(delta_position < legacy_position, "official Delta must appear before the classic updater");
+        let legacy_nodes = update_nodes.iter()
+            .find(|node| node["id"] == "classic-lmp-legacy-workflow")
+            .and_then(|node| node["children"].as_array())
+            .expect("classic updater must be nested under the legacy fallback");
+        assert!(legacy_nodes.iter().any(|node| node["type"] == "text_input"
             && node["id"] == "classic-update-code"));
         let delta_nodes = update_nodes.iter()
             .find(|node| node["id"] == "official-lmp-delta-workflow")
@@ -989,16 +1036,16 @@ mod tests {
             && node["action"]["method"] == "mass_effect.lmp.update.full.preflight"));
         assert!(full_package_nodes.iter().any(|node| node["id"] == "apply-full-lmp-update"
             && node["action"]["method"] == "mass_effect.lmp.update.full.apply"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "classic-update-check"
+        assert!(legacy_nodes.iter().any(|node| node["id"] == "classic-update-check"
             && node["action"]["method"] == "mass_effect.update.classic.check"
             && node["action"]["params"]["path"]["$input"] == "update-path"
             && node["action"]["params"]["classic_update_code"]["$input"] == "classic-update-code"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "classic-update-apply"
+        assert!(legacy_nodes.iter().any(|node| node["id"] == "classic-update-apply"
             && node["action"]["method"] == "mass_effect.update.classic.apply"
             && node["action"]["params"]["path"]["$input"] == "update-path"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "status"
+        assert!(legacy_nodes.iter().any(|node| node["type"] == "status"
             && node["id"] == "classic-update-check-result" && node["key"] == "classic-update-check"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "status"
+        assert!(legacy_nodes.iter().any(|node| node["type"] == "status"
             && node["id"] == "classic-update-apply-result" && node["key"] == "classic-update-apply"));
         assert!(update_nodes.iter().any(|node| node["id"] == "inspect-installed-version"
             && node["action"]["method"] == "mass_effect.update.inspect"));
@@ -1058,5 +1105,11 @@ mod tests {
             && node["action"]["method"] == "mass_effect.lmp.package.import"));
         assert!(install_nodes.iter().any(|node| node["id"] == "list-lmp-packages"
             && node["action"]["method"] == "mass_effect.lmp.package.list"));
+        let manager_nodes = contribution["screens"][5]["nodes"][0]["children"].as_array().unwrap();
+        assert!(manager_nodes.iter().any(|node| node["id"] == "install-me3tweaks-manager"
+            && node["action"]["method"] == "mass_effect.me3tweaks.manager.install"));
+        assert!(manager_nodes.iter().any(|node| node["id"] == "launch-me3tweaks-manager"
+            && node["action"]["method"] == "mass_effect.me3tweaks.manager.launch"
+            && node["action"]["params"]["executable_path"]["$input"] == "me3tweaks-manager-executable"));
     }
 }
