@@ -783,6 +783,13 @@
         "network_access",
         "use_stored_credentials"
       ]
+    },
+    {
+      "method": "minecraft.modpacks.search_curseforge",
+      "permissions": [
+        "network_access",
+        "use_stored_credentials"
+      ]
     }
   ]
 }
