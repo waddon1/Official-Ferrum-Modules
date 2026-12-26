@@ -229,8 +229,48 @@ pub fn launch_executable(path: &Path) -> Result<ManagerLaunchResult, String> {
     Ok(result)
 }
 
+fn find_manager_executable(root: &Path, depth: usize, matches: &mut Vec<PathBuf>) {
+    if depth == 0 || matches.len() > 1 { return; }
+    let Ok(entries) = fs::read_dir(root) else { return; };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(metadata) = fs::symlink_metadata(&path) else { continue; };
+        if metadata.file_type().is_symlink() { continue; }
+        if metadata.is_file()
+            && path.file_name().is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("ME3TweaksModManager.exe")) {
+            matches.push(path);
+            if matches.len() > 1 { return; }
+        } else if metadata.is_dir() {
+            find_manager_executable(&path, depth - 1, matches);
+            if matches.len() > 1 { return; }
+        }
+    }
+}
+
+fn discover_manager_in_proton_prefix() -> Result<PathBuf, String> {
+    let selection = ferrum_mass_effect_module::proton::discover_steam_proton()?;
+    let users = selection.compat_data_path.join("pfx/drive_c/users");
+    let mut matches = Vec::new();
+    if users.is_dir() {
+        // ME3Tweaks' documented Linux/Proton default is Documents/ME3TweaksModManager.
+        // Search only the Proton prefix's user profile tree, never the whole host.
+        find_manager_executable(&users, 6, &mut matches);
+    }
+    match matches.as_slice() {
+        [path] => path.canonicalize().map_err(|e| format!("cannot resolve discovered ME3Tweaks Manager: {e}")),
+        [] => Err(format!(
+            "ME3Tweaks Manager was not found in the Mass Effect Steam Proton prefix ({}). Run the extractor once; it normally creates Documents/ME3TweaksModManager/ME3TweaksModManager.exe.",
+            users.display()
+        )),
+        _ => Err("Multiple ME3Tweaks Manager executables were found in the Proton prefix. Remove the obsolete copy so Ferrum can select the installed version unambiguously.".into()),
+    }
+}
+
 pub fn launch_saved_manager() -> Result<ManagerLaunchResult, String> {
-    let executable = load_saved_manager()?;
+    let executable = match load_saved_manager() {
+        Ok(path) if path.is_file() => path,
+        _ => discover_manager_in_proton_prefix()?,
+    };
     launch_executable(&executable)
 }
 
