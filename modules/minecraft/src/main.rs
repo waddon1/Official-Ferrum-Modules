@@ -735,6 +735,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.instances.native.rename".into(),
                 "minecraft.instances.native.duplicate".into(),
                 "minecraft.instances.native.delete".into(),
+                "minecraft.instances.install.modrinth".into(),
+                "minecraft.instances.install.curseforge".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
                 "minecraft.skin.library.import_url".into(),
@@ -823,27 +825,48 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let outcome = match request.method.as_str() {
-            "minecraft.account.status" => match runtime.block_on(auth::theseus_status(&root)) {
+            "minecraft.account.status" => match runtime.block_on(auth::status()) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_account_status_failed".into(), message }),
             },
-            "minecraft.account.begin_login" => match runtime.block_on(auth::theseus_begin_login(&root)) {
+            "minecraft.account.begin_login" => match runtime.block_on(auth::begin_login()) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_begin_failed".into(), message }),
             },
-            "minecraft.account.complete_login" => match runtime.block_on(auth::theseus_complete_login(&root)) {
+            "minecraft.account.complete_login" => match runtime.block_on(auth::complete_login()) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_finish_failed".into(), message }),
             },
-            "minecraft.account.logout" => match runtime.block_on(auth::theseus_logout(&root)) {
+            "minecraft.account.logout" => match runtime.block_on(auth::logout()) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_logout_failed".into(), message }),
             },
-            "minecraft.account.launch_session" => match runtime.block_on(auth::theseus_launch_session(&root)) {
+            "minecraft.account.launch_session" => match runtime.block_on(auth::launch_session()) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_auth_required".into(), message }),
             },
 
+
+            "minecraft.instances.install.modrinth" => {
+                let project = request.params.get("project_slug").and_then(Value::as_str).unwrap_or("");
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let selected = request.params.get("selected_version").and_then(Value::as_str);
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_modrinth_project(&root, project, name, selected, &mut progress)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_modrinth_install_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.install.curseforge" => {
+                let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
+                let file = request.params.get("file_id").and_then(Value::as_str).unwrap_or("");
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_curseforge_project(&root, project, file, name, &mut progress)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_curseforge_install_failed".into(), message }),
+                }
+            },
             "minecraft.instances.native.list" => match instance::list(&root) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_list_failed".into(), message }),
@@ -2309,8 +2332,7 @@ async fn featured_modpack_nodes() -> Vec<Value> {
     nodes
 }
 
-fn describe_module_ui(root: &Path) -> Result<Value, String> {
-    theseus_bridge::prepare_runtime_data(root)?;
+fn describe_module_ui(_root: &Path) -> Result<Value, String> {
     Ok(ui::describe(ID, Vec::new()))
 }
 
