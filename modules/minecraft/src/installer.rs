@@ -143,7 +143,7 @@ where F: FnMut(Value) {
         if selected.is_empty() || selected.len() > 128 || selected.chars().any(char::is_control) {
             return Err("invalid selected Modrinth version".into());
         }
-        versions.iter().find(|v| v.get("version_number").and_then(Value::as_str) == Some(selected))
+        versions.iter().find(|v| v.get("id").and_then(Value::as_str) == Some(selected) || v.get("version_number").and_then(Value::as_str) == Some(selected))
             .ok_or_else(|| format!("selected Modrinth version '{selected}' is no longer available"))?
     } else {
         versions.iter().find(|v| v.get("version_type").and_then(Value::as_str) == Some("release"))
