@@ -42,18 +42,64 @@ struct Response {
     error: Option<String>,
 }
 
-fn socket_path() -> Result<PathBuf> {
-    let raw = env::var_os("FERRUM_THESEUS_SOCKET_PATH")
-        .context("FERRUM_THESEUS_SOCKET_PATH must point to the short IPC socket path")?;
-    let path = PathBuf::from(raw);
-    if !path.is_absolute() || path.as_os_str().as_encoded_bytes().len() > 100 {
-        bail!("Theseus IPC socket path must be absolute and no longer than 100 bytes");
+fn fallback_socket_path(uid: u32) -> Result<PathBuf> {
+    if let Some(runtime_dir) = env::var_os("XDG_RUNTIME_DIR") {
+        let runtime_dir = PathBuf::from(runtime_dir);
+        if runtime_dir.is_absolute() {
+            if let Ok(metadata) = fs::symlink_metadata(&runtime_dir) {
+                if !metadata.file_type().is_symlink()
+                    && metadata.is_dir()
+                    && metadata.uid() == uid
+                    && metadata.permissions().mode() & 0o077 == 0
+                {
+                    let socket = runtime_dir.join("ferrum-minecraft.sock");
+                    if socket.as_os_str().as_encoded_bytes().len() <= 100 {
+                        return Ok(socket);
+                    }
+                }
+            }
+        }
     }
+
+    let directory = env::temp_dir().join(format!("ferrum-{}-mc", uid));
+    fs::create_dir_all(&directory).context("creating private fallback Theseus socket directory")?;
+    let metadata = fs::symlink_metadata(&directory)
+        .context("inspecting private fallback Theseus socket directory")?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() || metadata.uid() != uid {
+        bail!("fallback Theseus socket directory must be owned by the current user");
+    }
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
+        .context("securing private fallback Theseus socket directory")?;
+    let socket = directory.join("runtime.sock");
+    if socket.as_os_str().as_encoded_bytes().len() > 100 {
+        bail!("fallback Theseus socket path exceeds the Unix socket limit");
+    }
+    Ok(socket)
+}
+
+fn select_socket_path(configured: Option<PathBuf>, uid: u32) -> Result<PathBuf> {
+    match configured {
+        Some(path) if path.is_absolute() && path.as_os_str().as_encoded_bytes().len() <= 100 => Ok(path),
+        Some(path) => {
+            eprintln!(
+                "Ignoring invalid or overlong Theseus socket path ({} bytes): {}",
+                path.as_os_str().as_encoded_bytes().len(),
+                path.display()
+            );
+            fallback_socket_path(uid)
+        }
+        None => fallback_socket_path(uid),
+    }
+}
+
+fn socket_path() -> Result<PathBuf> {
+    let uid = fs::metadata("/proc/self")
+        .context("determining current user ID")?.uid();
+    let configured = env::var_os("FERRUM_THESEUS_SOCKET_PATH").map(PathBuf::from);
+    let path = select_socket_path(configured, uid)?;
     let parent = path.parent().context("Theseus socket path has no parent directory")?;
     let metadata = fs::symlink_metadata(parent)
         .context("inspecting private Theseus socket directory")?;
-    let uid = fs::metadata("/proc/self")
-        .context("determining current user ID")?.uid();
     if metadata.file_type().is_symlink()
         || !metadata.is_dir()
         || metadata.uid() != uid
@@ -967,6 +1013,24 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
+
+#[cfg(test)]
+mod socket_path_tests {
+    use super::*;
+
+    #[test]
+    fn overlong_configured_socket_uses_a_short_private_fallback() {
+        let uid = fs::metadata("/proc/self").unwrap().uid();
+        let long_path = PathBuf::from(format!("/tmp/{}", "long-directory-name/".repeat(12)))
+            .join("runtime.sock");
+        assert!(long_path.as_os_str().as_encoded_bytes().len() > 100);
+
+        let selected = select_socket_path(Some(long_path), uid).unwrap();
+
+        assert!(selected.is_absolute());
+        assert!(selected.as_os_str().as_encoded_bytes().len() <= 100);
+    }
+}
 
 #[cfg(test)]
 mod update_preview_tests {

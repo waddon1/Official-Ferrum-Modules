@@ -155,6 +155,71 @@ PY
 grep -Fq 'Previously configured Theseus directory' "$DIRS_SOURCE"
 grep -Fq 'Falling back to the current Theseus app directory' "$DIRS_SOURCE"
 
+# A stale move checkpoint can still reference the old absolute data root even
+# after prev_custom_dir has been recovered above. Missing checkpoint roots must
+# not prevent Theseus from opening its existing database.
+MOVE_SOURCE="$UPSTREAM_DIR/packages/app-lib/src/state/dirs/move_app_directory.rs"
+python3 - "$DIRS_SOURCE" "$MOVE_SOURCE" <<'PY'
+from pathlib import Path
+import sys
+
+dirs_path = Path(sys.argv[1])
+source = dirs_path.read_text()
+old = """        for root in previous
+            .iter()
+            .chain(std::iter::once(&destination))
+            .chain(pending_roots)
+        {
+            let root = fs::canonicalize(root).await?;
+            if locked_roots.insert(root.clone()) {
+"""
+new = """        for root in previous
+            .iter()
+            .chain(std::iter::once(&destination))
+            .chain(pending_roots)
+        {
+            let root = match fs::canonicalize(root).await {
+                Ok(root) => root,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    tracing::warn!(
+                        "Skipping missing root from an interrupted Theseus directory move: {}",
+                        root.display()
+                    );
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if locked_roots.insert(root.clone()) {
+"""
+if source.count(old) != 1:
+    raise SystemExit("Could not uniquely locate Theseus move-root locking loop")
+dirs_path.write_text(source.replace(old, new, 1))
+
+move_path = Path(sys.argv[2])
+source = move_path.read_text()
+old = """    let from = fs::canonicalize(from).await?;
+    let to = fs::canonicalize(to).await?;
+    if from == to {
+"""
+new = """    // The copy may have committed and the old root may subsequently have
+    // disappeared (for example after a Flatpak data-root rename). In that
+    // case the destination is authoritative; finish the checkpoint cleanup
+    // without trying to canonicalize a path which no longer exists.
+    let from = match fs::canonicalize(from).await {
+        Ok(from) => from,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => from.to_path_buf(),
+        Err(error) => return Err(error.into()),
+    };
+    let to = fs::canonicalize(to).await?;
+    if from == to {
+"""
+if source.count(old) != 1:
+    raise SystemExit("Could not uniquely locate Theseus completed-move cleanup roots")
+move_path.write_text(source.replace(old, new, 1))
+PY
+grep -Fq 'Skipping missing root from an interrupted Theseus directory move' "$DIRS_SOURCE"
+grep -Fq 'destination is authoritative' "$MOVE_SOURCE"
+
 python3 - "$API_SOURCE/minecraft_auth.rs" <<'PY'
 from pathlib import Path
 import sys
