@@ -1114,8 +1114,8 @@ mod tests {
         let manager_nodes = contribution["screens"][5]["nodes"][0]["children"].as_array().unwrap();
         assert!(manager_nodes.iter().any(|node| node["id"] == "install-me3tweaks-manager"
             && node["action"]["method"] == "mass_effect.me3tweaks.manager.install"));
-        assert!(manager_nodes.iter().any(|node| node["id"] == "launch-me3tweaks-manager"
-            && node["action"]["method"] == "mass_effect.me3tweaks.manager.launch"
-            && node["action"]["params"]["executable_path"]["$input"] == "me3tweaks-manager-executable"));
+        assert!(manager_nodes.iter().any(|node| node["id"] == "reopen-me3tweaks-manager"
+            && node["action"]["method"] == "mass_effect.me3tweaks.manager.reopen"));
+        assert!(!manager_nodes.iter().any(|node| node["type"] == "file_picker"));
     }
 }
