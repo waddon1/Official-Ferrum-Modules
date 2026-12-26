@@ -62,18 +62,20 @@ Provider-specific code must not own instance lifecycle. Both providers must feed
 
 Do not delete or move existing Theseus data during the transition. The new engine must use a distinct native instance directory until it can import/copy existing user instances safely. Keep the old path available for rollback until native install, discovery and launch have passed end-to-end tests.
 
-## Protected Microsoft authentication boundary
+## Native Microsoft authentication extraction (required)
 
-Microsoft authentication is a release-critical, protected subsystem. The native-engine migration must not rewrite, reset, migrate, or replace it as part of installer or instance-manager work.
+Microsoft authentication must become a first-class subsystem owned by the Minecraft module. Theseus must not remain the authenticator or the long-term account/token store.
 
-The current active RPC path in `main.rs` delegates account status, device-code login, logout and launch-session retrieval to the Theseus-backed functions in `auth.rs` (`theseus_status`, `theseus_begin_login`, `theseus_complete_login`, `theseus_logout`, and `theseus_launch_session`). Those functions use the Theseus account store through `theseus_bridge`. The older module-local OAuth/keyring implementation in the same file is explicitly treated as legacy and is cleared by `clear_legacy_microsoft_auth`; it is not safe to assume that the old `session_token()` path represents the account currently signed in through the UI.
+The module already contains a dormant native Microsoft device-code implementation in `auth.rs`: Microsoft OAuth device flow, Xbox Live/XSTS exchange, Minecraft Services authentication, Java entitlement/profile checks, refresh-token rotation in the OS credential store, launch-session generation, logout, and secure pending-login state. The current RPC dispatch does not use that implementation: it calls `theseus_status`, `theseus_begin_login`, `theseus_complete_login`, `theseus_logout`, and `theseus_launch_session`, which proxy to the Theseus runtime. It also calls `clear_legacy_microsoft_auth`, which deletes the old module-owned Microsoft refresh token and profile. This deletion must be removed as part of extraction; it must never run during account status checks.
 
-Migration rules:
+Extraction requirements:
 
-- Do not edit `auth.rs`, the Microsoft account RPC routes, the account UI, keyring identifiers, token refresh behaviour, or Theseus account storage while implementing installation/instance management.
-- Native launch must initially call the existing `minecraft.account.launch_session` flow and consume its short-lived session response. It must not ask the user to sign in again or introduce a second account store.
-- Keep the Theseus authentication/account component available as a compatibility service while replacing the game lifecycle. Removing the full Theseus runtime is blocked until an independently tested authentication adapter can read or safely migrate the currently active account without losing sign-in state.
-- Add regression checks that the account UI RPC names and permissions remain unchanged, and test: already-signed-in status, launch-session retrieval, device-code login, logout, and restart persistence.
-- Any future authentication migration must be a separate, reviewable change with an explicit rollback path and user-visible proof that existing signed-in accounts remain signed in.
+- Make the module-owned `auth.rs` implementation authoritative for `minecraft.account.status`, `begin_login`, `complete_login`, `logout`, and `launch_session`. Preserve the existing RPC names, response fields, UI flow, permissions, Microsoft client ID, secure OS keyring use, device-code polling semantics, Xbox/XSTS exchange, entitlement validation, and refresh-token rotation.
+- The native launch manager must request a short-lived launch session from this module API and pass its access token, username and UUID to the normal Minecraft launch arguments. The refresh token must never leave the module or be written to instance metadata, logs, or the host protocol.
+- Keep CurseForge credentials isolated from Microsoft credentials. Preserve the current keyring service/account identifiers or perform a deliberate, tested migration; deleting Microsoft credentials during status checks is prohibited.
+- Existing Theseus account state must remain untouched during development and rollback. Before removing the Theseus runtime, provide an explicit one-time account migration path if its stored refresh credential can be exported safely. If it cannot, disclose that a one-time Microsoft sign-in will be required; do not silently discard the old account or claim seamless migration.
+- The account subsystem must be usable without starting Theseus. Native instance install, discovery, mod management and updates must not require sign-in; only online-authenticated game launch should request a launch session.
+- Regression tests must cover signed-in status, QR/device-code login, polling/slow-down/expiry/decline, Xbox/XSTS errors, Java entitlement and profile validation, refresh-token rotation, logout, restart persistence, and launch-session secrecy.
+- Remove the Theseus auth RPC routes and permissions only after all callers have been moved to the module-owned API and the native auth tests pass. Keep instance lifecycle migration separate from this authentication extraction so failures can be isolated and rolled back.
 
 The native installer, instance scanner, mod manager and update manager must remain independent of Microsoft credentials. They must not clear, rewrite or require authentication state. Only the final launch boundary should request the existing launch session.
