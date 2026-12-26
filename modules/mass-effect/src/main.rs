@@ -97,7 +97,7 @@ fn dispatch(request: Request) -> Response {
             let backup_root = request.params.get("backup_root").and_then(Value::as_str)
                 .filter(|path| !path.trim().is_empty()).map(Path::new);
             match ferrum_mass_effect_module::install_preflight::preflight_project_milan_install(
-                Path::new(archive_path), Path::new(game_root), backup_root, Path::new(target_root),
+                Path::new(archive_path), Path::new(game_root), backup_root, &target_root,
             ) {
                 Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
                 Err(error) => failure(request.id, "lmp_install_preflight_failed", error),
@@ -116,7 +116,7 @@ fn dispatch(request: Request) -> Response {
             let backup_root = request.params.get("backup_root").and_then(Value::as_str)
                 .filter(|path| !path.trim().is_empty()).map(Path::new);
             match ferrum_mass_effect_module::install_executor::execute_project_milan_install(
-                Path::new(archive_path), Path::new(game_root), backup_root, Path::new(target_root),
+                Path::new(archive_path), Path::new(game_root), backup_root, &target_root,
             ) {
                 Ok(result) => success(request.id, json!({
                     "status": result.status,
@@ -516,13 +516,20 @@ fn dispatch(request: Request) -> Response {
             let Some(game_root) = request.params.get("game_root").and_then(Value::as_str) else {
                 return failure(request.id, "invalid_params", "Select the original LE3 source game directory first");
             };
-            let Some(target_root) = request.params.get("target_root").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "Select the existing LMP installation to update");
+            // The update-path UI field is optional. An empty string must not
+            // become Path::new("") (which produces a misleading ENOENT); use
+            // the same safe, unique Steam LMP discovery used by other updater
+            // operations when the user has not supplied an explicit LMP root.
+            let target_root = match resolve_lmp_root(&json!({
+                "path": request.params.get("target_root").and_then(Value::as_str).unwrap_or("")
+            })) {
+                Ok(path) => path,
+                Err(error) => return failure(request.id, "lmp_installation_not_found", error),
             };
             let backup_root = request.params.get("backup_root").and_then(Value::as_str)
                 .filter(|path| !path.trim().is_empty()).map(Path::new);
             match ferrum_mass_effect_module::install_executor::preflight_project_milan_update(
-                Path::new(archive), Path::new(game_root), backup_root, Path::new(target_root),
+                Path::new(archive), Path::new(game_root), backup_root, &target_root,
             ) {
                 Ok(value) => success(request.id, value),
                 Err(error) => failure(request.id, "full_lmp_update_preflight_failed", error),
@@ -535,13 +542,20 @@ fn dispatch(request: Request) -> Response {
             let Some(game_root) = request.params.get("game_root").and_then(Value::as_str) else {
                 return failure(request.id, "invalid_params", "Select the original LE3 source game directory first");
             };
-            let Some(target_root) = request.params.get("target_root").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "Select the existing LMP installation to update");
+            // The update-path UI field is optional. An empty string must not
+            // become Path::new("") (which produces a misleading ENOENT); use
+            // the same safe, unique Steam LMP discovery used by other updater
+            // operations when the user has not supplied an explicit LMP root.
+            let target_root = match resolve_lmp_root(&json!({
+                "path": request.params.get("target_root").and_then(Value::as_str).unwrap_or("")
+            })) {
+                Ok(path) => path,
+                Err(error) => return failure(request.id, "lmp_installation_not_found", error),
             };
             let backup_root = request.params.get("backup_root").and_then(Value::as_str)
                 .filter(|path| !path.trim().is_empty()).map(Path::new);
             match ferrum_mass_effect_module::install_executor::execute_project_milan_update(
-                Path::new(archive), Path::new(game_root), backup_root, Path::new(target_root),
+                Path::new(archive), Path::new(game_root), backup_root, &target_root,
             ) {
                 Ok(result) => {
                     let installation_root = result.installation_root.clone();
