@@ -87,7 +87,8 @@ pub fn list(root: &Path) -> Result<Value, String> {
         a.get("name").and_then(Value::as_str).unwrap_or("")
             .to_lowercase().cmp(&b.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase())
     });
-    Ok(json!({"instances": instances, "count": instances.len()}))
+    let count = instances.len();
+    Ok(json!({"instances": instances, "count": count}))
 }
 
 pub fn inspect(root: &Path, name: &str) -> Result<Value, String> {
