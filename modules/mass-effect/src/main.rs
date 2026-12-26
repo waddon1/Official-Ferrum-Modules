@@ -803,6 +803,12 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => failure(request.id, "me3tweaks_manager_launch_failed", error),
             }
         }
+        "mass_effect.me3tweaks.manager.reopen" => {
+            match me3tweaks_manager::launch_saved_manager() {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "me3tweaks_manager_reopen_failed", error),
+            }
+        }
         _ => failure(request.id, "method_not_found", format!("Unknown method: {}", request.method)),
     }
 }
@@ -882,6 +888,7 @@ fn main() {
             "mass_effect.milanhost.update.apply".into(),
             "mass_effect.me3tweaks.manager.install".into(),
             "mass_effect.me3tweaks.manager.launch".into(),
+            "mass_effect.me3tweaks.manager.reopen".into(),
         ],
     };
     if serde_json::to_writer(&mut stdout, &initialize_response).is_err()
