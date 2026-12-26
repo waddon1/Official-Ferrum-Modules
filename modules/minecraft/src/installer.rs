@@ -456,6 +456,71 @@ where F: FnMut(Value) {
     }))
 }
 
+/// Install a clean vanilla instance using the same verified Mojang downloader and shared cache as modpacks.
+pub async fn install_vanilla_instance<F>(
+    root: &Path,
+    instance_name: &str,
+    minecraft_version: &str,
+    progress: &mut F,
+) -> Result<Value, String>
+where
+    F: FnMut(Value),
+{
+    if minecraft_version.is_empty()
+        || minecraft_version.len() > 32
+        || !minecraft_version.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
+    {
+        return Err("invalid Minecraft release version".into());
+    }
+    let instance_name = normalize_modpack_instance_name(instance_name, minecraft_version)?;
+    let instances = crate::instances_directory(root)?;
+    let target = instances.join(&instance_name);
+    if target.exists() {
+        return Err(format!("An instance named '{instance_name}' already exists"));
+    }
+    let staging = instances.join(format!(".staging-vanilla-{}-{}", std::process::id(), DOWNLOAD_TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    fs::create_dir(&staging).await.map_err(|error| format!("could not create vanilla instance staging directory: {error}"))?;
+    let game_dir = staging.join(".minecraft");
+    let cache = root.join("cache").join("minecraft");
+    let result = async {
+        install_vanilla(&game_dir, &cache, minecraft_version, minecraft_version, progress).await?;
+        let metadata = serde_json::json!({
+            "name": instance_name,
+            "pack_name": format!("Minecraft {minecraft_version}"),
+            "pack_version": minecraft_version,
+            "mc_version": minecraft_version,
+            "loader": "vanilla",
+            "loader_version": "",
+            "version_id": minecraft_version,
+            "game_directory": ".minecraft",
+            "source_provider": "vanilla",
+            "modpack_engine": "ferrum-native",
+            "launch": {
+                "java_path": "",
+                "memory_mb": null,
+                "min_memory_mb": null,
+                "jvm_args": "",
+                "game_args": ""
+            }
+        });
+        fs::write(staging.join("instance.json"), serde_json::to_vec_pretty(&metadata).map_err(|error| error.to_string())?)
+            .await.map_err(|error| format!("could not write vanilla instance metadata: {error}"))?;
+        fs::rename(&staging, &target).await.map_err(|error| format!("could not publish vanilla instance: {error}"))?;
+        Ok::<(), String>(())
+    }.await;
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging).await;
+    }
+    result?;
+    Ok(serde_json::json!({
+        "installed": true,
+        "instance": instance_name,
+        "minecraft_version": minecraft_version,
+        "loader": "vanilla",
+        "instance_path": target
+    }))
+}
+
 fn copy_fme_instance_overrides(source: &Path, game_dir: &Path) -> Result<(), String> {
     use std::fs;
     let source_meta = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
