@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "io.github.waddon1.mass-effect",
   "name": "Mass Effect Legendary Edition",
-  "version": "0.1.32",
+  "version": "0.1.33",
   "description": "Linux-first Mass Effect Legendary Edition Multiplayer management for Ferrum.",
   "protocol": {
     "major": 1,
@@ -221,11 +221,18 @@
     },
     {
       "method": "mass_effect.me3tweaks.manager.install",
-      "permissions": ["read_game_directory", "read_module_data", "write_module_data", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "read_module_data",
+        "write_module_data",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.me3tweaks.manager.launch",
-      "permissions": ["read_game_directory"]
+      "permissions": [
+        "read_game_directory"
+      ]
     },
     {
       "method": "mass_effect.nexus.lmp_files",
