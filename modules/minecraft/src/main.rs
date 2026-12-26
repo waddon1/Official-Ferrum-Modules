@@ -16,6 +16,7 @@ mod fme_server;
 mod skin;
 mod ui;
 mod installer;
+mod instance;
 mod loaders;
 mod server;
 mod packwiz;
@@ -729,6 +730,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.account.begin_login".into(),
                 "minecraft.account.complete_login".into(),
                 "minecraft.account.logout".into(),
+                "minecraft.instances.native.list".into(),
+                "minecraft.instances.native.inspect".into(),
+                "minecraft.instances.native.rename".into(),
+                "minecraft.instances.native.duplicate".into(),
+                "minecraft.instances.native.delete".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
                 "minecraft.skin.library.import_url".into(),
@@ -836,6 +842,41 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "minecraft.account.launch_session" => match runtime.block_on(auth::theseus_launch_session(&root)) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_auth_required".into(), message }),
+            },
+
+            "minecraft.instances.native.list" => match instance::list(&root) {
+                Ok(value) => Outcome::Success(value),
+                Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_list_failed".into(), message }),
+            },
+            "minecraft.instances.native.inspect" => {
+                let name = request.params.get("name").and_then(Value::as_str).unwrap_or("");
+                match instance::inspect(&root, name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_inspect_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.rename" => {
+                let old_name = request.params.get("old_name").and_then(Value::as_str).unwrap_or("");
+                let new_name = request.params.get("new_name").and_then(Value::as_str).unwrap_or("");
+                match instance::rename(&root, old_name, new_name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_rename_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.duplicate" => {
+                let source_name = request.params.get("source_name").and_then(Value::as_str).unwrap_or("");
+                let new_name = request.params.get("new_name").and_then(Value::as_str).unwrap_or("");
+                match instance::duplicate(&root, source_name, new_name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_duplicate_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.delete" => {
+                let name = request.params.get("name").and_then(Value::as_str).unwrap_or("");
+                match instance::delete(&root, name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_delete_failed".into(), message }),
+                }
             },
             "minecraft.theseus.health" => match runtime.block_on(theseus_bridge::request(&root, "runtime.health", json!({}))) {
                 Ok(value) => Outcome::Success(value),
