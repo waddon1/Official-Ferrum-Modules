@@ -61,3 +61,19 @@ Provider-specific code must not own instance lifecycle. Both providers must feed
 ## Safety and migration
 
 Do not delete or move existing Theseus data during the transition. The new engine must use a distinct native instance directory until it can import/copy existing user instances safely. Keep the old path available for rollback until native install, discovery and launch have passed end-to-end tests.
+
+## Protected Microsoft authentication boundary
+
+Microsoft authentication is a release-critical, protected subsystem. The native-engine migration must not rewrite, reset, migrate, or replace it as part of installer or instance-manager work.
+
+The current active RPC path in `main.rs` delegates account status, device-code login, logout and launch-session retrieval to the Theseus-backed functions in `auth.rs` (`theseus_status`, `theseus_begin_login`, `theseus_complete_login`, `theseus_logout`, and `theseus_launch_session`). Those functions use the Theseus account store through `theseus_bridge`. The older module-local OAuth/keyring implementation in the same file is explicitly treated as legacy and is cleared by `clear_legacy_microsoft_auth`; it is not safe to assume that the old `session_token()` path represents the account currently signed in through the UI.
+
+Migration rules:
+
+- Do not edit `auth.rs`, the Microsoft account RPC routes, the account UI, keyring identifiers, token refresh behaviour, or Theseus account storage while implementing installation/instance management.
+- Native launch must initially call the existing `minecraft.account.launch_session` flow and consume its short-lived session response. It must not ask the user to sign in again or introduce a second account store.
+- Keep the Theseus authentication/account component available as a compatibility service while replacing the game lifecycle. Removing the full Theseus runtime is blocked until an independently tested authentication adapter can read or safely migrate the currently active account without losing sign-in state.
+- Add regression checks that the account UI RPC names and permissions remain unchanged, and test: already-signed-in status, launch-session retrieval, device-code login, logout, and restart persistence.
+- Any future authentication migration must be a separate, reviewable change with an explicit rollback path and user-visible proof that existing signed-in accounts remain signed in.
+
+The native installer, instance scanner, mod manager and update manager must remain independent of Microsoft credentials. They must not clear, rewrite or require authentication state. Only the final launch boundary should request the existing launch session.
