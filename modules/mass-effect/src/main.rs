@@ -318,12 +318,11 @@ fn dispatch(request: Request) -> Response {
                     "title": "ME3Tweaks Manager (Fallback)",
                     "nodes": [
                         {"type":"group","id":"me3tweaks-manager-fallback","label":"Optional Proton compatibility fallback","children":[
-                            {"type":"text","id":"me3tweaks-manager-intro","text":"Ferrum's native LMP installer and official Delta v2 updater are the preferred route. Use ME3Tweaks Manager only as a last resort when Ferrum cannot apply an available update. The upstream Manager is Windows-only; Ferrum downloads the latest verified 10.0.2-or-newer installer and opens it through Steam's selected Proton tool. Complete the extractor/install wizard, then select the installed Manager executable below to open it from Ferrum. Its own updater can maintain the Manager. This fallback is not required for fresh Ferrum LMP installs or native Delta updates."},
-                            {"type":"action","id":"install-me3tweaks-manager","label":"Download and run the latest compatible ME3Tweaks installer","action":{"method":"mass_effect.me3tweaks.manager.install","params":{}}},
+                            {"type":"text","id":"me3tweaks-manager-intro","text":"Ferrum's native LMP installer and official Delta v2 updater are the preferred route. Use ME3Tweaks Manager only as a last resort when Ferrum cannot apply an available update. The upstream Manager is Windows-only; Ferrum downloads the latest verified 10.0.2-or-newer installer and opens it through Steam's selected Proton tool. Run the extractor once. Ferrum automatically searches the Mass Effect Steam Proton prefix for Documents/ME3TweaksModManager/ME3TweaksModManager.exe and remembers the discovered path. Use Find and open installed ME3Tweaks Manager on later visits to reopen it and run its own updater without reinstalling. This fallback is not required for fresh Ferrum LMP installs or native Delta updates."},
+                            {"type":"action","id":"install-me3tweaks-manager","label":"Install or download ME3Tweaks Manager","action":{"method":"mass_effect.me3tweaks.manager.install","params":{}}},
                             {"type":"status","id":"install-me3tweaks-manager-result","key":"install-me3tweaks-manager"},
-                            {"type":"file_picker","id":"me3tweaks-manager-executable","label":"ME3Tweaks installer or installed Manager executable","placeholder":"Select ME3TweaksModManagerExtractor.exe or ME3TweaksModManager.exe"},
-                            {"type":"action","id":"launch-me3tweaks-manager","label":"Open selected ME3Tweaks executable through Proton","action":{"method":"mass_effect.me3tweaks.manager.launch","params":{"executable_path":{"$input":"me3tweaks-manager-executable"}}}},
-                            {"type":"status","id":"launch-me3tweaks-manager-result","key":"launch-me3tweaks-manager"}
+                            {"type":"action","id":"reopen-me3tweaks-manager","label":"Find and open installed ME3Tweaks Manager","action":{"method":"mass_effect.me3tweaks.manager.reopen","params":{}}},
+                            {"type":"status","id":"reopen-me3tweaks-manager-result","key":"reopen-me3tweaks-manager"}
                         ]}
                     ]
                 },
@@ -803,6 +802,12 @@ fn dispatch(request: Request) -> Response {
                 Err(error) => failure(request.id, "me3tweaks_manager_launch_failed", error),
             }
         }
+        "mass_effect.me3tweaks.manager.reopen" => {
+            match me3tweaks_manager::launch_saved_manager() {
+                Ok(result) => success(request.id, serde_json::to_value(result).unwrap_or(Value::Null)),
+                Err(error) => failure(request.id, "me3tweaks_manager_reopen_failed", error),
+            }
+        }
         _ => failure(request.id, "method_not_found", format!("Unknown method: {}", request.method)),
     }
 }
@@ -882,6 +887,7 @@ fn main() {
             "mass_effect.milanhost.update.apply".into(),
             "mass_effect.me3tweaks.manager.install".into(),
             "mass_effect.me3tweaks.manager.launch".into(),
+            "mass_effect.me3tweaks.manager.reopen".into(),
         ],
     };
     if serde_json::to_writer(&mut stdout, &initialize_response).is_err()
@@ -1108,8 +1114,8 @@ mod tests {
         let manager_nodes = contribution["screens"][5]["nodes"][0]["children"].as_array().unwrap();
         assert!(manager_nodes.iter().any(|node| node["id"] == "install-me3tweaks-manager"
             && node["action"]["method"] == "mass_effect.me3tweaks.manager.install"));
-        assert!(manager_nodes.iter().any(|node| node["id"] == "launch-me3tweaks-manager"
-            && node["action"]["method"] == "mass_effect.me3tweaks.manager.launch"
-            && node["action"]["params"]["executable_path"]["$input"] == "me3tweaks-manager-executable"));
+        assert!(manager_nodes.iter().any(|node| node["id"] == "reopen-me3tweaks-manager"
+            && node["action"]["method"] == "mass_effect.me3tweaks.manager.reopen"));
+        assert!(!manager_nodes.iter().any(|node| node["type"] == "file_picker"));
     }
 }
