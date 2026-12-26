@@ -34,6 +34,13 @@ fn instance_path(root: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+fn safe_relative_game_directory(value: &str) -> bool {
+    let path = Path::new(value);
+    !path.as_os_str().is_empty()
+        && !path.is_absolute()
+        && path.components().all(|part| matches!(part, Component::Normal(_)))
+}
+
 fn read_metadata(path: &Path) -> Result<Value, String> {
     let meta_path = path.join("instance.json");
     let meta = fs::symlink_metadata(&meta_path)
@@ -91,10 +98,7 @@ pub fn inspect(root: &Path, name: &str) -> Result<Value, String> {
         object.insert("instance_path".into(), json!(path.to_string_lossy()));
         let game_dir = object.get("game_directory").and_then(Value::as_str).unwrap_or(".minecraft");
         let relative = Path::new(game_dir);
-        if relative.as_os_str().is_empty()
-            || relative.is_absolute()
-            || relative.components().any(|part| !matches!(part, Component::Normal(_)))
-        {
+        if !safe_relative_game_directory(game_dir) {
             return Err("Instance metadata contains an unsafe game directory path".into());
         }
         let game_path = path.join(relative);
@@ -201,9 +205,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_non_relative_game_paths_in_metadata() {
-        let path = Path::new("instance");
-        let _ = path;
-        assert!(Path::new("../outside").components().any(|c| matches!(c, Component::ParentDir)));
+    fn validates_game_directory_paths() {
+        for path in ["", ".", "../outside", "a/../../outside", "/tmp/game", "a/./b"] {
+            assert!(!safe_relative_game_directory(path), "accepted unsafe path {path:?}");
+        }
+        for path in [".minecraft", "game", "instances/pack/.minecraft"] {
+            assert!(safe_relative_game_directory(path), "rejected safe path {path:?}");
+        }
     }
 }
