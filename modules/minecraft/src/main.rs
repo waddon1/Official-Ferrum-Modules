@@ -737,6 +737,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.instances.native.delete".into(),
                 "minecraft.instances.install.modrinth".into(),
                 "minecraft.instances.install.curseforge".into(),
+                "minecraft.instances.install.vanilla".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
                 "minecraft.skin.library.import_url".into(),
@@ -856,6 +857,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 match runtime.block_on(installer::install_modrinth_project(&root, project, name, selected, &mut progress)) {
                     Ok(value) => Outcome::Success(value),
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_modrinth_install_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.install.vanilla" => {
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let version = request.params.get("minecraft_version").and_then(Value::as_str).unwrap_or("");
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_vanilla_instance(&root, name, version, &mut progress)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_vanilla_install_failed".into(), message }),
                 }
             },
             "minecraft.instances.install.curseforge" => {
