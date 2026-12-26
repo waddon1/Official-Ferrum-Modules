@@ -187,15 +187,51 @@ fn download_installer(tag: &str, url: &str, size: u64, digest: &str) -> Result<P
     Ok(destination)
 }
 
+fn saved_manager_path() -> Result<PathBuf, String> {
+    Ok(module_data_root()?.join("installed-manager.json"))
+}
+
+fn remember_manager(path: &Path) -> Result<(), String> {
+    let root = cache_root()?;
+    let destination = saved_manager_path()?;
+    let temporary = root.join(".installed-manager.json.part");
+    let value = serde_json::json!({ "executable": path.display().to_string() });
+    fs::write(&temporary, serde_json::to_vec_pretty(&value).map_err(|e| format!("cannot encode Manager settings: {e}"))?)
+        .map_err(|e| format!("cannot save installed Manager location: {e}"))?;
+    fs::rename(&temporary, &destination).map_err(|e| format!("cannot publish installed Manager location: {e}"))
+}
+
+fn load_saved_manager() -> Result<PathBuf, String> {
+    let path = saved_manager_path()?;
+    let bytes = fs::read(&path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            "No installed ME3Tweaks Manager is registered yet. Run the installer once, then select its installed ME3TweaksModManager.exe.".to_owned()
+        } else { format!("cannot read saved ME3Tweaks Manager location: {e}") }
+    })?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|e| format!("saved ME3Tweaks Manager settings are invalid: {e}"))?;
+    let executable = value.get("executable").and_then(Value::as_str)
+        .ok_or("saved ME3Tweaks Manager location is missing")?;
+    Ok(PathBuf::from(executable))
+}
+
 pub fn launch_executable(path: &Path) -> Result<ManagerLaunchResult, String> {
     let metadata = fs::symlink_metadata(path).map_err(|e| format!("cannot inspect selected ME3Tweaks executable: {e}"))?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err("select a regular ME3Tweaks .exe file, not a directory or symbolic link".into());
     }
-    if !path.file_name().is_some_and(|name| name.to_string_lossy().to_ascii_lowercase().ends_with(".exe")) {
-        return Err("selected ME3Tweaks file must have an .exe extension".into());
+    let filename = path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if !filename.ends_with(".exe") || filename.contains("extractor") {
+        return Err("select the installed ME3TweaksModManager.exe, not the installer/extractor".into());
     }
-    launch_with_proton(&path.canonicalize().map_err(|e| format!("cannot resolve selected executable: {e}"))?, None)
+    let executable = path.canonicalize().map_err(|e| format!("cannot resolve selected executable: {e}"))?;
+    let result = launch_with_proton(&executable, None)?;
+    remember_manager(&executable)?;
+    Ok(result)
+}
+
+pub fn launch_saved_manager() -> Result<ManagerLaunchResult, String> {
+    let executable = load_saved_manager()?;
+    launch_executable(&executable)
 }
 
 fn launch_with_proton(path: &Path, version: Option<String>) -> Result<ManagerLaunchResult, String> {
