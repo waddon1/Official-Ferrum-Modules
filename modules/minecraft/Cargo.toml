@@ -3,7 +3,7 @@ name = "ferrum-minecraft-module"
 version = "0.1.69"
 edition = "2024"
 rust-version = "1.100"
-description = "Ferrum Minecraft module with an isolated Theseus modpack runtime and FME provider and authoring support"
+description = "Ferrum native Rust Minecraft modpack manager with Modrinth and CurseForge providers"
 
 [[bin]]
 name = "ferrum-minecraft-module"

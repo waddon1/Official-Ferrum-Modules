@@ -3,7 +3,7 @@
   "id": "io.github.waddon1.minecraft",
   "name": "Minecraft",
   "version": "0.1.69",
-  "description": "Minecraft module using Modrinth Theseus as the sole runtime for modpack installation, installed instances, content management, updates and launching; Ferrum Mod Engine remains for Modpack Studio authoring and supported individual-mod provider workflows.",
+  "description": "Native Rust Minecraft modpack manager with Modrinth and CurseForge provider support; migration away from Theseus is in progress.",
   "protocol": {
     "major": 1,
     "min_minor": 0,
@@ -732,6 +732,71 @@
       "permissions": [
         "read_module_data",
         "write_module_data"
+      ]
+    },
+    {
+      "method": "minecraft.instances.native.list",
+      "permissions": [
+        "read_module_data"
+      ]
+    },
+    {
+      "method": "minecraft.instances.native.inspect",
+      "permissions": [
+        "read_module_data"
+      ]
+    },
+    {
+      "method": "minecraft.instances.native.rename",
+      "permissions": [
+        "read_module_data",
+        "write_module_data"
+      ]
+    },
+    {
+      "method": "minecraft.instances.native.duplicate",
+      "permissions": [
+        "read_module_data",
+        "write_module_data"
+      ]
+    },
+    {
+      "method": "minecraft.instances.native.delete",
+      "permissions": [
+        "read_module_data",
+        "write_module_data"
+      ]
+    },
+    {
+      "method": "minecraft.instances.install.modrinth",
+      "permissions": [
+        "read_module_data",
+        "write_module_data",
+        "network_access"
+      ]
+    },
+    {
+      "method": "minecraft.instances.install.vanilla",
+      "permissions": [
+        "read_module_data",
+        "write_module_data",
+        "network_access"
+      ]
+    },
+    {
+      "method": "minecraft.instances.install.curseforge",
+      "permissions": [
+        "read_module_data",
+        "write_module_data",
+        "network_access",
+        "use_stored_credentials"
+      ]
+    },
+    {
+      "method": "minecraft.modpacks.search_curseforge",
+      "permissions": [
+        "network_access",
+        "use_stored_credentials"
       ]
     }
   ]

@@ -16,6 +16,7 @@ mod fme_server;
 mod skin;
 mod ui;
 mod installer;
+mod instance;
 mod loaders;
 mod server;
 mod packwiz;
@@ -729,6 +730,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.account.begin_login".into(),
                 "minecraft.account.complete_login".into(),
                 "minecraft.account.logout".into(),
+                "minecraft.instances.native.list".into(),
+                "minecraft.instances.native.inspect".into(),
+                "minecraft.instances.native.rename".into(),
+                "minecraft.instances.native.duplicate".into(),
+                "minecraft.instances.native.delete".into(),
+                "minecraft.instances.install.modrinth".into(),
+                "minecraft.instances.install.curseforge".into(),
+                "minecraft.instances.install.vanilla".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
                 "minecraft.skin.library.import_url".into(),
@@ -778,6 +787,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.theseus.jobs.resume".into(),
                 "minecraft.theseus.jobs.retry".into(),
                 "minecraft.modpacks.search_modrinth".into(),
+                "minecraft.modpacks.search_curseforge".into(),
                 "minecraft.versions.available".into(),
                 "minecraft.loaders.available_versions".into(),
                 "minecraft.studio.ui.describe".into(),
@@ -817,25 +827,90 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let outcome = match request.method.as_str() {
-            "minecraft.account.status" => match runtime.block_on(auth::theseus_status(&root)) {
+            "minecraft.account.status" => match auth::status() {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_account_status_failed".into(), message }),
             },
-            "minecraft.account.begin_login" => match runtime.block_on(auth::theseus_begin_login(&root)) {
+            "minecraft.account.begin_login" => match runtime.block_on(auth::begin_login()) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_begin_failed".into(), message }),
             },
-            "minecraft.account.complete_login" => match runtime.block_on(auth::theseus_complete_login(&root)) {
+            "minecraft.account.complete_login" => match runtime.block_on(auth::complete_login()) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_finish_failed".into(), message }),
             },
-            "minecraft.account.logout" => match runtime.block_on(auth::theseus_logout(&root)) {
+            "minecraft.account.logout" => match auth::logout() {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_logout_failed".into(), message }),
             },
-            "minecraft.account.launch_session" => match runtime.block_on(auth::theseus_launch_session(&root)) {
+            "minecraft.account.launch_session" => match runtime.block_on(auth::launch_session()) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_auth_required".into(), message }),
+            },
+
+
+            "minecraft.instances.install.modrinth" => {
+                let project = request.params.get("project_slug").and_then(Value::as_str).unwrap_or("");
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let selected = request.params.get("selected_version").and_then(Value::as_str);
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_modrinth_project(&root, project, name, selected, &mut progress)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_modrinth_install_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.install.vanilla" => {
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let version = request.params.get("minecraft_version").and_then(Value::as_str).unwrap_or("");
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_vanilla_instance(&root, name, version, &mut progress)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_vanilla_install_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.install.curseforge" => {
+                let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
+                let file = request.params.get("file_id").and_then(Value::as_str).unwrap_or("");
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_curseforge_project(&root, project, file, name, &mut progress)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_curseforge_install_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.list" => match instance::list(&root) {
+                Ok(value) => Outcome::Success(value),
+                Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_list_failed".into(), message }),
+            },
+            "minecraft.instances.native.inspect" => {
+                let name = request.params.get("name").and_then(Value::as_str).unwrap_or("");
+                match instance::inspect(&root, name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_inspect_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.rename" => {
+                let old_name = request.params.get("old_name").and_then(Value::as_str).unwrap_or("");
+                let new_name = request.params.get("new_name").and_then(Value::as_str).unwrap_or("");
+                match instance::rename(&root, old_name, new_name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_rename_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.duplicate" => {
+                let source_name = request.params.get("source_name").and_then(Value::as_str).unwrap_or("");
+                let new_name = request.params.get("new_name").and_then(Value::as_str).unwrap_or("");
+                match instance::duplicate(&root, source_name, new_name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_duplicate_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.delete" => {
+                let name = request.params.get("name").and_then(Value::as_str).unwrap_or("");
+                match instance::delete(&root, name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_delete_failed".into(), message }),
+                }
             },
             "minecraft.theseus.health" => match runtime.block_on(theseus_bridge::request(&root, "runtime.health", json!({}))) {
                 Ok(value) => Outcome::Success(value),
@@ -1746,7 +1821,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "module.ui.describe" => match describe_module_ui(&root) {
                 Ok(contribution) => Outcome::Success(contribution),
                 Err(message) => Outcome::Error(ProtocolError {
-                    code: "theseus_runtime_storage_unavailable".into(),
+                    code: "module_ui_describe_failed".into(),
                     message,
                 }),
             },
@@ -1912,9 +1987,7 @@ async fn search_curseforge_modpacks(query: &str, api_key: &str) -> Result<Value,
         let versions = files.iter()
             .filter_map(|file| {
                 let id = file.get("fileId").and_then(Value::as_u64)?;
-                let name = file.get("filename").or_else(||file.get("fileName"))
-                    .and_then(Value::as_str).unwrap_or("Modpack release");
-                Some(format!("{name} ({id})"))
+                Some(id.to_string())
             })
             .collect::<Vec<_>>();
         if versions.is_empty() { continue; }
@@ -1923,9 +1996,7 @@ async fn search_curseforge_modpacks(query: &str, api_key: &str) -> Result<Value,
             .or_else(||files.first())
             .and_then(|file| {
                 let id = file.get("fileId").and_then(Value::as_u64)?;
-                let name = file.get("filename").or_else(||file.get("fileName"))
-                    .and_then(Value::as_str).unwrap_or("Modpack release");
-                Some(format!("{name} ({id})"))
+                Some(id.to_string())
             });
         results.push(json!({
             "project_id":project_id,
@@ -2268,8 +2339,7 @@ async fn featured_modpack_nodes() -> Vec<Value> {
     nodes
 }
 
-fn describe_module_ui(root: &Path) -> Result<Value, String> {
-    theseus_bridge::prepare_runtime_data(root)?;
+fn describe_module_ui(_root: &Path) -> Result<Value, String> {
     Ok(ui::describe(ID, Vec::new()))
 }
 

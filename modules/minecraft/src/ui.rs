@@ -16,15 +16,15 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
             input("modrinth-query", "Search", "Cobblemon, performance, tech…"),
             {"type": "action", "id": "browse-modrinth-search", "label": "Search Modrinth", "action": {"method": "minecraft.modpacks.search_modrinth", "params": {"query": {"$input": "modrinth-query"}}}},
             {"type": "data_list", "id": "browse-modrinth-results", "key": "browse-modrinth-search", "collection": "results",
-             "primary_field": "title", "subtitle_field": "description", "secondary_fields": ["downloads", "project_url"], "versions_field": "versions", "default_version_field": "default_version", "row_action_label": "Install with Theseus",
-             "row_action": {"method": "minecraft.theseus.modpacks.install", "params": {"location": {"type": "fromVersionId", "project_id": {"$item": "project_id"}, "version_id": {"$selected_version": true}, "title": {"$item": "title"}, "icon_url": {"$item": "icon_url"}}}}}
+             "primary_field": "title", "subtitle_field": "description", "secondary_fields": ["downloads", "project_url"], "versions_field": "versions", "default_version_field": "default_version", "row_action_label": "Install natively",
+             "row_action": {"method": "minecraft.instances.install.modrinth", "params": {"project_slug": {"$item": "slug"}, "instance_name": {"$item": "title"}, "selected_version": {"$selected_version": true}}}}
         ]},
-        {"type":"group","id":"browse-local-modpack","label":"Install a local modpack file","children":[
-            input("local-modpack-path","Modpack archive path","/path/to/modpack.mrpack"),
-            {"type":"action","id":"install-local-modpack","label":"Install local modpack with Theseus","action":{"method":"minecraft.theseus.modpacks.install","params":{"location":{"type":"fromFile","path":{"$input":"local-modpack-path"}}}}},
-            {"type":"status","id":"install-local-modpack-status","key":"install-local-modpack"}
+        {"type":"group","id":"browse-curseforge","label":"CurseForge modpacks","children":[
+            input("curseforge-query","Search","Create, Better Minecraft, SkyFactory…"),
+            {"type":"action","id":"browse-curseforge-search","label":"Search CurseForge","action":{"method":"minecraft.modpacks.search_curseforge","params":{"query":{"$input":"curseforge-query"}}}},
+            {"type":"data_list","id":"browse-curseforge-results","key":"browse-curseforge-search","collection":"results","primary_field":"title","subtitle_field":"description","secondary_fields":["downloads","project_url"],"versions_field":"versions","default_version_field":"default_version","row_action_label":"Install natively","row_action":{"method":"minecraft.instances.install.curseforge","params":{"project_id":{"$item":"project_id"},"file_id":{"$selected_version":true},"instance_name":{"$item":"title"}}}}
         ]},
-                {"type":"text","id":"browse-provider-roadmap","text":"Modrinth modpack installation is handled by Theseus. CurseForge modpack runtime support is intentionally unavailable until it can use the same Theseus-owned instance lifecycle."}
+        {"type":"text","id":"browse-local-modpack-roadmap","text":"Local MRPack and CurseForge archive import will be connected to the native installer in a later stage. Existing Theseus installation actions are no longer used for new Modrinth installs."}
     ]});
 
     let instance_mods = json!({"id": "instance-mods", "title": "Manage content", "nodes": [
@@ -58,7 +58,21 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
         {"type":"status","id":"instance-mod-check-updates-status","key":"instance-mod-check-updates"},
         {"type":"text","id":"instance-mod-update-approval-help","text":"Update checks are read-only. Applying an update will require an explicit version selection and confirmation."}
     ]});
-    let mut screens = vec![json!({"id": "featured", "title": "Featured", "nodes": featured_nodes}), browse, instance_mods];
+    let native_instances = json!({"id":"native-instances","title":"Instances","nodes":[
+        {"type":"text","id":"native-instances-intro","text":"Instances installed by Ferrum's native Rust engine. Modrinth and CurseForge packs use the same instance registry."},
+        {"type":"action","id":"native-instance-list","label":"Refresh instances","action":{"method":"minecraft.instances.native.list","params":{}}},
+        {"type":"status","id":"native-instance-list-status","key":"native-instance-list"},
+        {"type":"data_list","id":"native-instance-results","key":"native-instance-list","collection":"instances","primary_field":"name","subtitle_field":"pack_name","secondary_fields":["pack_version","mc_version","loader","loader_version","source_provider"],"row_actions":[{"label":"Inspect","action":{"method":"minecraft.instances.native.inspect","params":{"name":{"$item":"directory_name"}}}}],"refresh_action":{"method":"minecraft.instances.native.list","params":{}}},
+        {"type":"text_input","id":"native-instance-source-name","label":"Existing instance name","placeholder":"Exact instance name"},
+        {"type":"text_input","id":"native-instance-new-name","label":"New instance name","placeholder":"New name"},
+        {"type":"action","id":"native-instance-rename","label":"Rename instance","action":{"method":"minecraft.instances.native.rename","params":{"old_name":{"$input":"native-instance-source-name"},"new_name":{"$input":"native-instance-new-name"}}}},
+        {"type":"status","id":"native-instance-rename-status","key":"native-instance-rename"},
+        {"type":"action","id":"native-instance-duplicate","label":"Duplicate instance","action":{"method":"minecraft.instances.native.duplicate","params":{"source_name":{"$input":"native-instance-source-name"},"new_name":{"$input":"native-instance-new-name"}}}},
+        {"type":"status","id":"native-instance-duplicate-status","key":"native-instance-duplicate"},
+        {"type":"action","id":"native-instance-delete","label":"Delete instance","action":{"method":"minecraft.instances.native.delete","params":{"name":{"$input":"native-instance-source-name"}}}},
+        {"type":"status","id":"native-instance-delete-status","key":"native-instance-delete"}
+    ]});
+    let mut screens = vec![json!({"id": "featured", "title": "Featured", "nodes": featured_nodes}), browse, native_instances, instance_mods];
     let Value::Array(studio_and_settings) = json!([
                         {
                             "id": "modpack-studio-coming-soon",
@@ -150,6 +164,9 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
 /// Lists to reload after a method changes what they show.
 pub fn refreshed_by(method: &str) -> Option<&'static str> {
     match method {
+        "minecraft.instances.install.modrinth" | "minecraft.instances.install.curseforge"
+        | "minecraft.instances.native.rename" | "minecraft.instances.native.duplicate"
+        | "minecraft.instances.native.delete" => Some("native-instance-list"),
         "minecraft.theseus.modpacks.install" | "minecraft.theseus.instances.modpack.apply_update"
         | "minecraft.theseus.instances.rename" | "minecraft.theseus.instances.remove"
         | "minecraft.theseus.instances.duplicate" => Some("refresh-instances"),
@@ -241,6 +258,41 @@ mod tests {
             Some("instance-mod-inspect"));
         assert_eq!(refreshed_by("minecraft.theseus.instances.content.toggle"),
             Some("instance-mod-inspect"));
+    }
+
+    #[test]
+    fn native_instance_library_uses_only_declared_native_routes() {
+        let ui = describe("io.github.waddon1.minecraft", Vec::new());
+        let screens = ui["screens"].as_array().expect("module screens");
+        let library = screens.iter().find(|screen| screen["id"] == "native-instances")
+            .expect("native instance library screen");
+        let library_text = library.to_string();
+        for method in [
+            "minecraft.instances.native.list",
+            "minecraft.instances.native.inspect",
+            "minecraft.instances.native.rename",
+            "minecraft.instances.native.duplicate",
+            "minecraft.instances.native.delete",
+        ] {
+            assert!(library_text.contains(method), "native library must expose {method}");
+        }
+        let manifest: Value = serde_json::from_str(include_str!("../module.json")).unwrap();
+        let permitted: HashSet<&str> = manifest["rpc_permissions"].as_array().unwrap()
+            .iter().filter_map(|rule| rule["method"].as_str()).collect();
+        for method in [
+            "minecraft.instances.native.list",
+            "minecraft.instances.native.inspect",
+            "minecraft.instances.native.rename",
+            "minecraft.instances.native.duplicate",
+            "minecraft.instances.native.delete",
+            "minecraft.instances.install.modrinth",
+            "minecraft.instances.install.curseforge",
+            "minecraft.modpacks.search_curseforge",
+        ] {
+            assert!(permitted.contains(method), "missing permission declaration for {method}");
+        }
+        assert_eq!(refreshed_by("minecraft.instances.install.modrinth"), Some("native-instance-list"));
+        assert_eq!(refreshed_by("minecraft.instances.install.curseforge"), Some("native-instance-list"));
     }
 
     #[test]
