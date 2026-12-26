@@ -318,14 +318,11 @@ fn dispatch(request: Request) -> Response {
                     "title": "ME3Tweaks Manager (Fallback)",
                     "nodes": [
                         {"type":"group","id":"me3tweaks-manager-fallback","label":"Optional Proton compatibility fallback","children":[
-                            {"type":"text","id":"me3tweaks-manager-intro","text":"Ferrum's native LMP installer and official Delta v2 updater are the preferred route. Use ME3Tweaks Manager only as a last resort when Ferrum cannot apply an available update. The upstream Manager is Windows-only; Ferrum downloads the latest verified 10.0.2-or-newer installer and opens it through Steam's selected Proton tool. Complete the extractor/install wizard once, then register the installed Manager executable below. Ferrum remembers that path; use Open installed ME3Tweaks Manager on future visits to reopen it and run its own updater without reinstalling. This fallback is not required for fresh Ferrum LMP installs or native Delta updates."},
+                            {"type":"text","id":"me3tweaks-manager-intro","text":"Ferrum's native LMP installer and official Delta v2 updater are the preferred route. Use ME3Tweaks Manager only as a last resort when Ferrum cannot apply an available update. The upstream Manager is Windows-only; Ferrum downloads the latest verified 10.0.2-or-newer installer and opens it through Steam's selected Proton tool. Run the extractor once. Ferrum automatically searches the Mass Effect Steam Proton prefix for Documents/ME3TweaksModManager/ME3TweaksModManager.exe and remembers the discovered path. Use Find and open installed ME3Tweaks Manager on later visits to reopen it and run its own updater without reinstalling. This fallback is not required for fresh Ferrum LMP installs or native Delta updates."},
                             {"type":"action","id":"install-me3tweaks-manager","label":"Install or download ME3Tweaks Manager","action":{"method":"mass_effect.me3tweaks.manager.install","params":{}}},
                             {"type":"status","id":"install-me3tweaks-manager-result","key":"install-me3tweaks-manager"},
-                            {"type":"action","id":"reopen-me3tweaks-manager","label":"Open installed ME3Tweaks Manager","action":{"method":"mass_effect.me3tweaks.manager.reopen","params":{}}},
-                            {"type":"status","id":"reopen-me3tweaks-manager-result","key":"reopen-me3tweaks-manager"},
-                            {"type":"file_picker","id":"me3tweaks-manager-executable","label":"Installed ME3Tweaks Manager executable (first-time registration)","placeholder":"Select the installed ME3TweaksModManager.exe"},
-                            {"type":"action","id":"launch-me3tweaks-manager","label":"Register and open selected Manager executable","action":{"method":"mass_effect.me3tweaks.manager.launch","params":{"executable_path":{"$input":"me3tweaks-manager-executable"}}}},
-                            {"type":"status","id":"launch-me3tweaks-manager-result","key":"launch-me3tweaks-manager"}
+                            {"type":"action","id":"reopen-me3tweaks-manager","label":"Find and open installed ME3Tweaks Manager","action":{"method":"mass_effect.me3tweaks.manager.reopen","params":{}}},
+                            {"type":"status","id":"reopen-me3tweaks-manager-result","key":"reopen-me3tweaks-manager"}
                         ]}
                     ]
                 },
