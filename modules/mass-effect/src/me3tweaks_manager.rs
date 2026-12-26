@@ -110,7 +110,7 @@ fn latest_installer() -> Result<(String, String, u64, String), String> {
             if parsed.scheme() != "https" || parsed.host_str() != Some("github.com")
                 || size == 0 || size > MAX_INSTALLER_BYTES || digest.len() != 64
                 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) { continue; }
-            choices.push((version, tag.to_owned(), url.to_owned(), size, digest.to_ascii_lowercase()));
+            choices.push((version.clone(), tag.to_owned(), url.to_owned(), size, digest.to_ascii_lowercase()));
         }
     }
     choices.sort_by(|a, b| compare_versions(&a.0, &b.0));
