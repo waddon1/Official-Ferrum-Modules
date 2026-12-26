@@ -55,67 +55,122 @@
     },
     {
       "method": "mass_effect.install.discover_steam",
-      "permissions": ["read_game_directory"]
+      "permissions": [
+        "read_game_directory"
+      ]
     },
     {
       "method": "mass_effect.install.inspect_existing",
-      "permissions": ["read_game_directory"]
+      "permissions": [
+        "read_game_directory"
+      ]
     },
     {
       "method": "mass_effect.lmp.discover",
-      "permissions": ["read_game_directory"]
+      "permissions": [
+        "read_game_directory"
+      ]
     },
     {
       "method": "mass_effect.lmp.scan",
-      "permissions": ["read_game_directory"]
+      "permissions": [
+        "read_game_directory"
+      ]
     },
     {
       "method": "mass_effect.lmp.inspect",
-      "permissions": ["read_game_directory"]
+      "permissions": [
+        "read_game_directory"
+      ]
     },
     {
       "method": "mass_effect.update.inspect",
-      "permissions": ["read_game_directory"]
+      "permissions": [
+        "read_game_directory"
+      ]
     },
     {
       "method": "mass_effect.lmp.update.delta.check",
-      "permissions": ["read_game_directory", "read_module_data", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "read_module_data",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.lmp.update.delta.apply",
-      "permissions": ["read_game_directory", "write_game_directory", "read_module_data", "write_module_data", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "write_game_directory",
+        "read_module_data",
+        "write_module_data",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.lmp.update.full.preflight",
-      "permissions": ["read_game_directory", "read_module_data", "write_module_data", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "read_module_data",
+        "write_module_data",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.lmp.update.full.apply",
-      "permissions": ["read_game_directory", "write_game_directory", "read_module_data", "write_module_data", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "write_game_directory",
+        "read_module_data",
+        "write_module_data",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.update.classic.check",
-      "permissions": ["read_game_directory", "write_game_directory", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "write_game_directory",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.update.classic.apply",
-      "permissions": ["read_game_directory", "write_game_directory", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "write_game_directory",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.milanlauncher.update.check",
-      "permissions": ["read_game_directory", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.milanlauncher.update.apply",
-      "permissions": ["read_game_directory", "write_game_directory", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "write_game_directory",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.milanhost.update.check",
-      "permissions": ["read_game_directory", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.milanhost.update.apply",
-      "permissions": ["read_game_directory", "write_game_directory", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "write_game_directory",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.lmp.package.inspect",
@@ -127,39 +182,72 @@
     },
     {
       "method": "mass_effect.lmp.package.import",
-      "permissions": ["write_module_data"]
+      "permissions": [
+        "write_module_data"
+      ]
     },
     {
       "method": "mass_effect.lmp.package.list",
-      "permissions": ["read_module_data"]
+      "permissions": [
+        "read_module_data"
+      ]
     },
     {
       "method": "mass_effect.lmp.install.preflight",
-      "permissions": ["read_game_directory", "network_access", "read_module_data", "write_module_data"]
+      "permissions": [
+        "read_game_directory",
+        "network_access",
+        "read_module_data",
+        "write_module_data"
+      ]
     },
     {
       "method": "mass_effect.lmp.install.execute",
-      "permissions": ["read_game_directory", "write_game_directory", "network_access", "read_module_data", "write_module_data"]
+      "permissions": [
+        "read_game_directory",
+        "write_game_directory",
+        "network_access",
+        "read_module_data",
+        "write_module_data"
+      ]
     },
     {
       "method": "mass_effect.update.chain.check",
-      "permissions": ["read_game_directory", "network_access", "use_stored_credentials"]
+      "permissions": [
+        "read_game_directory",
+        "network_access",
+        "use_stored_credentials"
+      ]
     },
     {
       "method": "mass_effect.me3tweaks.manager.install",
-      "permissions": ["read_game_directory", "read_module_data", "write_module_data", "network_access"]
+      "permissions": [
+        "read_game_directory",
+        "read_module_data",
+        "write_module_data",
+        "network_access"
+      ]
     },
     {
       "method": "mass_effect.me3tweaks.manager.launch",
-      "permissions": ["read_game_directory"]
+      "permissions": [
+        "read_game_directory"
+      ]
     },
     {
       "method": "mass_effect.nexus.lmp_files",
-      "permissions": ["network_access", "use_stored_credentials"]
+      "permissions": [
+        "network_access",
+        "use_stored_credentials"
+      ]
     },
     {
       "method": "mass_effect.nexus.file.download",
-      "permissions": ["network_access", "use_stored_credentials", "write_module_data"]
+      "permissions": [
+        "network_access",
+        "use_stored_credentials",
+        "write_module_data"
+      ]
     }
   ]
 }
