@@ -786,6 +786,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.theseus.jobs.resume".into(),
                 "minecraft.theseus.jobs.retry".into(),
                 "minecraft.modpacks.search_modrinth".into(),
+                "minecraft.modpacks.search_curseforge".into(),
                 "minecraft.versions.available".into(),
                 "minecraft.loaders.available_versions".into(),
                 "minecraft.studio.ui.describe".into(),
@@ -1978,7 +1979,7 @@ async fn search_curseforge_modpacks(query: &str, api_key: &str) -> Result<Value,
                 let id = file.get("fileId").and_then(Value::as_u64)?;
                 let name = file.get("filename").or_else(||file.get("fileName"))
                     .and_then(Value::as_str).unwrap_or("Modpack release");
-                Some(format!("{name} ({id})"))
+                Some(id.to_string())
             })
             .collect::<Vec<_>>();
         if versions.is_empty() { continue; }
@@ -1989,7 +1990,7 @@ async fn search_curseforge_modpacks(query: &str, api_key: &str) -> Result<Value,
                 let id = file.get("fileId").and_then(Value::as_u64)?;
                 let name = file.get("filename").or_else(||file.get("fileName"))
                     .and_then(Value::as_str).unwrap_or("Modpack release");
-                Some(format!("{name} ({id})"))
+                Some(id.to_string())
             });
         results.push(json!({
             "project_id":project_id,
