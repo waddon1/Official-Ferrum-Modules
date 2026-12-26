@@ -197,6 +197,10 @@ dirs_path.write_text(source.replace(old, new, 1))
 
 move_path = Path(sys.argv[2])
 source = move_path.read_text()
+marker = "pub(crate) async fn finish_app_directory_move("
+if source.count(marker) != 1:
+    raise SystemExit("Could not uniquely locate Theseus completed-move cleanup function")
+prefix, finish = source.split(marker, 1)
 old = """    let from = fs::canonicalize(from).await?;
     let to = fs::canonicalize(to).await?;
     if from == to {
@@ -213,9 +217,9 @@ new = """    // The copy may have committed and the old root may subsequently ha
     let to = fs::canonicalize(to).await?;
     if from == to {
 """
-if source.count(old) != 1:
-    raise SystemExit("Could not uniquely locate Theseus completed-move cleanup roots")
-move_path.write_text(source.replace(old, new, 1))
+if finish.count(old) != 1:
+    raise SystemExit("Could not uniquely locate cleanup roots inside finish_app_directory_move")
+move_path.write_text(prefix + marker + finish.replace(old, new, 1))
 PY
 grep -Fq 'Skipping missing root from an interrupted Theseus directory move' "$DIRS_SOURCE"
 grep -Fq 'destination is authoritative' "$MOVE_SOURCE"
