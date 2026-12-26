@@ -15,6 +15,11 @@
       "release_workflow": "https://github.com/waddon1/Official-Ferrum-Modules/actions/workflows/publish-mass-effect-module.yml",
       "versions": [
         {
+          "version": "0.1.33",
+          "release_metadata": "https://github.com/waddon1/Official-Ferrum-Modules/releases/download/mass-effect-module-v0.1.33/module-release.json",
+          "yanked": false
+        },
+        {
           "version": "0.1.31",
           "release_metadata": "https://github.com/waddon1/Official-Ferrum-Modules/releases/download/mass-effect-module-v0.1.31/module-release.json",
           "yanked": false
