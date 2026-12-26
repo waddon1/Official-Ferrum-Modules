@@ -90,7 +90,14 @@ pub fn inspect(root: &Path, name: &str) -> Result<Value, String> {
         object.insert("directory_name".into(), json!(name));
         object.insert("instance_path".into(), json!(path.to_string_lossy()));
         let game_dir = object.get("game_directory").and_then(Value::as_str).unwrap_or(".minecraft");
-        let game_path = path.join(game_dir);
+        let relative = Path::new(game_dir);
+        if relative.as_os_str().is_empty()
+            || relative.is_absolute()
+            || relative.components().any(|part| !matches!(part, Component::Normal(_)))
+        {
+            return Err("Instance metadata contains an unsafe game directory path".into());
+        }
+        let game_path = path.join(relative);
         object.insert("game_directory_exists".into(), json!(game_path.is_dir()));
     }
     Ok(metadata)
@@ -114,7 +121,7 @@ pub fn rename(root: &Path, old_name: &str, new_name: &str) -> Result<Value, Stri
     Ok(json!({"renamed":true,"old_name":old_name,"name":new_name}))
 }
 
-fn copy_tree(source: &Path, destination: &Path) -> Result<(), String> {
+fn copy_tree(source: &Path, destination: &Path, shared_cache: &Path) -> Result<(), String> {
     fs::create_dir(destination).map_err(|e| format!("could not create duplicate directory: {e}"))?;
     for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -122,9 +129,20 @@ fn copy_tree(source: &Path, destination: &Path) -> Result<(), String> {
         let to = destination.join(entry.file_name());
         let meta = fs::symlink_metadata(&from).map_err(|e| e.to_string())?;
         if meta.file_type().is_symlink() {
-            return Err(format!("Cannot duplicate an instance containing symbolic links: {}", from.display()));
+            let target = fs::read_link(&from).map_err(|e| format!("could not inspect instance cache link: {e}"))?;
+            if !target.is_absolute() {
+                return Err(format!("Cannot duplicate an instance with a relative symbolic link: {}", from.display()));
+            }
+            let canonical_target = target.canonicalize().map_err(|e| format!("instance symbolic link target is unavailable: {e}"))?;
+            if !canonical_target.starts_with(shared_cache) {
+                return Err(format!("Cannot duplicate an instance containing a symbolic link outside Ferrum's shared cache: {}", from.display()));
+            }
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &to).map_err(|e| format!("could not recreate shared cache link: {e}"))?;
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_dir(&target, &to).map_err(|e| format!("could not recreate shared cache link: {e}"))?;
         } else if meta.is_dir() {
-            copy_tree(&from, &to)?;
+            copy_tree(&from, &to, shared_cache)?;
         } else if meta.is_file() {
             fs::copy(&from, &to).map_err(|e| format!("could not copy {}: {e}", from.display()))?;
         }
@@ -140,12 +158,14 @@ pub fn duplicate(root: &Path, source_name: &str, new_name: &str) -> Result<Value
         return Err("An instance with the duplicate name already exists".into());
     }
     let mut metadata = read_metadata(&source)?;
+    let shared_cache = root.join("cache").canonicalize()
+        .map_err(|e| format!("could not resolve Ferrum's shared cache directory: {e}"))?;
     let staging = destination.with_file_name(format!(".duplicate-{}-{}", std::process::id(), new_name));
     if staging.exists() {
         return Err("A previous duplicate staging directory already exists; remove it before retrying".into());
     }
     let result = (|| {
-        copy_tree(&source, &staging)?;
+        copy_tree(&source, &staging, &shared_cache)?;
         metadata["name"] = json!(new_name);
         fs::write(staging.join("instance.json"), serde_json::to_vec_pretty(&metadata).map_err(|e| e.to_string())?)
             .map_err(|e| format!("could not write duplicate metadata: {e}"))?;
