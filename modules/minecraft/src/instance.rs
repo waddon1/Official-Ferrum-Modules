@@ -37,7 +37,8 @@ fn instance_path(root: &Path, name: &str) -> Result<PathBuf, String> {
 fn safe_relative_game_directory(value: &str) -> bool {
     !value.is_empty()
         && !value.starts_with('/')
-        && !value.contains(['\\\\', ':'])
+        && !value.contains('\\\\')
+        && !value.contains(':')
         && value.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
