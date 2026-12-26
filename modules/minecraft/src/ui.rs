@@ -261,6 +261,41 @@ mod tests {
     }
 
     #[test]
+    fn native_instance_library_uses_only_declared_native_routes() {
+        let ui = describe("io.github.waddon1.minecraft", Vec::new());
+        let screens = ui["screens"].as_array().expect("module screens");
+        let library = screens.iter().find(|screen| screen["id"] == "native-instances")
+            .expect("native instance library screen");
+        let library_text = library.to_string();
+        for method in [
+            "minecraft.instances.native.list",
+            "minecraft.instances.native.inspect",
+            "minecraft.instances.native.rename",
+            "minecraft.instances.native.duplicate",
+            "minecraft.instances.native.delete",
+        ] {
+            assert!(library_text.contains(method), "native library must expose {method}");
+        }
+        let manifest: Value = serde_json::from_str(include_str!("../module.json")).unwrap();
+        let permitted: HashSet<&str> = manifest["rpc_permissions"].as_array().unwrap()
+            .iter().filter_map(|rule| rule["method"].as_str()).collect();
+        for method in [
+            "minecraft.instances.native.list",
+            "minecraft.instances.native.inspect",
+            "minecraft.instances.native.rename",
+            "minecraft.instances.native.duplicate",
+            "minecraft.instances.native.delete",
+            "minecraft.instances.install.modrinth",
+            "minecraft.instances.install.curseforge",
+            "minecraft.modpacks.search_curseforge",
+        ] {
+            assert!(permitted.contains(method), "missing permission declaration for {method}");
+        }
+        assert_eq!(refreshed_by("minecraft.instances.install.modrinth"), Some("native-instance-list"));
+        assert_eq!(refreshed_by("minecraft.instances.install.curseforge"), Some("native-instance-list"));
+    }
+
+    #[test]
     fn modpack_studio_is_gated_by_the_module_ui() {
         let ui = describe("io.github.waddon1.minecraft", Vec::new());
         let screens = ui["screens"].as_array().expect("module screens");
