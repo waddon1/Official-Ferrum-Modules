@@ -116,7 +116,7 @@ fn dispatch(request: Request) -> Response {
             let backup_root = request.params.get("backup_root").and_then(Value::as_str)
                 .filter(|path| !path.trim().is_empty()).map(Path::new);
             match ferrum_mass_effect_module::install_executor::execute_project_milan_install(
-                Path::new(archive_path), Path::new(game_root), backup_root, Path::new(target_root),
+                Path::new(archive_path), Path::new(game_root), backup_root, &target_root,
             ) {
                 Ok(result) => success(request.id, json!({
                     "status": result.status,
@@ -235,7 +235,7 @@ fn dispatch(request: Request) -> Response {
                                 {"type":"status","id":"official-lmp-delta-apply-result","key":"apply-official-lmp-delta"}
                             ]},
                             {"type":"group","id":"full-package-lmp-update-workflow","label":"Full-package update (fallback)","children":[
-                                {"type":"text","id":"full-package-lmp-update-intro","text":"Use this only when no direct official Delta is available for the selected starting version, or the selected installation does not match the Delta source inventory. Select the latest complete combined Project Milan package, not a .lmpdelta file. Ferrum preflights the inputs, builds a replacement beside the current LMP installation and retains the previous directory as a rollback backup."},
+                                {"type":"text","id":"full-package-lmp-update-intro","text":"Use this when no complete official Delta chain is published for the installed version. Select the latest complete combined Project Milan package, not a .lmpdelta file. Select the original LE3 source game directory. Ferrum automatically discovers the LMP installation when exactly one Steam LMP installation is found; if multiple installations exist, select the exact LMP root in the optional LMP installation folder field above. Ferrum preflights the inputs, builds a replacement beside the current LMP installation and retains the previous directory as a rollback backup."},
                                 {"type":"file_picker","id":"full-lmp-update-archive","label":"Latest full LMP package archive","placeholder":"Select the official complete .7z or .zip archive"},
                                 {"type":"folder_picker","id":"full-lmp-update-game-root","label":"Original LE3 source game directory","placeholder":"Select Game/ME3 from your Mass Effect Legendary Edition installation"},
                                 {"type":"folder_picker","id":"full-lmp-update-backup-root","label":"Optional ME3Tweaks backup directory","placeholder":"Select your backup if required to resolve original files"},
@@ -516,13 +516,20 @@ fn dispatch(request: Request) -> Response {
             let Some(game_root) = request.params.get("game_root").and_then(Value::as_str) else {
                 return failure(request.id, "invalid_params", "Select the original LE3 source game directory first");
             };
-            let Some(target_root) = request.params.get("target_root").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "Select the existing LMP installation to update");
+            // The update-path UI field is optional. An empty string must not
+            // become Path::new("") (which produces a misleading ENOENT); use
+            // the same safe, unique Steam LMP discovery used by other updater
+            // operations when the user has not supplied an explicit LMP root.
+            let target_root = match resolve_lmp_root(&json!({
+                "path": request.params.get("target_root").and_then(Value::as_str).unwrap_or("")
+            })) {
+                Ok(path) => path,
+                Err(error) => return failure(request.id, "lmp_installation_not_found", error),
             };
             let backup_root = request.params.get("backup_root").and_then(Value::as_str)
                 .filter(|path| !path.trim().is_empty()).map(Path::new);
             match ferrum_mass_effect_module::install_executor::preflight_project_milan_update(
-                Path::new(archive), Path::new(game_root), backup_root, Path::new(target_root),
+                Path::new(archive), Path::new(game_root), backup_root, &target_root,
             ) {
                 Ok(value) => success(request.id, value),
                 Err(error) => failure(request.id, "full_lmp_update_preflight_failed", error),
@@ -535,13 +542,20 @@ fn dispatch(request: Request) -> Response {
             let Some(game_root) = request.params.get("game_root").and_then(Value::as_str) else {
                 return failure(request.id, "invalid_params", "Select the original LE3 source game directory first");
             };
-            let Some(target_root) = request.params.get("target_root").and_then(Value::as_str) else {
-                return failure(request.id, "invalid_params", "Select the existing LMP installation to update");
+            // The update-path UI field is optional. An empty string must not
+            // become Path::new("") (which produces a misleading ENOENT); use
+            // the same safe, unique Steam LMP discovery used by other updater
+            // operations when the user has not supplied an explicit LMP root.
+            let target_root = match resolve_lmp_root(&json!({
+                "path": request.params.get("target_root").and_then(Value::as_str).unwrap_or("")
+            })) {
+                Ok(path) => path,
+                Err(error) => return failure(request.id, "lmp_installation_not_found", error),
             };
             let backup_root = request.params.get("backup_root").and_then(Value::as_str)
                 .filter(|path| !path.trim().is_empty()).map(Path::new);
             match ferrum_mass_effect_module::install_executor::execute_project_milan_update(
-                Path::new(archive), Path::new(game_root), backup_root, Path::new(target_root),
+                Path::new(archive), Path::new(game_root), backup_root, &target_root,
             ) {
                 Ok(result) => {
                     let installation_root = result.installation_root.clone();
