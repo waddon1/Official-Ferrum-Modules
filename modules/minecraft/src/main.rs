@@ -825,7 +825,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let outcome = match request.method.as_str() {
-            "minecraft.account.status" => match runtime.block_on(auth::status()) {
+            "minecraft.account.status" => match auth::status() {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_account_status_failed".into(), message }),
             },
@@ -837,7 +837,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_finish_failed".into(), message }),
             },
-            "minecraft.account.logout" => match runtime.block_on(auth::logout()) {
+            "minecraft.account.logout" => match auth::logout() {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_logout_failed".into(), message }),
             },
