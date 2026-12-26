@@ -776,6 +776,14 @@
       ]
     },
     {
+      "method": "minecraft.instances.install.vanilla",
+      "permissions": [
+        "read_module_data",
+        "write_module_data",
+        "network_access"
+      ]
+    },
+    {
       "method": "minecraft.instances.install.curseforge",
       "permissions": [
         "read_module_data",
