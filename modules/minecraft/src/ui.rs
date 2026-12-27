@@ -169,6 +169,8 @@ pub fn refreshed_by(method: &str) -> Option<&'static str> {
         "minecraft.instances.install.modrinth" | "minecraft.instances.install.curseforge" | "minecraft.instances.install.vanilla"
         | "minecraft.instances.native.rename" | "minecraft.instances.native.duplicate"
         | "minecraft.instances.native.delete" => Some("native-instance-list"),
+        "minecraft.instances.native.content.install" | "minecraft.instances.native.content.remove"
+        | "minecraft.instances.native.content.toggle" => Some("native-content-list-mods"),
         "minecraft.theseus.modpacks.install" | "minecraft.theseus.instances.modpack.apply_update"
         | "minecraft.theseus.instances.rename" | "minecraft.theseus.instances.remove"
         | "minecraft.theseus.instances.duplicate" => Some("refresh-instances"),
@@ -209,36 +211,27 @@ mod tests {
             .iter().filter_map(|rule| rule["method"].as_str()).collect();
         let mut nodes = Vec::new();
         walk(&ui, &mut nodes);
-        let manager = screens.iter().find(|screen| screen["id"] == "instance-mods")
-            .expect("instance mod manager screen");
+        let manager = screens.iter().find(|screen| screen["id"] == "instance-content")
+            .expect("native content manager screen");
         let manager_text = manager.to_string();
         for method in [
-            "minecraft.theseus.instances.content.list",
-            "minecraft.theseus.instances.content.toggle",
-            "minecraft.theseus.instances.content.remove",
-            "minecraft.theseus.instances.modpack.info",
-            "minecraft.theseus.instances.content.preview_install",
-            "minecraft.theseus.instances.content.install",
+            "minecraft.instances.native.content.list",
+            "minecraft.instances.native.content.toggle",
+            "minecraft.instances.native.content.remove",
         ] {
-            assert!(manager_text.contains(method), "mod manager must expose {method}");
+            assert!(manager_text.contains(method), "native content manager must expose {method}");
             assert!(permitted.contains(method), "Core must permit {method}");
         }
+        assert!(!manager_text.contains("minecraft.theseus."),
+            "native content manager must not call Theseus");
         for node_id in [
-            "instance-mod-refresh-options", "instance-mod-selected-instance",
-            "instance-mod-inspect", "instance-mod-query", "instance-mod-search",
-            "instance-mod-search-results", "instance-mod-preview-install",
-            "instance-mod-apply-install", "instance-mod-install-project-id",
-            "instance-mod-inventory-list", "instance-mod-content-path",
-            "instance-mod-content-enable", "instance-mod-content-disable",
-            "instance-mod-check-updates",
+            "native-content-instance-name", "native-content-list-mods",
+            "native-content-mod-list", "native-content-list-resourcepacks",
+            "native-content-resourcepack-list", "native-content-list-shaderpacks",
+            "native-content-shaderpack-list",
         ] {
-            assert!(manager_text.contains(node_id), "mod manager must include {node_id}");
+            assert!(manager_text.contains(node_id), "native content manager must include {node_id}");
         }
-        let search_results = nodes.iter().copied()
-            .find(|node| node["id"] == "instance-mod-search-results")
-            .expect("mod search results");
-        assert!(search_results.get("row_action").is_none(),
-            "search result click must not install without preview");
 
         let mut ids = HashSet::new();
         for node in &nodes {
@@ -254,12 +247,10 @@ mod tests {
                     "refresh_action has no matching button");
             }
         }
-        assert_eq!(refreshed_by("minecraft.theseus.instances.content.install"),
-            Some("instance-mod-inspect"));
-        assert_eq!(refreshed_by("minecraft.theseus.instances.content.remove"),
-            Some("instance-mod-inspect"));
-        assert_eq!(refreshed_by("minecraft.theseus.instances.content.toggle"),
-            Some("instance-mod-inspect"));
+        assert_eq!(refreshed_by("minecraft.instances.native.content.remove"),
+            Some("native-content-list-mods"));
+        assert_eq!(refreshed_by("minecraft.instances.native.content.toggle"),
+            Some("native-content-list-mods"));
     }
 
     #[test]
