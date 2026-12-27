@@ -952,6 +952,53 @@ mod tests {
     }
 
     #[test]
+    fn process_registry_round_trips_and_validates_instance_identity() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("ferrum-process-registry-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let record = ProcessRecord {
+            instance: "Pack".into(),
+            pid: std::process::id(),
+            executable: std::env::current_exe().unwrap().canonicalize().unwrap().to_string_lossy().into_owned(),
+            game_directory: std::env::current_dir().unwrap().canonicalize().unwrap().to_string_lossy().into_owned(),
+            process_start_token: 1,
+            launched_at_unix: unix_now(),
+        };
+        write_process_records(&root, &[record.clone()]).unwrap();
+        let loaded = read_process_records(&root).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].instance, "Pack");
+        assert_eq!(loaded[0].pid, std::process::id());
+        assert!(process_matches(&record).unwrap_or(false) || !cfg!(target_os = "linux"));
+        remove_process_record(&root, "Pack").unwrap();
+        assert!(read_process_records(&root).unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_identity_rejects_a_recycled_or_mismatched_pid() {
+        let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
+        let game_directory = std::env::current_dir().unwrap().canonicalize().unwrap();
+        let token = process_start_token(std::process::id()).unwrap().unwrap();
+        let matching = ProcessRecord {
+            instance: "Pack".into(),
+            pid: std::process::id(),
+            executable: executable.to_string_lossy().into_owned(),
+            game_directory: game_directory.to_string_lossy().into_owned(),
+            process_start_token: token,
+            launched_at_unix: unix_now(),
+        };
+        assert!(process_matches(&matching).unwrap());
+
+        let stale = ProcessRecord {
+            process_start_token: token.wrapping_add(1),
+            ..matching
+        };
+        assert!(!process_matches(&stale).unwrap());
+    }
+
+    #[test]
     fn relative_paths_and_version_ids_are_validated() {
         assert!(safe_relative("../outside").is_err());
         assert!(safe_relative("libraries/a.jar").is_ok());
