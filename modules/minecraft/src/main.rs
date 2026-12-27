@@ -750,6 +750,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.instances.native.content.remove".into(),
                 "minecraft.instances.native.content.search".into(),
                 "minecraft.instances.native.content.install".into(),
+                "minecraft.instances.native.content.updates.check".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
                 "minecraft.skin.library.import_url".into(),
@@ -973,6 +974,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 match content::list(&root, instance, kind) {
                     Ok(value) => Outcome::Success(value),
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_list_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.content.updates.check" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(content::check_updates(&root, instance)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_update_check_failed".into(), message }),
                 }
             },
             "minecraft.instances.native.content.search" => {
