@@ -21,6 +21,7 @@ mod content;
 mod loaders;
 mod launch;
 mod modpack_updates;
+mod pack_overrides;
 mod server;
 mod packwiz;
 
