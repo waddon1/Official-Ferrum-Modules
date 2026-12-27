@@ -216,12 +216,8 @@ pub fn refreshed_by(method: &str) -> Option<&'static str> {
         | "minecraft.instances.native.content.toggle" => Some("native-content-list-mods"),
         "minecraft.instances.native.content.update" => Some("native-content-check-updates"),
         "minecraft.instances.native.content.pin" => Some("native-content-list-mods"),
+        "minecraft.instances.native.settings.update" => Some("native-instance-list"),
         "minecraft.instances.native.modpack.update.apply" => Some("native-instance-list"),
-        "minecraft.theseus.modpacks.install" | "minecraft.theseus.instances.modpack.apply_update"
-        | "minecraft.theseus.instances.rename" | "minecraft.theseus.instances.remove"
-        | "minecraft.theseus.instances.duplicate" => Some("refresh-instances"),
-        "minecraft.theseus.instances.content.install" | "minecraft.theseus.instances.content.remove"
-        | "minecraft.theseus.instances.content.toggle" => Some("instance-mod-inspect"),
         "fme.mods.add" | "fme.mods.remove" | "fme.mods.set_policy" => Some("studio-fme-refresh-inventory"),
         "minecraft.skin.library.import_url" | "minecraft.skin.library.import_username" => Some("skin-library-list"),
         _ => None,
@@ -273,8 +269,6 @@ mod tests {
             assert!(manager_text.contains(method), "native content manager must expose {method}");
             assert!(permitted.contains(method), "Core must permit {method}");
         }
-        assert!(!manager_text.contains("minecraft.theseus."),
-            "native content manager must not call Theseus");
         for node_id in [
             "native-content-instance-name", "native-content-check-updates",
             "native-content-update-results", "native-content-list-mods",
@@ -404,7 +398,6 @@ mod tests {
         for method in methods {
             assert!(content_text.contains(method), "native content UI must expose {method}");
         }
-        assert!(!content_text.contains("minecraft.theseus."), "native content UI must not call Theseus");
         let manifest: Value = serde_json::from_str(include_str!("../module.json")).unwrap();
         let permitted: HashSet<&str> = manifest["rpc_permissions"].as_array().unwrap()
             .iter().filter_map(|rule| rule["method"].as_str()).collect();
