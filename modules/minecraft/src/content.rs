@@ -115,12 +115,9 @@ pub fn list(root: &Path, instance_name: &str, selected_type: &str) -> Result<Val
         Ok(_) => {}
     }
     let managed_records = read_managed_records(&game_dir)?;
-    let managed_paths: HashSet<String> = managed_records.iter()
-        .filter_map(|record| record.get("file_path").and_then(Value::as_str).map(str::to_owned))
-        .collect();
-    let pinned_paths: HashSet<String> = managed_records.iter()
-        .filter(|record| record.get("pinned").and_then(Value::as_bool) == Some(true))
-        .filter_map(|record| record.get("file_path").and_then(Value::as_str).map(str::to_owned))
+    let managed_by_path: HashMap<String, &Value> = managed_records.iter()
+        .filter_map(|record| record.get("file_path").and_then(Value::as_str)
+            .map(|path| (path.to_owned(), record)))
         .collect();
     let mut items = Vec::new();
     for entry in fs::read_dir(&directory).map_err(|e| format!("could not list {kind}: {e}"))? {
@@ -141,8 +138,13 @@ pub fn list(root: &Path, instance_name: &str, selected_type: &str) -> Result<Val
             "enabled": enabled,
             "is_directory": file_type.is_dir(),
             "size": size,
-            "managed": managed_paths.contains(&relative),
-            "pinned": pinned_paths.contains(&relative)
+            "managed": managed_by_path.contains_key(&relative),
+            "pinned": managed_by_path.get(&relative)
+                .and_then(|record| record.get("pinned").and_then(Value::as_bool)).unwrap_or(false),
+            "provider": managed_by_path.get(&relative)
+                .and_then(|record| record.get("provider").and_then(Value::as_str)).unwrap_or(""),
+            "project_id": managed_by_path.get(&relative)
+                .and_then(|record| record.get("project_id").and_then(Value::as_str)).unwrap_or("")
         }));
     }
     items.sort_by(|a,b| a["file_name"].as_str().unwrap_or("").to_lowercase()
@@ -585,6 +587,10 @@ fn read_managed_records(game_dir: &Path) -> Result<Vec<Value>, String> {
         validate_mod_destination(file_path)?;
         if record.get("filename").and_then(Value::as_str) != Path::new(file_path).file_name().and_then(|name| name.to_str()) {
             return Err("native content registry filename does not match its managed path".into());
+        }
+        if records.iter().any(|existing: &Value|
+            existing.get("file_path").and_then(Value::as_str) == Some(file_path)) {
+            return Err(format!("native content registry contains a duplicate managed path: {file_path}"));
         }
         records.push(record);
         if records.len() > 2000 {
