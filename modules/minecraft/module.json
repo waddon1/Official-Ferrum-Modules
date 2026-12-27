@@ -819,6 +819,26 @@
         "network_access",
         "use_stored_credentials"
       ]
+    },
+    {
+      "method": "minecraft.instances.native.content.list",
+      "permissions": [
+        "read_module_data"
+      ]
+    },
+    {
+      "method": "minecraft.instances.native.content.toggle",
+      "permissions": [
+        "read_module_data",
+        "write_module_data"
+      ]
+    },
+    {
+      "method": "minecraft.instances.native.content.remove",
+      "permissions": [
+        "read_module_data",
+        "write_module_data"
+      ]
     }
   ]
 }
