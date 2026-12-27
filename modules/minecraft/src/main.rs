@@ -31,9 +31,9 @@ const PROTOCOL: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
 const MAX_LINE: usize = 1024 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct MinecraftPreferences { memory_gb: u32, offline: bool, offline_name: String, sandbox: bool, migration_complete: bool, #[serde(default)] instance_directory: Option<String> }
+struct MinecraftPreferences { memory_gb: u32, offline: bool, offline_name: String, sandbox: bool, migration_complete: bool, #[serde(default)] native_instance_directory: Option<String> }
 impl Default for MinecraftPreferences {
-    fn default() -> Self { Self { memory_gb: 4, offline: false, offline_name: "Player".into(), sandbox: false, migration_complete: false, instance_directory: None } }
+    fn default() -> Self { Self { memory_gb: 4, offline: false, offline_name: "Player".into(), sandbox: false, migration_complete: false, native_instance_directory: None } }
 }
 fn preferences_path(root: &Path) -> PathBuf { root.join("modules").join(ID).join("preferences.json") }
 fn read_preferences(root: &Path) -> Result<Value, String> {
@@ -58,7 +58,7 @@ fn validate_preferences(p: &MinecraftPreferences) -> Result<(), String> {
 }
 pub(crate) fn instances_directory(root: &Path) -> Result<PathBuf, String> {
     let preferences = read_preferences(root)?;
-    let directory = preferences.get("instance_directory").and_then(Value::as_str)
+    let directory = preferences.get("native_instance_directory").and_then(Value::as_str)
         .map(PathBuf::from).unwrap_or_else(|| root.join("instances"));
     if !directory.is_absolute() {
         return Err("Instance installation directory must be an absolute path".into());
@@ -87,11 +87,11 @@ fn update_preferences(root: &Path, params: &Value) -> Result<Value, String> {
     let parse_bool = |key: &str| -> Result<bool, String> { match params.get(key).and_then(Value::as_str) {
         Some("true") => Ok(true), Some("false") => Ok(false), _ => Err(format!("{key} must be true or false"))
     }};
-    let mut instance_directory = params.get("instance_directory").and_then(Value::as_str)
+    let mut native_instance_directory = params.get("native_instance_directory").and_then(Value::as_str)
         .map(str::trim).filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .or_else(|| saved.get("instance_directory").and_then(Value::as_str).map(str::to_owned));
-    if let Some(directory) = instance_directory.as_mut() {
+        .or_else(|| saved.get("native_instance_directory").and_then(Value::as_str).map(str::to_owned));
+    if let Some(directory) = native_instance_directory.as_mut() {
         let path = PathBuf::from(&*directory);
         if !path.is_absolute() { return Err("Instance installation directory must be an absolute path".into()); }
         fs::create_dir_all(&path).map_err(|error| format!("could not create instance installation directory: {error}"))?;
@@ -105,7 +105,7 @@ fn update_preferences(root: &Path, params: &Value) -> Result<Value, String> {
     let prefs = MinecraftPreferences {
         memory_gb, offline: parse_bool("offline")?,
         offline_name: params.get("offline_name").and_then(Value::as_str).ok_or("offline_name is required")?.trim().to_string(),
-        sandbox: parse_bool("sandbox")?, migration_complete: true, instance_directory,
+        sandbox: parse_bool("sandbox")?, migration_complete: true, native_instance_directory,
     };
     validate_preferences(&prefs)?;
     let path = preferences_path(root);
@@ -2146,12 +2146,24 @@ mod module_ui_rpc_tests {
             std::fs::write(&database, format!("legacy account and instance state {index}")).unwrap();
             legacy_databases.push(database);
         }
+        let legacy_instances = root.join("legacy-custom-instances");
+        let legacy_pack = legacy_instances.join("OldPack");
+        std::fs::create_dir_all(&legacy_pack).unwrap();
+        std::fs::write(legacy_pack.join("instance.json"), br#"{"name":"OldPack","game_directory":".minecraft"}"#).unwrap();
+        let preferences_dir = preferences_path(&root).parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&preferences_dir).unwrap();
+        let legacy_preferences = json!({
+            "memory_gb": 4, "offline": false, "offline_name": "Player", "sandbox": false,
+            "migration_complete": true, "instance_directory": legacy_instances
+        });
+        std::fs::write(preferences_path(&root), serde_json::to_vec(&legacy_preferences).unwrap()).unwrap();
 
         let listed = instance::list(&root).unwrap();
         assert_eq!(listed["count"], 0);
         assert!(listed["instances"].as_array().unwrap().is_empty());
-        assert!(root.join("instances").is_dir());
-        assert!(legacy_databases.iter().all(|path| path.is_file()), "legacy runtime state must not be deleted during clean start");
+        assert!(root.join("minecraft-native-instances").is_dir());
+        assert!(legacy_pack.join("instance.json").is_file(), "legacy instance data must not be deleted during clean start");
+        assert!(legacy_databases.iter().all(|path| path.is_file()), "legacy runtime databases must not be deleted during clean start");
 
         std::fs::remove_dir_all(root).unwrap();
     }
