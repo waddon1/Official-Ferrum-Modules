@@ -300,7 +300,7 @@ mod launch_settings_tests {
             .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir()
             .join(format!("ferrum-instance-settings-{}-{nonce}", std::process::id()));
-        let instance_dir = root.join("instances").join("Pack");
+        let instance_dir = root.join("minecraft-native-instances").join("Pack");
         fs::create_dir_all(instance_dir.join(".minecraft")).unwrap();
         fs::write(instance_dir.join("instance.json"), br#"{"name":"Pack","game_directory":".minecraft"}"#).unwrap();
 
