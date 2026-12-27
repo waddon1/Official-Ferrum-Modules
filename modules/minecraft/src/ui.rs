@@ -24,7 +24,13 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
             {"type":"action","id":"browse-curseforge-search","label":"Search CurseForge","action":{"method":"minecraft.modpacks.search_curseforge","params":{"query":{"$input":"curseforge-query"}}}},
             {"type":"data_list","id":"browse-curseforge-results","key":"browse-curseforge-search","collection":"results","primary_field":"title","subtitle_field":"description","secondary_fields":["downloads","project_url"],"versions_field":"versions","default_version_field":"default_version","row_action_label":"Install natively","row_action":{"method":"minecraft.instances.install.curseforge","params":{"project_id":{"$item":"project_id"},"file_id":{"$selected_version":true},"instance_name":{"$item":"title"}}}}
         ]},
-        {"type":"text","id":"browse-local-modpack-roadmap","text":"Local MRPack and CurseForge archive import will be connected to the native installer in a later stage. Existing Theseus installation actions are no longer used for new Modrinth installs."}
+        {"type":"group","id":"browse-local-mrpack","label":"Install a local Modrinth pack","children":[
+            input("local-mrpack-archive","MRPack archive path","/path/to/modpack.mrpack"),
+            input("local-mrpack-instance-name","Instance name","Choose a name for this instance"),
+            {"type":"action","id":"local-mrpack-install","label":"Install local MRPack natively","action":{"method":"minecraft.instances.install.mrpack","params":{"archive_path":{"$input":"local-mrpack-archive"},"instance_name":{"$input":"local-mrpack-instance-name"}}}},
+            {"type":"status","id":"local-mrpack-install-status","key":"local-mrpack-install"}
+        ]},
+        {"type":"text","id":"browse-local-curseforge-roadmap","text":"Local CurseForge ZIP import is the next archive-import step. New Modrinth pack installs use Ferrum's native Rust installer."}
     ]});
 
     let instance_mods = json!({"id":"instance-content","title":"Manage Content","nodes":[
@@ -173,7 +179,8 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
 /// Lists to reload after a method changes what they show.
 pub fn refreshed_by(method: &str) -> Option<&'static str> {
     match method {
-        "minecraft.instances.install.modrinth" | "minecraft.instances.install.curseforge" | "minecraft.instances.install.vanilla"
+        "minecraft.instances.install.modrinth" | "minecraft.instances.install.curseforge"
+        | "minecraft.instances.install.vanilla" | "minecraft.instances.install.mrpack"
         | "minecraft.instances.native.rename" | "minecraft.instances.native.duplicate"
         | "minecraft.instances.native.delete" => Some("native-instance-list"),
         "minecraft.instances.native.content.install" | "minecraft.instances.native.content.remove"
