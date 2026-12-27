@@ -592,8 +592,13 @@ fn read_managed_records(game_dir: &Path) -> Result<Vec<Value>, String> {
             return Err("native content registry record has an unsupported provider".into());
         }
         let project_id = record.get("project_id").and_then(Value::as_str)
-            .filter(|value| !value.is_empty() && value.len() <= 128)
+            .filter(|value| !value.is_empty() && value.len() <= 128
+                && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')))
             .ok_or_else(|| "native content registry record has an invalid project ID".to_owned())?;
+        let expected_filename = format!("{provider}-{project_id}.json");
+        if path.file_name().and_then(|value| value.to_str()) != Some(expected_filename.as_str()) {
+            return Err("native content registry filename does not match its provider/project identity".into());
+        }
         let version_id = record.get("version_id").and_then(Value::as_str)
             .filter(|value| !value.is_empty() && value.len() <= 128)
             .ok_or_else(|| "native content registry record has an invalid version ID".to_owned())?;
