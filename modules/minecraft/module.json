@@ -881,6 +881,15 @@
         "network_access",
         "use_stored_credentials"
       ]
+    },
+    {
+      "method": "minecraft.instances.native.content.update",
+      "permissions": [
+        "read_module_data",
+        "write_module_data",
+        "network_access",
+        "use_stored_credentials"
+      ]
     }
   ]
 }
