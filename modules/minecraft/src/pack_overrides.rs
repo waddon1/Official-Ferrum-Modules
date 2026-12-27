@@ -56,9 +56,15 @@ fn safe_relative(value: &str) -> Result<PathBuf, String> {
     }
     let path = Path::new(value);
     let components: Vec<_> = path.components().collect();
+    let first_name = components.first().and_then(|part| part.as_os_str().to_str());
+    let reserved = first_name.is_some_and(|name| name.eq_ignore_ascii_case(REGISTRY_DIRECTORY))
+        || (components.len() == 1 && first_name.is_some_and(|name| {
+            name.eq_ignore_ascii_case(crate::fme::MANIFEST_FILE)
+                || name.eq_ignore_ascii_case(crate::fme::LOCK_FILE)
+        }));
     if components.is_empty()
         || components.iter().any(|part| !matches!(part, Component::Normal(_)))
-        || components.first().is_some_and(|part| part.as_os_str().to_str().is_some_and(|name| name.eq_ignore_ascii_case(REGISTRY_DIRECTORY)))
+        || reserved
     {
         return Err("pack override contains a reserved or unsafe path".into());
     }
@@ -274,7 +280,10 @@ pub fn copy_from_project(source: &Path, game_dir: &Path) -> Result<(), String> {
         let entry = entry.map_err(|error| error.to_string())?;
         let name = entry.file_name();
         let name_text = name.to_str().ok_or("FME override path is not valid UTF-8")?;
-        if name_text == crate::fme::MANIFEST_FILE || name_text == "server-overrides" {
+        if name_text.eq_ignore_ascii_case(crate::fme::MANIFEST_FILE)
+            || name_text.eq_ignore_ascii_case(crate::fme::LOCK_FILE)
+            || name_text == "server-overrides"
+        {
             continue;
         }
         let metadata = fs::symlink_metadata(&entry.path()).map_err(|error| error.to_string())?;
@@ -586,6 +595,8 @@ mod tests {
         assert!(validate_registry(&duplicate).is_err());
         assert!(safe_relative("../outside").is_err());
         assert!(safe_relative(".ferrum/pack-overrides.json").is_err());
+        assert!(safe_relative(crate::fme::MANIFEST_FILE).is_err());
+        assert!(safe_relative(crate::fme::LOCK_FILE).is_err());
         assert!(safe_relative("config/options.txt").is_ok());
     }
 
