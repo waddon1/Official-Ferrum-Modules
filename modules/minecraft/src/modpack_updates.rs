@@ -212,6 +212,176 @@ fn ensure_safe_parent(root: &Path, relative: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn valid_runtime_version_id(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 128
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+fn runtime_profile_specs(metadata: &Value) -> Result<Vec<(String, Option<String>)>, String> {
+    let Some(minecraft_version) = metadata.get("mc_version").and_then(Value::as_str) else {
+        if metadata.get("version_id").is_some() {
+            return Err("updated instance metadata has a version ID but no Minecraft version".into());
+        }
+        return Ok(Vec::new());
+    };
+    let version_id = metadata.get("version_id").and_then(Value::as_str)
+        .ok_or_else(|| "updated instance metadata is missing its version profile ID".to_owned())?;
+    let loader = metadata.get("loader").and_then(Value::as_str).unwrap_or("vanilla");
+    if !valid_runtime_version_id(minecraft_version) || !valid_runtime_version_id(version_id) {
+        return Err("updated runtime contains an unsafe Minecraft version/profile ID".into());
+    }
+    if !matches!(loader, "vanilla" | "fabric" | "quilt" | "forge" | "neoforge") {
+        return Err(format!("updated runtime contains unsupported loader {loader}"));
+    }
+    if loader == "vanilla" && version_id != minecraft_version {
+        return Err("vanilla instance profile ID must match its Minecraft version".into());
+    }
+    if loader != "vanilla" && version_id == minecraft_version {
+        return Err("mod-loader profile ID must be distinct from its inherited Minecraft version".into());
+    }
+
+    let mut profiles = vec![(minecraft_version.to_owned(), None)];
+    if version_id != minecraft_version {
+        profiles.push((version_id.to_owned(), Some(minecraft_version.to_owned())));
+    }
+    Ok(profiles)
+}
+
+fn validate_runtime_tree(path: &Path, total_bytes: &mut u64, depth: usize) -> Result<(), String> {
+    if depth > 32 {
+        return Err("Minecraft runtime profile directory is nested too deeply".into());
+    }
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("could not inspect runtime profile entry {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() {
+        return Err(format!("runtime profile contains a symbolic link: {}", path.display()));
+    }
+    if metadata.is_dir() {
+        for entry in fs::read_dir(path).map_err(|error| format!("could not list runtime profile directory: {error}"))? {
+            let entry = entry.map_err(|error| error.to_string())?;
+            validate_runtime_tree(&entry.path(), total_bytes, depth + 1)?;
+        }
+        return Ok(());
+    }
+    if !metadata.is_file() {
+        return Err(format!("runtime profile contains an unsupported filesystem entry: {}", path.display()));
+    }
+    *total_bytes = total_bytes.checked_add(metadata.len())
+        .ok_or("runtime profile size overflow")?;
+    if *total_bytes > 2 * 1024 * 1024 * 1024 {
+        return Err("staged Minecraft runtime profile exceeds the 2 GiB safety limit".into());
+    }
+    Ok(())
+}
+
+fn validate_runtime_profile(
+    game_dir: &Path,
+    version_id: &str,
+    expected_parent: Option<&str>,
+) -> Result<(), String> {
+    let version_dir = game_dir.join("versions").join(version_id);
+    let metadata = fs::symlink_metadata(&version_dir)
+        .map_err(|error| format!("staged Minecraft runtime profile {version_id} is missing: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(format!("staged Minecraft runtime profile {version_id} is not a real directory"));
+    }
+    let mut total_bytes = 0u64;
+    validate_runtime_tree(&version_dir, &mut total_bytes, 0)?;
+
+    let json_path = version_dir.join(format!("{version_id}.json"));
+    let json_metadata = fs::symlink_metadata(&json_path)
+        .map_err(|error| format!("staged Minecraft runtime profile {version_id} has no version JSON: {error}"))?;
+    if json_metadata.file_type().is_symlink() || !json_metadata.is_file() || json_metadata.len() > 16 * 1024 * 1024 {
+        return Err(format!("staged Minecraft runtime profile {version_id} has an invalid version JSON"));
+    }
+    let bytes = fs::read(&json_path).map_err(|error| format!("could not read staged version profile {version_id}: {error}"))?;
+    let profile: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("staged version profile {version_id} is invalid JSON: {error}"))?;
+    if profile.get("id").and_then(Value::as_str) != Some(version_id) {
+        return Err(format!("staged version profile ID does not match directory {version_id}"));
+    }
+    match expected_parent {
+        Some(parent) if profile.get("inheritsFrom").and_then(Value::as_str) != Some(parent) =>
+            return Err(format!("loader profile {version_id} does not inherit from Minecraft {parent}")),
+        None if profile.get("inheritsFrom").and_then(Value::as_str).is_some() =>
+            return Err(format!("base Minecraft profile {version_id} unexpectedly inherits another version")),
+        _ => {}
+    }
+    if profile.pointer("/downloads/client").is_some() {
+        let jar = version_dir.join(format!("{version_id}.jar"));
+        let jar_metadata = fs::symlink_metadata(&jar)
+            .map_err(|error| format!("staged Minecraft client JAR for {version_id} is missing: {error}"))?;
+        if jar_metadata.file_type().is_symlink() || !jar_metadata.is_file() {
+            return Err(format!("staged Minecraft client JAR for {version_id} is not a regular file"));
+        }
+    }
+    Ok(())
+}
+
+fn publish_runtime_profiles(
+    game_dir: &Path,
+    staging_game_dir: &Path,
+    backup_root: &Path,
+    specs: &[(String, Option<String>)],
+    backed_up: &mut Vec<(PathBuf, PathBuf)>,
+    published: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    if specs.is_empty() { return Ok(()); }
+    let source_versions = staging_game_dir.join("versions");
+    let destination_versions = game_dir.join("versions");
+    let source_root = fs::symlink_metadata(&source_versions)
+        .map_err(|error| format!("staged Minecraft versions directory is missing: {error}"))?;
+    if source_root.file_type().is_symlink() || !source_root.is_dir() {
+        return Err("staged Minecraft versions path must be a real directory".into());
+    }
+    match fs::symlink_metadata(&destination_versions) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+            return Err("instance Minecraft versions path must be a real directory".into()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+            fs::create_dir(&destination_versions).map_err(|error| format!("could not create instance versions directory: {error}"))?,
+        Err(error) => return Err(format!("could not inspect instance versions directory: {error}")),
+    }
+
+    for (version_id, parent) in specs {
+        validate_runtime_profile(staging_game_dir, version_id, parent.as_deref())?;
+        let source = source_versions.join(version_id);
+        let destination = destination_versions.join(version_id);
+        match fs::symlink_metadata(&destination) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(format!("existing Minecraft version profile {version_id} is not a real directory"));
+                }
+                let mut old_size = 0u64;
+                validate_runtime_tree(&destination, &mut old_size, 0)?;
+                let backup = backup_root.join("versions").join(version_id);
+                if let Some(parent) = backup.parent() {
+                    fs::create_dir_all(parent).map_err(|error| format!("could not create version backup directory: {error}"))?;
+                }
+                fs::rename(&destination, &backup)
+                    .map_err(|error| format!("could not back up existing Minecraft profile {version_id}: {error}"))?;
+                backed_up.push((backup, destination.clone()));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("could not inspect Minecraft profile destination {version_id}: {error}")),
+        }
+        fs::rename(&source, &destination)
+            .map_err(|error| format!("could not publish Minecraft runtime profile {version_id}: {error}"))?;
+        published.push(destination);
+    }
+    Ok(())
+}
+
+fn remove_published_entry(path: &Path) {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+            let _ = fs::remove_dir_all(path);
+        }
+        Ok(_) => { let _ = fs::remove_file(path); }
+        Err(_) => {}
+    }
+}
+
 fn publish_update_transaction(
     instance_path: &Path,
     game_dir: &Path,
