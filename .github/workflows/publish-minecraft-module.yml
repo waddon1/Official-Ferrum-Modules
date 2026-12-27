@@ -85,15 +85,6 @@ jobs:
           run-id: ${{ steps.ci-run.outputs.run_id }}
           github-token: ${{ github.token }}
 
-      - name: Download Theseus runtime CI artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: ferrum-theseus-runtime-${{ steps.module-version.outputs.version }}-linux-x86_64
-          path: ${{ runner.temp }}/ci-artifacts/theseus
-          repository: ${{ github.repository }}
-          run-id: ${{ steps.ci-run.outputs.run_id }}
-          github-token: ${{ github.token }}
-
       - name: Verify CI artifact provenance and checksums
         env:
           MODULE_VERSION: ${{ steps.module-version.outputs.version }}
@@ -116,10 +107,6 @@ jobs:
               "module": {
                   "kind": "minecraft-module",
                   "files": ("ferrum-minecraft-module", "fme"),
-              },
-              "theseus": {
-                  "kind": "theseus-runtime",
-                  "files": ("ferrum-theseus-runtime",),
               },
           }
 
@@ -145,7 +132,7 @@ jobs:
                   actual = hashlib.sha256(path.read_bytes()).hexdigest()
                   if recorded_files.get(name) != actual:
                       raise SystemExit(f"Checksum verification failed for {path}")
-          print("Both CI artifacts match the selected commit, version, run ID and SHA-256 checksums.")
+          print("The native Minecraft module and FME artifacts match the selected commit, version, run ID and SHA-256 checksums.")
           PY
 
       - name: Assemble package and release metadata
@@ -165,7 +152,6 @@ jobs:
           mkdir -p "$STAGE/bin"
           install -m 0755 "$RUNNER_TEMP/ci-artifacts/module/ferrum-minecraft-module" "$STAGE/bin/ferrum-minecraft-module"
           install -m 0755 "$RUNNER_TEMP/ci-artifacts/module/fme" "$STAGE/bin/fme"
-          install -m 0755 "$RUNNER_TEMP/ci-artifacts/theseus/ferrum-theseus-runtime" "$STAGE/bin/ferrum-theseus-runtime"
           python3 - "$STAGE/module.json" "$MODULE_VERSION" <<'PY'
           import json, pathlib, sys
           manifest = json.loads(pathlib.Path("modules/minecraft/module.json").read_text())
@@ -216,7 +202,7 @@ jobs:
               "$RUNNER_TEMP/module-release.json" \
               --repo "$GITHUB_REPOSITORY" \
               --title "Minecraft module $TAG (development)" \
-              --notes "Experimental development package for Ferrum Launcher, including the Minecraft module, FME CLI and isolated Theseus runtime. Linux x86_64 only. Built from verified CI artifacts."
+              --notes "Experimental development package for Ferrum Launcher, including the native Rust Minecraft module and FME CLI. Linux x86_64 only. Built from verified CI artifacts."
           fi
 
       - name: Update temporary official module catalogue
@@ -238,7 +224,7 @@ jobs:
             module = {
               "id": module_id,
               "name": "Minecraft",
-              "description": "Experimental Minecraft module for Ferrum Launcher. Development build; functionality is incomplete.",
+              "description": "Native Rust Minecraft instance and modpack manager for Ferrum Launcher. Development build; end-to-end validation is still in progress.",
               "homepage": f"https://github.com/{repository}",
               "source": f"https://github.com/{repository}/tree/module-repository",
               "versions": []
