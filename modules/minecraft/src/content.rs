@@ -266,6 +266,9 @@ pub async fn search(
 ) -> Result<Value, String> {
     let (_, _, metadata) = instance_context(root, instance_name)?;
     let target = target_manifest(&metadata, Vec::new())?;
+    if target.minecraft.loader == crate::fme::Loader::Vanilla {
+        return Err("Install a Fabric, Quilt, Forge or NeoForge instance before adding mods.".into());
+    }
     let mut results = match provider {
         "modrinth" => {
             crate::fme_resolver::search_modrinth_projects(query, &target, 12).await
@@ -306,10 +309,13 @@ pub async fn search(
         result["versions"] = json!(version_ids);
         result["version_labels"] = json!(labels);
         result["default_version"] = json!(version_ids.first());
-        result["title"] = result.get("name").cloned().unwrap_or(Value::String("Unnamed mod".into()));
-        result["description"] = result.get("summary").cloned().unwrap_or(Value::String(String::new()));
+        let title = result.get("name").cloned().unwrap_or(Value::String("Unnamed mod".into()));
+        let description = result.get("summary").cloned().unwrap_or(Value::String(String::new()));
+        let slug = result.get("slug").and_then(Value::as_str).unwrap_or(project_id).to_owned();
+        result["title"] = title;
+        result["description"] = description;
         result["project_url"] = if provider == "modrinth" {
-            json!(format!("https://modrinth.com/mod/{}", result.get("slug").and_then(Value::as_str).unwrap_or(project_id)))
+            json!(format!("https://modrinth.com/mod/{slug}"))
         } else {
             json!(format!("https://www.curseforge.com/minecraft/mc-mods/{project_id}"))
         };
@@ -376,6 +382,9 @@ pub async fn install(
         _ => return Err("provider must be modrinth or curseforge".into()),
     };
     let target = target_manifest(&metadata, Vec::new())?;
+    if target.minecraft.loader == crate::fme::Loader::Vanilla {
+        return Err("Mods require a Fabric, Quilt, Forge or NeoForge instance.".into());
+    }
 
     let (install_path, selected_label) = match provider {
         "modrinth" => {
@@ -523,6 +532,8 @@ pub async fn install(
 
 fn managed_paths(game_dir: &Path) -> HashSet<String> {
     let registry = game_dir.join(".ferrum").join("native-content");
+    let Ok(metadata) = fs::symlink_metadata(&registry) else { return HashSet::new(); };
+    if metadata.file_type().is_symlink() || !metadata.is_dir() { return HashSet::new(); }
     let Ok(entries) = fs::read_dir(registry) else { return HashSet::new(); };
     entries.filter_map(Result::ok).filter_map(|entry| {
         let path = entry.path();
@@ -537,11 +548,16 @@ fn managed_paths(game_dir: &Path) -> HashSet<String> {
 
 fn update_managed_path(game_dir: &Path, old_path: &str, new_path: Option<&str>) -> Result<(), String> {
     let registry = game_dir.join(".ferrum").join("native-content");
-    let entries = match fs::read_dir(&registry) {
-        Ok(entries) => entries,
+    let registry_meta = match fs::symlink_metadata(&registry) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+            return Err("native content registry must be a real directory".into()),
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("could not inspect native content registry: {error}")),
     };
+    let _ = registry_meta;
+    let entries = fs::read_dir(&registry)
+        .map_err(|error| format!("could not inspect native content registry: {error}"))?;
     for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path();
