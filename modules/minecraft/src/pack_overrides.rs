@@ -58,7 +58,7 @@ fn safe_relative(value: &str) -> Result<PathBuf, String> {
     let components: Vec<_> = path.components().collect();
     if components.is_empty()
         || components.iter().any(|part| !matches!(part, Component::Normal(_)))
-        || components.first().is_some_and(|part| part.as_os_str() == REGISTRY_DIRECTORY)
+        || components.first().is_some_and(|part| part.as_os_str().to_str().is_some_and(|name| name.eq_ignore_ascii_case(REGISTRY_DIRECTORY)))
     {
         return Err("pack override contains a reserved or unsafe path".into());
     }
@@ -303,7 +303,7 @@ pub fn copy_from_project(source: &Path, game_dir: &Path) -> Result<(), String> {
             return Err(format!("installed pack override {} failed integrity verification", relative.display()));
         }
 
-        if relative.components().next().is_some_and(|part| part.as_os_str() == "mods") {
+        if relative.components().next().is_some_and(|part| part.as_os_str().to_str().is_some_and(|name| name.eq_ignore_ascii_case("mods"))) {
             continue;
         }
         registry.entries.push(OverrideEntry {
@@ -385,7 +385,7 @@ pub fn reconcile_update(
         };
 
         match (old, new, destination_metadata) {
-            (Some(_), Some(new_entry), Some(_)) if !previous_matches => {
+            (Some(_), Some(_), Some(_)) if !previous_matches => {
                 // The user edited a file Ferrum previously installed. Keep it
                 // as user-owned even though the new pack still ships a version.
                 preserved += 1;
