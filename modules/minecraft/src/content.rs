@@ -114,7 +114,14 @@ pub fn list(root: &Path, instance_name: &str, selected_type: &str) -> Result<Val
         }
         Ok(_) => {}
     }
-    let managed = managed_paths(&game_dir);
+    let managed_records = read_managed_records(&game_dir)?;
+    let managed_paths: HashSet<String> = managed_records.iter()
+        .filter_map(|record| record.get("file_path").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let pinned_paths: HashSet<String> = managed_records.iter()
+        .filter(|record| record.get("pinned").and_then(Value::as_bool) == Some(true))
+        .filter_map(|record| record.get("file_path").and_then(Value::as_str).map(str::to_owned))
+        .collect();
     let mut items = Vec::new();
     for entry in fs::read_dir(&directory).map_err(|e| format!("could not list {kind}: {e}"))? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -134,7 +141,8 @@ pub fn list(root: &Path, instance_name: &str, selected_type: &str) -> Result<Val
             "enabled": enabled,
             "is_directory": file_type.is_dir(),
             "size": size,
-            "managed": managed.contains(&relative)
+            "managed": managed_paths.contains(&relative),
+            "pinned": pinned_paths.contains(&relative)
         }));
     }
     items.sort_by(|a,b| a["file_name"].as_str().unwrap_or("").to_lowercase()
@@ -531,25 +539,6 @@ pub async fn install(
     result
 }
 
-fn managed_paths(game_dir: &Path) -> HashSet<String> {
-    let ferrum_dir = game_dir.join(".ferrum");
-    let Ok(ferrum_meta) = fs::symlink_metadata(&ferrum_dir) else { return HashSet::new(); };
-    if ferrum_meta.file_type().is_symlink() || !ferrum_meta.is_dir() { return HashSet::new(); }
-    let registry = ferrum_dir.join("native-content");
-    let Ok(metadata) = fs::symlink_metadata(&registry) else { return HashSet::new(); };
-    if metadata.file_type().is_symlink() || !metadata.is_dir() { return HashSet::new(); }
-    let Ok(entries) = fs::read_dir(registry) else { return HashSet::new(); };
-    entries.filter_map(Result::ok).filter_map(|entry| {
-        let path = entry.path();
-        let meta = fs::symlink_metadata(&path).ok()?;
-        if meta.file_type().is_symlink() || !meta.is_file() || path.extension()?.to_str()? != "json" {
-            return None;
-        }
-        let value: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
-        value.get("file_path")?.as_str().map(str::to_owned)
-    }).collect()
-}
-
 fn read_managed_records(game_dir: &Path) -> Result<Vec<Value>, String> {
     let ferrum_dir = game_dir.join(".ferrum");
     match fs::symlink_metadata(&ferrum_dir) {
@@ -623,7 +612,7 @@ pub async fn check_updates(root: &Path, instance_name: &str) -> Result<Value, St
     let mut updates = Vec::new();
     for record in records {
         let provider = record.get("provider").and_then(Value::as_str).unwrap_or("");
-        if provider == "direct" { continue; }
+        if provider == "direct" || record.get("pinned").and_then(Value::as_bool) == Some(true) { continue; }
         let project_id = record.get("project_id").and_then(Value::as_str).unwrap_or("");
         let current_version = record.get("version_id").and_then(Value::as_str).unwrap_or("");
         let versions = match provider {
@@ -1011,6 +1000,53 @@ pub async fn apply_update(
     }.await;
     let _ = fs::remove_dir_all(&staging);
     result
+}
+
+pub fn set_pinned(
+    root: &Path,
+    instance_name: &str,
+    provider: &str,
+    project_id: &str,
+    pinned: bool,
+) -> Result<Value, String> {
+    if provider != "modrinth" && provider != "curseforge" {
+        return Err("only Modrinth and CurseForge managed mods support update pins".into());
+    }
+    let (_, game_dir, _) = instance_context(root, instance_name)?;
+    let records = read_managed_records(&game_dir)?;
+    let record = records.iter().find(|record|
+        record.get("provider").and_then(Value::as_str) == Some(provider)
+            && record.get("project_id").and_then(Value::as_str) == Some(project_id)
+    ).cloned().ok_or_else(|| "this project is not installed as Ferrum-managed content".to_owned())?;
+    let _ = verify_registry_file(&game_dir, &record)?;
+    let current = record.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+    if current == pinned {
+        return Ok(json!({"updated":false,"pinned":pinned,"project_id":project_id}));
+    }
+    let path = registry_record_path(&game_dir, provider, project_id)?;
+    let meta = fs::symlink_metadata(&path).map_err(|e| format!("could not inspect managed mod record: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("managed mod record must be a regular file".into());
+    }
+    let mut updated = record;
+    updated["pinned"] = json!(pinned);
+    let bytes = serde_json::to_vec_pretty(&updated)
+        .map_err(|e| format!("could not serialize managed mod record: {e}"))?;
+    let nonce = INSTALL_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.with_file_name(format!(".native-pin-{}-{nonce}.tmp", std::process::id()));
+    let backup = path.with_file_name(format!(".native-pin-{}-{nonce}.bak", std::process::id()));
+    fs::write(&temporary, bytes).map_err(|e| format!("could not write temporary pin record: {e}"))?;
+    if let Err(error) = fs::rename(&path, &backup) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("could not back up native mod record: {error}"));
+    }
+    if let Err(error) = fs::rename(&temporary, &path) {
+        let _ = fs::rename(&backup, &path);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("could not publish mod pin state: {error}"));
+    }
+    fs::remove_file(&backup).map_err(|e| format!("pin updated but backup cleanup failed: {e}"))?;
+    Ok(json!({"updated":true,"pinned":pinned,"project_id":project_id}))
 }
 
 fn update_managed_path(game_dir: &Path, old_path: &str, new_path: Option<&str>) -> Result<(), String> {
