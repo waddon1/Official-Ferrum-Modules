@@ -855,6 +855,67 @@ mod tests {
     }
 
     #[test]
+    fn reuses_cached_artifacts_only_after_hash_verification() {
+        use sha2::{Digest, Sha256};
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("ferrum-fme-cache-test-{}-{nonce}", std::process::id()));
+        let cached = root.join("mods/test.jar");
+        let staged = root.join("stage/test.artifact");
+        std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        let bytes = b"cached verified mod artifact";
+        std::fs::write(&cached, bytes).unwrap();
+        let digest = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let artifact = ResolvedArtifact {
+            provider: Provider::Modrinth,
+            project_id: "project123".into(),
+            version_id: "version123".into(),
+            filename: "test.jar".into(),
+            url: "https://cdn.example.org/test.jar".into(),
+            destination: "mods/test.jar".into(),
+            size: bytes.len() as u64,
+            hashes: BTreeMap::from([("sha256".into(), digest.clone())]),
+            sha256: Some(digest.clone()),
+            primary: true,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let reused = runtime.block_on(stage_verified_cached_artifact(&cached, &staged, &artifact)).unwrap();
+        assert_eq!(reused.as_deref(), Some(digest.as_str()));
+        assert_eq!(std::fs::read(&staged).unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ignores_tampered_cached_artifacts() {
+        use sha2::{Digest, Sha256};
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("ferrum-fme-cache-bad-{}-{nonce}", std::process::id()));
+        let cached = root.join("mods/test.jar");
+        let staged = root.join("stage/test.artifact");
+        std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&cached, b"tampered").unwrap();
+        let expected = Sha256::digest(b"correct file").iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let artifact = ResolvedArtifact {
+            provider: Provider::Modrinth,
+            project_id: "project123".into(),
+            version_id: "version123".into(),
+            filename: "test.jar".into(),
+            url: "https://cdn.example.org/test.jar".into(),
+            destination: "mods/test.jar".into(),
+            size: b"correct file".len() as u64,
+            hashes: BTreeMap::from([("sha256".into(), expected.clone())]),
+            sha256: Some(expected),
+            primary: true,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let reused = runtime.block_on(stage_verified_cached_artifact(&cached, &staged, &artifact)).unwrap();
+        assert!(reused.is_none());
+        assert!(!staged.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_path_like_filenames() {
         assert!(validate_filename("../mod.jar").is_err());
         assert!(validate_filename("folder/mod.jar").is_err());
