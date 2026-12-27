@@ -222,12 +222,12 @@ fn publish_update_transaction(
     next_manifest: &[u8],
     next_metadata: &[u8],
 ) -> Result<Value, String> {
-    let nonce = UPDATE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let backup_root = instance_path.join(format!(".ferrum-pack-update-backup-{}-{nonce}", std::process::id()));
-    fs::create_dir(&backup_root).map_err(|error| format!("could not create modpack update backup: {error}"))?;
     let old_paths: BTreeSet<String> = previous_lock.entries.iter().map(|entry| entry.path.clone()).collect();
     let new_paths: BTreeSet<String> = next_lock.entries.iter().map(|entry| entry.path.clone()).collect();
     let unchanged_override_paths = crate::pack_overrides::unchanged_override_paths(game_dir, &new_paths)?;
+    let nonce = UPDATE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let backup_root = instance_path.join(format!(".ferrum-pack-update-backup-{}-{nonce}", std::process::id()));
+    fs::create_dir(&backup_root).map_err(|error| format!("could not create modpack update backup: {error}"))?;
     let mut backed_up = Vec::<(PathBuf, PathBuf)>::new();
     let mut published = Vec::<PathBuf>::new();
     let mut override_summary = Value::Null;
