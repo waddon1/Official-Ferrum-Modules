@@ -111,3 +111,37 @@ Still outstanding:
 - Passing Linux CI on the final combined implementation, Windows build validation and real Modrinth/CurseForge install-and-launch tests on Bazzite Flatpak.
 
 Do not release or merge while the PR is still marked draft or while any of those acceptance gates remain unverified.
+
+
+## Native update and content-management status (27 December 2026)
+
+The native branch now includes:
+
+- Modrinth and CurseForge compatible mod search, exact-version installation and required-dependency resolution through FME.
+- A per-instance managed-content registry for installed provider mods, including verified hashes, provider/project/version identity and persistent update pins.
+- Read-only individual-mod update checks and a separate explicit apply action. Pinned entries are excluded. Apply revalidates the chosen provider version and the installed file hash before changing anything.
+- Reuse of previously installed provider artifacts only after size and published provider hashes (plus SHA-256) verify. Invalid cache candidates fall back to a fresh download.
+- Local MRPack and CurseForge ZIP import paths through the native installer.
+- Read-only modpack update previews and explicit apply for Modrinth/CurseForge instances.
+- A transactional FME lockfile reconciliation test covering successful managed-file replacement/removal while preserving user options, and rollback when a candidate conflicts with an unmanaged file.
+
+Modpack update limits are deliberate:
+
+- The existing and candidate instance must retain the same Minecraft version, loader and loader profile. Runtime migrations are rejected without changing the existing instance.
+- Only files recorded by the FME lockfile are reconciled. Worlds, options, user configuration and other unmanaged files remain untouched; pack override/config changes are not currently applied during an in-place update.
+- Existing and candidate FME manifests/lockfiles and all locked files must validate before publication.
+
+## Verification status
+
+GitHub Actions run [#130](https://github.com/waddon1/Official-Ferrum-Modules/actions/runs/52106042077) completed successfully for the Minecraft module/FME job: all tests passed, every Minecraft module binary built, and the artifact was staged and uploaded. This is CI build/test verification only; it is not a substitute for Modrinth and CurseForge install, launch and update testing on Bazzite.
+
+Still outstanding before release:
+
+- End-to-end Modrinth and CurseForge install/launch/update testing on Bazzite Flatpak.
+- Runtime migration when Minecraft or the loader profile changes.
+- Full pack override reconciliation with safe managed/unmanaged file tracking.
+- Ferrum Core Library/Modpacks UI integration with the native instance/update RPCs.
+- Native Java/runtime settings parity and process recovery across module/launcher restarts.
+- Complete removal of Theseus runtime packaging, bridge, routes, permissions and legacy UI after parity acceptance tests pass.
+
+Keep this pull request in draft. Do not merge or bump the module version until those release gates are met.
