@@ -1021,15 +1021,18 @@ mod tests {
         let root = std::env::temp_dir().join(format!("ferrum-process-recovery-{}-{nonce}", std::process::id()));
         let game_directory = root.join("Pack").join(".minecraft");
         fs::create_dir_all(&game_directory).unwrap();
-        let sleep = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        // Preserve the executable's invocation name. Some Linux images expose
+        // coreutils as a multi-call binary through a "sleep" symlink; spawning
+        // the canonical target directly would not invoke its sleep applet.
+        let sleep_launcher = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .map(|directory| directory.join("sleep"))
             .find(|path| path.is_file())
-            .expect("Linux CI provides the sleep utility")
-            .canonicalize().unwrap();
-        let child = StdCommand::new(&sleep).arg("30").current_dir(&game_directory)
+            .expect("Linux CI provides the sleep utility");
+        let sleep_executable = sleep_launcher.canonicalize().unwrap();
+        let child = StdCommand::new(&sleep_launcher).arg("30").current_dir(&game_directory)
             .spawn().expect("could not start test process");
         let pid = child.id();
-        let record = make_process_record("Pack", pid, &sleep, &game_directory).unwrap();
+        let record = make_process_record("Pack", pid, &sleep_executable, &game_directory).unwrap();
         drop(child); // Simulate losing the process handle when the module restarts.
         write_process_records(&root, &[record]).unwrap();
 
