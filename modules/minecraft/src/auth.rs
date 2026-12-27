@@ -98,8 +98,8 @@ fn spawn_login_poll(generation: u64) {
             if let Err(error) = write_login_state(&state) {
                 eprintln!("Minecraft Microsoft sign-in state could not be saved: {error}");
             }
+            LOGIN_IN_PROGRESS.store(false, Ordering::Release);
         }
-        LOGIN_IN_PROGRESS.store(false, Ordering::Release);
     });
 }
 fn http_client() -> Result<reqwest::Client, String> {
@@ -255,7 +255,7 @@ pub async fn resume_pending_login() -> Result<Value, String> {
         .map_err(|error| format!("could not read pending Microsoft sign-in: {error}"))?;
     let state: Value = serde_json::from_slice(&bytes)
         .map_err(|error| format!("pending Microsoft sign-in is invalid JSON: {error}"))?;
-    let (_device_code, expires_at, interval) = pending_login_details(&state)?;
+    let (_device_code, expires_at, _interval) = pending_login_details(&state)?;
     if expires_at <= now() {
         let _ = fs::remove_file(&path);
         write_login_state(&json!({
@@ -278,7 +278,6 @@ pub async fn resume_pending_login() -> Result<Value, String> {
         LOGIN_IN_PROGRESS.store(false, Ordering::Release);
         return Err(error);
     }
-    let _ = interval; // The polling loop reads the authoritative interval from the private pending file.
     spawn_login_poll(generation);
     Ok(json!({"resumed":true,"expires_at":expires_at}))
 }
@@ -462,6 +461,7 @@ pub fn logout()->Result<Value,String> {
     }
     match fs::remove_file(account_path()) { Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()) }
     LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel);
+    LOGIN_IN_PROGRESS.store(false, Ordering::Release);
     let _=fs::remove_file(pending_path());
     let _=fs::remove_file(login_state_path());
     Ok(json!({"signed_out":true}))
@@ -508,6 +508,28 @@ mod tests {
         let failed = login_outcome_state(Err("approval declined".into()));
         assert_eq!(failed["state"], "failed");
         assert_eq!(failed["message"], "approval declined");
+    }
+
+    #[test]
+    fn pending_device_code_state_validates_and_bounds_poll_interval() {
+        let (code, expires_at, interval) = pending_login_details(&json!({
+            "device_code":"opaque-device-code",
+            "expires_at":123456u64,
+            "interval":1u64
+        })).unwrap();
+        assert_eq!(code, "opaque-device-code");
+        assert_eq!(expires_at, 123456);
+        assert_eq!(interval, 5);
+
+        let (_, _, capped) = pending_login_details(&json!({
+            "device_code":"opaque-device-code",
+            "expires_at":123456u64,
+            "interval":900u64
+        })).unwrap();
+        assert_eq!(capped, 300);
+        assert!(pending_login_details(&json!({"device_code":"","expires_at":1})).is_err());
+        assert!(pending_login_details(&json!({"device_code":"bad\\ncode","expires_at":1})).is_err());
+        assert!(pending_login_details(&json!({"device_code":"code","expires_at":0})).is_err());
     }
 
     #[test]
