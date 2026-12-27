@@ -47,19 +47,32 @@ fn read_json(path: &Path) -> Result<Value, String> {
     Ok(value)
 }
 
+fn library_identity(library: &Value) -> Option<String> {
+    let name = library.get("name").and_then(Value::as_str)?;
+    let parts: Vec<&str> = name.split(':').collect();
+    if !(3..=4).contains(&parts.len()) || parts.iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    // A child loader profile overrides the inherited version of the same
+    // Maven artifact, while classifiers remain distinct native/runtime files.
+    Some(format!("{}:{}:{}", parts[0], parts[1], parts.get(3).copied().unwrap_or("")))
+}
+
 fn merge_version(parent: Value, child: Value) -> Value {
     let mut merged = parent;
     let mut libraries = merged.get("libraries").and_then(Value::as_array).cloned().unwrap_or_default();
     if let Some(children) = child.get("libraries").and_then(Value::as_array) {
         for library in children {
-            let name = library.get("name").and_then(Value::as_str).unwrap_or("");
-            if name.is_empty() {
-                libraries.push(library.clone());
-            } else if let Some(existing) = libraries.iter_mut().find(|item|
-                item.get("name").and_then(Value::as_str) == Some(name)) {
-                *existing = library.clone();
-            } else {
-                libraries.push(library.clone());
+            match library_identity(library) {
+                Some(identity) => {
+                    if let Some(existing) = libraries.iter_mut().find(|item|
+                        library_identity(item).as_deref() == Some(identity.as_str())) {
+                        *existing = library.clone();
+                    } else {
+                        libraries.push(library.clone());
+                    }
+                }
+                None => libraries.push(library.clone()),
             }
         }
     }
