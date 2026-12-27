@@ -27,36 +27,36 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
         {"type":"text","id":"browse-local-modpack-roadmap","text":"Local MRPack and CurseForge archive import will be connected to the native installer in a later stage. Existing Theseus installation actions are no longer used for new Modrinth installs."}
     ]});
 
-    let instance_mods = json!({"id": "instance-mods", "title": "Manage content", "nodes": [
-        {"type":"text","id":"instance-mods-intro","text":"Manage mods and other content using Theseus. Content changes are applied to the selected installed modpack."},
-        {"type":"action","id":"instance-mod-refresh-options","label":"Load installed modpacks","action":{"method":"minecraft.theseus.instances.list","params":{}}},
-        {"type":"status","id":"instance-mod-refresh-status","key":"instance-mod-refresh-options"},
-        {"type":"select","id":"instance-mod-selected-instance","label":"Installed modpack","options":["Load installed modpacks first"],"options_from":"instance-mod-refresh-options","options_field":"modpack_ids"},
-        {"type":"action","id":"instance-mod-inspect","label":"Refresh installed content","action":{"method":"minecraft.theseus.instances.content.list","params":{"instance_id":{"$input":"instance-mod-selected-instance"}}}},
-        {"type":"status","id":"instance-mod-inspect-status","key":"instance-mod-inspect"},
-        {"type":"group","id":"instance-mod-discovery","label":"Find and add Modrinth mods","children":[
-            {"type":"text_input","id":"instance-mod-query","label":"Search mods","placeholder":"Sodium, JEI, Create…"},
-            {"type":"action","id":"instance-mod-search","label":"Search compatible mods","action":{"method":"minecraft.theseus.instances.content.search","params":{"instance_id":{"$input":"instance-mod-selected-instance"},"query":{"$input":"instance-mod-query"}}}},
-            {"type":"status","id":"instance-mod-search-status","key":"instance-mod-search"},
-            {"type":"data_list","id":"instance-mod-search-results","key":"instance-mod-search","collection":"results","primary_field":"title","subtitle_field":"description","secondary_fields":["downloads","project_url"]}
+    let instance_mods = json!({"id":"instance-content","title":"Manage Content","nodes":[
+        {"type":"text","id":"native-content-intro","text":"Manage mods, resource packs and shaders in Ferrum-native instances. These operations work directly on the selected instance folder and do not start an external mod manager."},
+        input("native-content-instance-name","Instance name","Exact name from the Instances screen"),
+        {"type":"group","id":"native-content-mods","label":"Mods","children":[
+            {"type":"action","id":"native-content-list-mods","label":"Refresh mods","action":{"method":"minecraft.instances.native.content.list","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"mods"}}},
+            {"type":"status","id":"native-content-list-mods-status","key":"native-content-list-mods"},
+            {"type":"data_list","id":"native-content-mod-list","key":"native-content-list-mods","collection":"items","primary_field":"file_name","secondary_fields":["enabled","size","file_path"],"row_actions":[
+                {"label":"Enable","action":{"method":"minecraft.instances.native.content.toggle","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"mods","file_path":{"$item":"file_path"},"enabled":true}}},
+                {"label":"Disable","action":{"method":"minecraft.instances.native.content.toggle","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"mods","file_path":{"$item":"file_path"},"enabled":false}}},
+                {"label":"Remove","action":{"method":"minecraft.instances.native.content.remove","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"mods","file_path":{"$item":"file_path"}}}}
+            ],"refresh_action":{"method":"minecraft.instances.native.content.list","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"mods"}}}
         ]},
-        {"type":"text","id":"instance-mod-install-preview-help","text":"Copy the project ID from a search result. Preview the installation and review the dependency plan before applying it. Apply is blocked unless the exact reviewed plan is still current; previews expire after 10 minutes."},
-        {"type":"text_input","id":"instance-mod-install-project-id","label":"Modrinth project ID","placeholder":"Project ID from search results"},
-        {"type":"text_input","id":"instance-mod-install-version-id","label":"Optional exact version ID","placeholder":"Leave blank for compatible default version"},
-        {"type":"action","id":"instance-mod-preview-install","label":"Preview mod installation","action":{"method":"minecraft.theseus.instances.content.preview_install","params":{"instance_id":{"$input":"instance-mod-selected-instance"},"install_request":{"project_id":{"$input":"instance-mod-install-project-id"},"version_id":{"$input":"instance-mod-install-version-id"},"content_type":"mod","selected":{}}}}},
-        {"type":"status","id":"instance-mod-preview-install-status","key":"instance-mod-preview-install"},
-        {"type":"action","id":"instance-mod-apply-install","label":"Apply mod installation","action":{"method":"minecraft.theseus.instances.content.install","params":{"instance_id":{"$input":"instance-mod-selected-instance"},"install_request":{"project_id":{"$input":"instance-mod-install-project-id"},"version_id":{"$input":"instance-mod-install-version-id"},"content_type":"mod","selected":{}}}}},
-        {"type":"status","id":"instance-mod-apply-install-status","key":"instance-mod-apply-install"},
-        {"type":"data_list","id":"instance-mod-inventory-list","key":"instance-mod-inspect","collection":"items","primary_field":"file_name","secondary_fields":["project_type","enabled","locked","has_update","file_path"],"row_actions":[{"label":"Enable","action":{"method":"minecraft.theseus.instances.content.toggle","params":{"instance_id":{"$input":"instance-mod-selected-instance"},"project_path":{"$item":"file_path"},"enabled":true}}},{"label":"Disable","action":{"method":"minecraft.theseus.instances.content.toggle","params":{"instance_id":{"$input":"instance-mod-selected-instance"},"project_path":{"$item":"file_path"},"enabled":false}}},{"label":"Remove","action":{"method":"minecraft.theseus.instances.content.remove","params":{"instance_id":{"$input":"instance-mod-selected-instance"},"project_path":{"$item":"file_path"}}}}],"refresh_action":{"method":"minecraft.theseus.instances.content.list","params":{"instance_id":{"$input":"instance-mod-selected-instance"}}}},
-        {"type":"text","id":"instance-mod-content-toggle-help","text":"To enable or disable a file, enter its exact path from the inventory and choose the desired state."},
-        {"type":"text_input","id":"instance-mod-content-path","label":"Content file path","placeholder":"Exact file_path from the inventory"},
-        {"type":"action","id":"instance-mod-content-enable","label":"Enable selected file","action":{"method":"minecraft.theseus.instances.content.toggle","params":{"instance_id":{"$input":"instance-mod-selected-instance"},"project_path":{"$input":"instance-mod-content-path"},"enabled":true}}},
-        {"type":"status","id":"instance-mod-content-enable-status","key":"instance-mod-content-enable"},
-        {"type":"action","id":"instance-mod-content-disable","label":"Disable selected file","action":{"method":"minecraft.theseus.instances.content.toggle","params":{"instance_id":{"$input":"instance-mod-selected-instance"},"project_path":{"$input":"instance-mod-content-path"},"enabled":false}}},
-        {"type":"status","id":"instance-mod-content-disable-status","key":"instance-mod-content-disable"},
-        {"type":"action","id":"instance-mod-check-updates","label":"Check linked modpack update","action":{"method":"minecraft.theseus.instances.modpack.info","params":{"instance_id":{"$input":"instance-mod-selected-instance"}}}},
-        {"type":"status","id":"instance-mod-check-updates-status","key":"instance-mod-check-updates"},
-        {"type":"text","id":"instance-mod-update-approval-help","text":"Update checks are read-only. Applying an update will require an explicit version selection and confirmation."}
+        {"type":"group","id":"native-content-resourcepacks","label":"Resource Packs","children":[
+            {"type":"action","id":"native-content-list-resourcepacks","label":"Refresh resource packs","action":{"method":"minecraft.instances.native.content.list","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"resourcepacks"}}},
+            {"type":"status","id":"native-content-list-resourcepacks-status","key":"native-content-list-resourcepacks"},
+            {"type":"data_list","id":"native-content-resourcepack-list","key":"native-content-list-resourcepacks","collection":"items","primary_field":"file_name","secondary_fields":["enabled","size","file_path"],"row_actions":[
+                {"label":"Enable","action":{"method":"minecraft.instances.native.content.toggle","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"resourcepacks","file_path":{"$item":"file_path"},"enabled":true}}},
+                {"label":"Disable","action":{"method":"minecraft.instances.native.content.toggle","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"resourcepacks","file_path":{"$item":"file_path"},"enabled":false}}},
+                {"label":"Remove","action":{"method":"minecraft.instances.native.content.remove","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"resourcepacks","file_path":{"$item":"file_path"}}}}
+            ],"refresh_action":{"method":"minecraft.instances.native.content.list","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"resourcepacks"}}}
+        ]},
+        {"type":"group","id":"native-content-shaderpacks","label":"Shader Packs","children":[
+            {"type":"action","id":"native-content-list-shaderpacks","label":"Refresh shader packs","action":{"method":"minecraft.instances.native.content.list","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"shaderpacks"}}},
+            {"type":"status","id":"native-content-list-shaderpacks-status","key":"native-content-list-shaderpacks"},
+            {"type":"data_list","id":"native-content-shaderpack-list","key":"native-content-list-shaderpacks","collection":"items","primary_field":"file_name","secondary_fields":["enabled","size","file_path"],"row_actions":[
+                {"label":"Enable","action":{"method":"minecraft.instances.native.content.toggle","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"shaderpacks","file_path":{"$item":"file_path"},"enabled":true}}},
+                {"label":"Disable","action":{"method":"minecraft.instances.native.content.toggle","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"shaderpacks","file_path":{"$item":"file_path"},"enabled":false}}},
+                {"label":"Remove","action":{"method":"minecraft.instances.native.content.remove","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"shaderpacks","file_path":{"$item":"file_path"}}}}
+            ],"refresh_action":{"method":"minecraft.instances.native.content.list","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"shaderpacks"}}}
+        ]}
     ]});
     let native_instances = json!({"id":"native-instances","title":"Instances","nodes":[
         {"type":"text","id":"native-instances-intro","text":"Instances installed by Ferrum's native Rust engine. Modrinth and CurseForge packs use the same instance registry."},
