@@ -708,17 +708,70 @@ fn build_arguments(
     Ok(args)
 }
 
+fn remove_process_record(root: &Path, instance: &str) -> Result<(), String> {
+    let mut records = read_process_records(root)?;
+    records.retain(|record| record.instance != instance);
+    write_process_records(root, &records)
+}
+
+fn add_process_record(root: &Path, record: ProcessRecord) -> Result<(), String> {
+    let mut records = read_process_records(root)?;
+    records.retain(|existing| existing.instance != record.instance);
+    records.push(record);
+    write_process_records(root, &records)
+}
+
+fn make_process_record(
+    name: &str,
+    pid: u32,
+    executable: &Path,
+    game_directory: &Path,
+) -> Result<ProcessRecord, String> {
+    let executable = executable.canonicalize()
+        .map_err(|error| format!("could not resolve Java executable for process registry: {error}"))?;
+    let game_directory = game_directory.canonicalize()
+        .map_err(|error| format!("could not resolve game directory for process registry: {error}"))?;
+    let mut token = None;
+    for _ in 0..20 {
+        token = process_start_token(pid)?;
+        if token.is_some() { break; }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    let process_start_token = token
+        .ok_or("Minecraft exited before its process identity could be recorded")?;
+    Ok(ProcessRecord {
+        instance: name.to_owned(),
+        pid,
+        executable: executable.to_string_lossy().into_owned(),
+        game_directory: game_directory.to_string_lossy().into_owned(),
+        process_start_token,
+        launched_at_unix: unix_now(),
+    })
+}
+
 pub async fn launch(root: &Path, name: &str) -> Result<Value, String> {
     let (_instance_path, game_dir, metadata) = load_instance(root, name)?;
     {
         let mut map = children().lock().map_err(|_| "Minecraft process registry is unavailable")?;
         if let Some(child) = map.get_mut(name) {
-            if child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            if child.try_wait().map_err(|error| format!("could not inspect running Minecraft process: {error}"))?.is_none() {
                 return Err("this Minecraft instance is already running".into());
             }
             map.remove(name);
         }
     }
+
+    // A live game can outlast this module process. Check the persisted PID and
+    // OS start identity before starting another copy for the same instance.
+    let mut records = read_process_records(root)?;
+    if let Some(existing) = records.iter().find(|record| record.instance == name).cloned() {
+        if process_matches(&existing)? {
+            return Err("this Minecraft instance is already running".into());
+        }
+        records.retain(|record| record.instance != name);
+        write_process_records(root, &records)?;
+    }
+
     let auth = crate::auth::launch_session().await?;
     let version_id = metadata.get("version_id").and_then(Value::as_str).unwrap_or("");
     let (version, client_id) = resolve_version(&game_dir, version_id, 0, &mut HashSet::new())?;
@@ -730,52 +783,121 @@ pub async fn launch(root: &Path, name: &str) -> Result<Value, String> {
             Err(managed_error) => system_java().ok_or(managed_error)?,
         }
     };
+    let java = java.canonicalize().map_err(|error| format!("could not resolve Java executable: {error}"))?;
     if !java.is_file() { return Err(format!("Java executable is unavailable: {}", java.display())); }
     let args = build_arguments(root, &game_dir, &metadata, &version, &client_id, &auth)?;
     let log_dir = game_dir.join("logs");
-    fs::create_dir_all(&log_dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&log_dir).map_err(|error| error.to_string())?;
     let log_path = log_dir.join("ferrum-game.log");
     let stdout = fs::OpenOptions::new().create(true).append(true).open(&log_path)
-        .map_err(|e| format!("could not open game log: {e}"))?;
-    let stderr = stdout.try_clone().map_err(|e| e.to_string())?;
-    let child = Command::new(&java).args(args).current_dir(&game_dir)
+        .map_err(|error| format!("could not open game log: {error}"))?;
+    let stderr = stdout.try_clone().map_err(|error| error.to_string())?;
+    let mut child = Command::new(&java).args(args).current_dir(&game_dir)
         .stdin(Stdio::null()).stdout(Stdio::from(stdout)).stderr(Stdio::from(stderr))
-        .spawn().map_err(|e| format!("could not launch Minecraft using {}: {e}", java.display()))?;
-    let pid = child.id();
-    children().lock().map_err(|_| "Minecraft process registry is unavailable")?.insert(name.to_owned(), child);
-    Ok(json!({"running":true,"instance":name,"pid":pid,"minecraft_version":mc_version,
-        "loader":metadata.get("loader").and_then(Value::as_str).unwrap_or("vanilla"),"log_path":log_path}))
+        .spawn().map_err(|error| format!("could not launch Minecraft using {}: {error}", java.display()))?;
+    let pid = child.id().ok_or("Minecraft process did not return a PID")?;
+    let record = match make_process_record(name, pid, &java, &game_dir) {
+        Ok(record) => record,
+        Err(error) => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            return Err(error);
+        }
+    };
+    if let Err(error) = add_process_record(root, record) {
+        let _ = child.kill().await;
+        let _ = child.wait().await;
+        return Err(format!("could not persist Minecraft process identity: {error}"));
+    }
+    children().lock().map_err(|_| "Minecraft process registry is unavailable")?
+        .insert(name.to_owned(), child);
+    Ok(json!({
+        "running":true,
+        "instance":name,
+        "pid":pid,
+        "minecraft_version":mc_version,
+        "loader":metadata.get("loader").and_then(Value::as_str).unwrap_or("vanilla"),
+        "log_path":log_path
+    }))
 }
 
-pub fn status(name: Option<&str>) -> Result<Value, String> {
+pub fn status(root: &Path, instance_name: Option<&str>) -> Result<Value, String> {
+    let records = read_process_records(root)?;
+    let mut records_by_name: HashMap<String, ProcessRecord> =
+        records.into_iter().map(|record| (record.instance.clone(), record)).collect();
     let mut map = children().lock().map_err(|_| "Minecraft process registry is unavailable")?;
-    let names: Vec<String> = name.map(|v| vec![v.to_owned()]).unwrap_or_else(|| map.keys().cloned().collect());
+    let names: Vec<String> = if let Some(name) = instance_name {
+        vec![name.to_owned()]
+    } else {
+        let mut names: HashSet<String> = records_by_name.keys().cloned().collect();
+        names.extend(map.keys().cloned());
+        names.into_iter().collect()
+    };
     let mut running = Vec::new();
     let mut exited = Vec::new();
+    let mut live_records = Vec::new();
+
     for name in names {
         if let Some(child) = map.get_mut(&name) {
             match child.try_wait() {
-                Ok(None) => running.push(json!({"instance":name,"pid":child.id(),"running":true})),
-                Ok(Some(exit)) => exited.push(json!({"instance":name,"running":false,"exit_code":exit.code()})),
-                Err(e) => return Err(format!("could not inspect Minecraft process '{name}': {e}")),
+                Ok(None) => {
+                    let record = records_by_name.remove(&name)
+                        .ok_or_else(|| format!("running Minecraft process '{name}' has no persisted identity"))?;
+                    live_records.push(record.clone());
+                    running.push(json!({"instance":name,"pid":child.id(),"running":true,"recovered":false}));
+                }
+                Ok(Some(exit)) => {
+                    map.remove(&name);
+                    records_by_name.remove(&name);
+                    exited.push(json!({"instance":name,"running":false,"exit_code":exit.code(),"recovered":false}));
+                }
+                Err(error) => return Err(format!("could not inspect Minecraft process '{name}': {error}")),
+            }
+        } else if let Some(record) = records_by_name.remove(&name) {
+            if process_matches(&record)? {
+                running.push(json!({
+                    "instance":name,
+                    "pid":record.pid,
+                    "running":true,
+                    "recovered":true,
+                    "launched_at_unix":record.launched_at_unix
+                }));
+                live_records.push(record);
+            } else {
+                exited.push(json!({"instance":name,"running":false,"exit_code":null,"recovered":true}));
             }
         }
     }
-    for item in &exited {
-        if let Some(name) = item.get("instance").and_then(Value::as_str) { map.remove(name); }
+
+    if let Some(selected) = instance_name {
+        live_records.extend(records_by_name.into_values().filter(|record| record.instance != selected));
     }
+    write_process_records(root, &live_records)?;
     let count = running.len();
     Ok(json!({"running":running,"exited":exited,"count":count}))
 }
 
-pub async fn stop(name: &str) -> Result<Value, String> {
-    let mut child = {
+pub async fn stop(root: &Path, name: &str) -> Result<Value, String> {
+    let child = {
         let mut map = children().lock().map_err(|_| "Minecraft process registry is unavailable")?;
-        map.remove(name).ok_or("Minecraft instance is not running in this Ferrum session")?
+        map.remove(name)
     };
-    child.kill().await.map_err(|e| format!("could not stop Minecraft process: {e}"))?;
-    let status = child.wait().await.map_err(|e| format!("could not confirm Minecraft process exit: {e}"))?;
-    Ok(json!({"instance":name,"running":false,"exit_code":status.code(),"stopped":true}))
+    let exit_code = if let Some(mut child) = child {
+        child.kill().await.map_err(|error| format!("could not stop Minecraft process: {error}"))?;
+        child.wait().await.map_err(|error| format!("could not confirm Minecraft process exit: {error}"))?.code()
+    } else {
+        let records = read_process_records(root)?;
+        let record = records.into_iter().find(|record| record.instance == name)
+            .ok_or_else(|| "Minecraft instance is not currently running".to_owned())?;
+        if !process_matches(&record)? {
+            remove_process_record(root, name)?;
+            return Err("Minecraft process is no longer running; stale process record removed".into());
+        }
+        stop_recovered_process(&record).await?;
+        None
+    };
+    remove_process_record(root, name)?;
+    Ok(json!({"instance":name,"running":false,"exit_code":exit_code,"stopped":true}))
 }
 
 #[cfg(test)]
