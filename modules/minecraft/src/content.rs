@@ -218,10 +218,10 @@ mod tests {
     }
 
     #[test]
-    fn content_kind_detects_disabled_files() {
-        let kind = fs::FileType::from(std::fs::metadata(std::env::current_exe().unwrap()).unwrap());
-        let path = Path::new("sodium.jar.disabled");
-        assert_eq!(path.file_name().unwrap().to_string_lossy().strip_suffix(".disabled"), Some("sodium.jar"));
-        assert!(kind.is_file());
+    fn disabled_file_names_keep_the_original_extension() {
+        let name = "sodium.jar.disabled";
+        let logical_name = name.strip_suffix(".disabled").unwrap();
+        assert_eq!(logical_name, "sodium.jar");
+        assert!(logical_name.ends_with(".jar"));
     }
 }
