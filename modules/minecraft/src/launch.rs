@@ -289,6 +289,12 @@ fn memory_mb(root: &Path, metadata: &Value) -> u32 {
     configured as u32 * 1024
 }
 
+fn minimum_memory_mb(metadata: &Value, maximum: u32) -> u32 {
+    metadata.pointer("/launch/min_memory_mb").and_then(Value::as_u64)
+        .filter(|value| (512..=maximum as u64).contains(value))
+        .unwrap_or(512) as u32
+}
+
 fn custom_java(metadata: &Value) -> Result<Option<PathBuf>, String> {
     let value = metadata.pointer("/launch/java_path").and_then(Value::as_str).unwrap_or("").trim();
     if value.is_empty() { return Ok(None); }
@@ -400,7 +406,9 @@ fn build_arguments(
     vars.insert("resolution_width", "854".to_owned());
     vars.insert("resolution_height", "480".to_owned());
 
-    let mut args = vec!["-Xms512M".into(), format!("-Xmx{}M", memory_mb(root, metadata))];
+    let maximum_memory = memory_mb(root, metadata);
+    let minimum_memory = minimum_memory_mb(metadata, maximum_memory);
+    let mut args = vec![format!("-Xms{minimum_memory}M"), format!("-Xmx{maximum_memory}M")];
     if let Some(jvm) = version.pointer("/arguments/jvm").and_then(Value::as_array) {
         args.extend(argument_values(jvm, &features, &vars));
     } else {
@@ -554,6 +562,14 @@ mod tests {
             PathBuf::from("org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar")
         );
         assert!(maven_path("../../evil:artifact:1").is_err());
+    }
+
+    #[test]
+    fn minimum_memory_never_exceeds_the_instance_maximum() {
+        let metadata = json!({"launch":{"min_memory_mb":4096}});
+        assert_eq!(minimum_memory_mb(&metadata, 8192), 4096);
+        assert_eq!(minimum_memory_mb(&metadata, 2048), 512);
+        assert_eq!(minimum_memory_mb(&json!({}), 4096), 512);
     }
 
     #[test]
