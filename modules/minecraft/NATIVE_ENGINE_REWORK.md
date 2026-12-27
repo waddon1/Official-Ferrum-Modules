@@ -42,11 +42,13 @@ Provider-specific code must not own instance lifecycle. Both providers must feed
 ## Migration order
 
 1. Make native instance metadata and filesystem scanning authoritative.
-2. Route Modrinth and CurseForge modpack installation through the existing native installer functions.
-3. Replace Theseus Library operations with native instance list/inspect/rename/delete/duplicate/settings operations.
-4. Complete native Minecraft launch and process monitoring.
-5. Port mod enable/disable/remove and approved modpack updates to the native instance format.
-6. Remove Theseus runtime packaging, bridge, RPCs, permissions, UI references and migration code only after native parity tests pass.
+2. Route Modrinth and CurseForge modpack installation through the existing native installer functions. (Implemented; CI and Bazzite validation still required.)
+3. Replace Theseus Library operations with native instance list/inspect/rename/delete/duplicate/settings operations. (Core instance registry and management actions implemented.)
+4. Complete native Minecraft launch and process monitoring. (Initial native launch, status and stop pipeline implemented; compatibility validation remains.)
+5. Port mod enable/disable/remove and mod search/install to the native instance format. (Native inventory, enable/disable/remove, Modrinth/CurseForge search and exact-version installation implemented; updates remain.)
+6. Implement approved native modpack and individual-mod updates, preserving user files and pins.
+7. Connect Ferrum Core's Modpacks/Library flows to the native instance APIs.
+8. Remove Theseus runtime packaging, bridge, RPCs, permissions, UI references and migration code only after native parity tests pass.
 
 ## Acceptance tests
 
@@ -86,3 +88,26 @@ The native installer, instance scanner, mod manager and update manager must rema
 The native launch manager is implemented in `src/launch.rs` and is exposed through the native instance RPCs. It resolves inherited Minecraft version JSON, merges loader libraries and JVM/game arguments, applies OS/architecture/feature rules, builds the classpath, extracts the platform-native libraries, obtains a short-lived Microsoft launch session inside the module, and starts the game process directly from the instance game directory. Process status and stop are also module-owned. The access token is kept out of RPC responses, logs and instance metadata.
 
 The implementation still needs provider and loader compatibility validation on real Modrinth/CurseForge packs, asset-index edge-case handling, JVM feature/rule parity against Prism, and Bazzite Flatpak end-to-end testing. Theseus routes and packaging remain in the repository pending that validation.
+
+
+## Current implementation status (27 December 2026)
+
+Implemented in the native branch:
+
+- Native instance discovery, inspect, rename, duplicate and delete with filesystem/path validation.
+- Native Modrinth and CurseForge modpack installation through the shared Rust installer, plus native vanilla instance installation.
+- Native launch metadata resolution, JVM/game argument generation, classpath construction, platform-native library extraction, Java resolution, direct process launch, status and stop.
+- Module-owned Microsoft account status, login/logout and short-lived launch-session calls.
+- Native content inventory, enable/disable and remove for mods, resource packs and shader packs.
+- Modrinth and CurseForge mod search for a selected modded instance, compatible version selection, required dependency expansion, provider-hash/SHA-256 verification, staged publication and a per-instance managed-content registry.
+
+Still outstanding:
+
+- Local MRPack and CurseForge archive import directly into a native instance.
+- Native pack-update preview and approval, individual managed-mod updates, pin controls and asset/download cache reuse for provider mods.
+- Full Mojang asset-index and loader-launch compatibility testing, especially Forge/NeoForge edge cases and Java runtime selection.
+- Process monitoring across module/launcher restarts and robust crash recovery.
+- Migration of Ferrum Core Library/Modpacks flows and removal of the Theseus sidecar, bridge, runtime build, RPC routes, permissions and legacy UI.
+- Passing Linux CI on the final combined implementation, Windows build validation and real Modrinth/CurseForge install-and-launch tests on Bazzite Flatpak.
+
+Do not release or merge while the PR is still marked draft or while any of those acceptance gates remain unverified.
