@@ -508,8 +508,14 @@ mod tests {
     fn inherited_metadata_merges_arguments_and_libraries() {
         let parent = json!({"libraries":[{"name":"a:b:1"},{"name":"c:d:1"}],
             "arguments":{"jvm":["-Dparent=true"],"game":["--username"]},"assets":"legacy"});
-        let child = json!({"libraries":[{"name":"c:d:2"},{"name":"e:f:2"}],
-            "arguments":{"jvm":["-Dchild=true"],"game":[format!("{}{{auth_player_name}}", '
+        let player_arg = String::from("$") + "{auth_player_name}";
+        let child = json!({
+            "libraries": [{"name":"c:d:2"},{"name":"e:f:2"}],
+            "arguments": {"jvm":["-Dchild=true"], "game":[player_arg]},
+            "downloads": {"client":{"url":"child-client.jar"}},
+            "mainClass":"example.Main"
+        });
+        
         let merged = merge_version(parent, child);
         assert_eq!(merged["libraries"].as_array().unwrap().len(), 3);
         assert_eq!(merged["libraries"][1]["name"], "c:d:2");
