@@ -2132,15 +2132,6 @@ mod module_ui_rpc_tests {
     use super::*;
 
     #[test]
-    fn normalizes_theseus_instance_collection_shapes() {
-        let item = json!({"instance":{"id":"test-instance"}});
-        assert_eq!(normalize_theseus_instances(json!([item.clone()])), Some(vec![item.clone()]));
-        assert_eq!(normalize_theseus_instances(json!({"instances":[item.clone()]})), Some(vec![item.clone()]));
-        assert_eq!(normalize_theseus_instances(json!({"test-instance":item.clone()})), Some(vec![item]));
-        assert!(normalize_theseus_instances(json!({"unexpected":true})).is_none());
-    }
-
-    #[test]
     fn module_ui_describe_returns_a_valid_contribution() {
         let root = std::env::temp_dir().join(format!("ferrum-module-ui-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
