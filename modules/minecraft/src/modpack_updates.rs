@@ -355,6 +355,7 @@ pub async fn apply(
     instance_name: &str,
     selected_version_id: &str,
 ) -> Result<Value, String> {
+    crate::launch::ensure_stopped(root, instance_name)?;
     if selected_version_id.is_empty() || selected_version_id.len() > 128
         || selected_version_id.chars().any(char::is_control)
     {
