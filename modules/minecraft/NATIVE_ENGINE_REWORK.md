@@ -50,15 +50,18 @@ Provider-specific code must not own instance lifecycle. Modrinth and CurseForge 
 - Bundled local JARs and other client override files are tracked by the override registry. When a destination is also present in the provider lockfile, the provider-managed artifact wins and the override registry relinquishes ownership of that path.
 - Modpack updates can migrate Minecraft and loader profiles transactionally. The selected release is staged, the base and child version JSON/inheritance IDs are checked, and required client JARs must exist before commit. New runtime profiles are published in the same rollback-capable transaction as the lockfile, managed mods, overrides and instance metadata. Previous profiles remain available when IDs differ. Runtime profile IDs reject traversal, Windows device names and non-portable trailing characters.
 - Device-code sign-in starts background polling on the module's long-lived Tokio runtime, so the UI RPC returns the QR/code without waiting for user approval. Sign-out increments a generation token to cancel a pending login and prevent late approval from recreating credentials.
-- This is a clean break from the previous Theseus-backed implementation: old Theseus instances are not imported or migrated, and the native instance registry starts empty. The old instance data may be deleted as part of the transition; account credentials and unrelated game/user data are not part of that cleanup. A fresh Microsoft sign-in may be required because the native module uses its own secure credential store.
+- This is a clean break from the previous Theseus-backed implementation: old Theseus instances are not imported or migrated. The native registry defaults to the launcher data root's separate instances directory and starts empty. The legacy per-module Theseus runtime directory and its database are deliberately left untouched: the database may contain account or other runtime state, so it is not safe to treat it as instance-only data. The native module uses its own secure credential store, so a fresh Microsoft sign-in may be required.
 
 ## Verification status
 
-GitHub Actions run [#52158146912](https://github.com/waddon1/Official-Ferrum-Modules/actions/runs/52158146912) passed on the current native-engine branch head. All Minecraft module/FME tests passed, every Linux Minecraft module binary built, and the verified artifact was staged and uploaded.
+Latest GitHub Actions validation completed successfully on both supported CI targets:
 
-The passing suite includes pack override import and reconciliation, user-file preservation, provider ownership changes, transactional rollback, process recovery and stop, and Minecraft/loader runtime migration. It also rejects incomplete staged client runtimes and unsafe runtime profile IDs.
+- [Linux run #52162858928](https://github.com/waddon1/Official-Ferrum-Modules/actions/runs/52162858928): all Minecraft module/FME tests passed, every Linux module binary built, and verified artifacts uploaded.
+- [Windows run #52162858837](https://github.com/waddon1/Official-Ferrum-Modules/actions/runs/52162858837): all Minecraft module/FME tests passed, every Windows x86_64 module binary built, and verified artifacts uploaded.
 
-These are Linux CI results, not end-to-end game testing. Real Modrinth and CurseForge installation, Microsoft sign-in, launch, content updates and runtime-changing pack updates still need validation on Bazzite Flatpak. Windows target validation is also outstanding.
+The suite includes pack override import and reconciliation, user-file preservation, provider ownership changes, transactional rollback, process recovery and stop, and Minecraft/loader runtime migration. It also rejects incomplete staged client runtimes and unsafe runtime profile IDs. A clean-start regression test verifies that the native registry is empty even when legacy Theseus runtime data exists, and that the legacy database is left untouched.
+
+These are CI test/build results, not end-to-end game testing. Real Modrinth and CurseForge installation, Microsoft sign-in, launch, content updates and runtime-changing pack updates still need validation on Bazzite Flatpak.
 
 ## Remaining release gates
 
@@ -66,7 +69,6 @@ These are Linux CI results, not end-to-end game testing. Real Modrinth and Curse
 - Test Modrinth and CurseForge modpack install, local MRPack and CurseForge ZIP import, launch, mod updates and pack updates on Bazzite Flatpak.
 - Test runtime-changing updates on Bazzite, including vanilla, Fabric, Quilt, Forge and NeoForge profiles, Java runtime selection, assets and native-library edge cases.
 - Verify Ferrum Core's Library/Modpacks controls against the native instance and update APIs.
-- Confirm the clean-start transition leaves the native registry empty and safely removes only the previous implementation's instance data; preserve account credentials and unrelated game/user files.
-- Build and validate the Windows module target.
+- Verify the first-run native registry is empty on Bazzite. Legacy Theseus runtime data remains unreferenced and is left untouched so account state is not accidentally deleted.
 
 Keep the pull request in draft and do not publish a module version until these release gates have been met.
