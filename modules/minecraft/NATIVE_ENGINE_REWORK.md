@@ -54,14 +54,11 @@ Provider-specific code must not own instance lifecycle. Modrinth and CurseForge 
 
 ## Verification status
 
-Latest GitHub Actions validation completed successfully on both supported CI targets:
+The Minecraft module has separate GitHub Actions workflows for Linux x86_64 and Windows x86_64. Both workflows run the full module/FME test suite and build every module binary for their target. The current pull-request checks are the source of truth for the latest run results.
 
-- [Linux run #52162858928](https://github.com/waddon1/Official-Ferrum-Modules/actions/runs/52162858928): all Minecraft module/FME tests passed, every Linux module binary built, and verified artifacts uploaded.
-- [Windows run #52162858837](https://github.com/waddon1/Official-Ferrum-Modules/actions/runs/52162858837): all Minecraft module/FME tests passed, every Windows x86_64 module binary built, and verified artifacts uploaded.
+The suite includes pack override import and reconciliation, user-file preservation, provider ownership changes, transactional rollback, process recovery and stop, and Minecraft/loader runtime migration. It also rejects incomplete staged client runtimes and unsafe runtime profile IDs. A clean-start regression test verifies that the native registry remains empty when legacy Theseus data exists at both the current and pre-migration runtime paths, and that neither legacy database is deleted.
 
-The suite includes pack override import and reconciliation, user-file preservation, provider ownership changes, transactional rollback, process recovery and stop, and Minecraft/loader runtime migration. It also rejects incomplete staged client runtimes and unsafe runtime profile IDs. A clean-start regression test verifies that the native registry is empty even when legacy Theseus data exists at both the current and pre-migration runtime paths, and that both legacy databases are left untouched.
-
-These are CI test/build results, not end-to-end game testing. Real Modrinth and CurseForge installation, Microsoft sign-in, launch, content updates and runtime-changing pack updates still need validation on Bazzite Flatpak.
+CI test/build results do not replace end-to-end game testing. Real Modrinth and CurseForge installation, Microsoft sign-in, launch, content updates and runtime-changing pack updates still need validation on Bazzite Flatpak.
 
 ## Remaining release gates
 
