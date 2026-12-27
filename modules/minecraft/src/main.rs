@@ -751,6 +751,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.instances.native.content.search".into(),
                 "minecraft.instances.native.content.install".into(),
                 "minecraft.instances.native.content.updates.check".into(),
+                "minecraft.instances.native.content.update".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
                 "minecraft.skin.library.import_url".into(),
@@ -976,7 +977,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_list_failed".into(), message }),
                 }
             },
-            "minecraft.instances.native.content.updates.check" => {
+                        "minecraft.instances.native.content.update" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let provider = request.params.get("provider").and_then(Value::as_str).unwrap_or("");
+                let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
+                let version = request.params.get("version_id").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(content::apply_update(&root, instance, provider, project, version)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_update_failed".into(), message }),
+                }
+            },
+"minecraft.instances.native.content.updates.check" => {
                 let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
                 match runtime.block_on(content::check_updates(&root, instance)) {
                     Ok(value) => Outcome::Success(value),
