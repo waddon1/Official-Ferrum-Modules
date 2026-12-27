@@ -257,6 +257,19 @@ mod tests {
             assert!(manager_text.contains(node_id), "native content manager must include {node_id}");
         }
 
+        let browse = screens.iter().find(|screen| screen["id"] == "browse")
+            .expect("native modpack browse screen");
+        let browse_text = browse.to_string();
+        for method in [
+            "minecraft.instances.install.mrpack",
+            "minecraft.instances.install.curseforge_archive",
+        ] {
+            assert!(browse_text.contains(method), "browse screen must expose {method}");
+            assert!(permitted.contains(method), "missing module permission for {method}");
+        }
+        assert_eq!(refreshed_by("minecraft.instances.install.mrpack"), Some("native-instance-list"));
+        assert_eq!(refreshed_by("minecraft.instances.install.curseforge_archive"), Some("native-instance-list"));
+
         let mut ids = HashSet::new();
         for node in &nodes {
             if let Some(id) = node.get("id").and_then(Value::as_str) {
