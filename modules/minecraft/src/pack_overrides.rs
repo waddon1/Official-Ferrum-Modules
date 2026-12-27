@@ -234,7 +234,7 @@ fn collect_tree(source: &Path, relative: &Path, files: &mut Vec<(PathBuf, PathBu
     Ok(())
 }
 
-fn normalized_path_key(value: &str) -> String {
+pub(crate) fn normalized_path_key(value: &str) -> String {
     #[cfg(target_os = "windows")]
     { value.to_ascii_lowercase() }
     #[cfg(not(target_os = "windows"))]
