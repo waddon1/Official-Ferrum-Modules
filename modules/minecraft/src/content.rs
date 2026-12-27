@@ -459,44 +459,58 @@ pub async fn install(
         let mods_dir = game_dir.join("mods");
         ensure_real_directory(&mods_dir, "mods directory")?;
         let registry = registry_directory(&game_dir)?;
-
+        let existing_records = read_managed_records(&game_dir)?;
+        let existing_by_identity: HashMap<String, Value> = existing_records.iter().map(|record| {
+            let identity = format!("{}:{}", record["provider"].as_str().unwrap_or(""), record["project_id"].as_str().unwrap_or(""));
+            (identity, record.clone())
+        }).collect();
+        let requested_identity = format!("{provider}:{project_id}");
+        let mut reused_dependencies = 0usize;
         let mut publish = Vec::new();
+
         for entry in &lock.entries {
             let (_, filename) = validate_mod_destination(&entry.path)?;
+            let provider_name = provider_for(entry);
+            let identity = format!("{provider_name}:{}", entry.project_id);
+            if let Some(existing) = existing_by_identity.get(&identity) {
+                let existing_version = existing.get("version_id").and_then(Value::as_str).unwrap_or("");
+                let existing_path = existing.get("file_path").and_then(Value::as_str).unwrap_or("");
+                if identity == requested_identity {
+                    return Err("this mod is already installed in the selected instance".into());
+                }
+                if existing_version == entry.version_id && existing_path == entry.path {
+                    let _ = verify_registry_file(&game_dir, existing)?;
+                    reused_dependencies += 1;
+                    continue;
+                }
+                return Err(format!(
+                    "required dependency {} is already installed at a different version or path; resolve that dependency first",
+                    entry.project_id
+                ));
+            }
+
             let source = staging.join(&entry.path);
             let source_meta = fs::symlink_metadata(&source)
                 .map_err(|error| format!("staged mod is missing: {error}"))?;
             if source_meta.file_type().is_symlink() || !source_meta.is_file() || source_meta.len() != entry.size {
                 return Err(format!("staged mod failed final file validation: {}", entry.path));
             }
+            if !sha256_file(&source)?.eq_ignore_ascii_case(&entry.sha256) {
+                return Err(format!("staged mod failed SHA-256 validation: {}", entry.path));
+            }
             let destination = game_dir.join(&entry.path);
             match fs::symlink_metadata(&destination) {
-                Ok(_) => return Err(format!("refusing to overwrite existing file: {}", entry.path)),
+                Ok(_) => return Err(format!("refusing to overwrite existing or unmanaged file: {}", entry.path)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(format!("could not inspect mod destination: {error}")),
             }
-            let provider_name = match &entry.provider {
-                crate::fme::Provider::Modrinth => "modrinth",
-                crate::fme::Provider::CurseForge => "curseforge",
-                crate::fme::Provider::Direct => "direct",
-            };
-            let registry_name = format!("{provider_name}-{}.json", entry.project_id);
-            let registry_path = registry.join(&registry_name);
+            let registry_path = registry.join(format!("{provider_name}-{}.json", entry.project_id));
             match fs::symlink_metadata(&registry_path) {
-                Ok(_) => return Err(format!("project {} is already tracked as installed content", entry.project_id)),
+                Ok(_) => return Err(format!("project {} already has a registry entry", entry.project_id)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(format!("could not inspect content registry: {error}")),
             }
-            publish.push((source, destination, registry_path, json!({
-                "provider":provider_name,
-                "project_id":entry.project_id,
-                "version_id":entry.version_id,
-                "file_path":entry.path,
-                "filename":filename,
-                "size":entry.size,
-                "sha256":entry.sha256,
-                "pinned":false
-            })));
+            publish.push((source, destination, registry_path, registry_value(entry)));
         }
 
         let mut published_files = Vec::new();
@@ -532,8 +546,9 @@ pub async fn install(
             "project_id":project_id,
             "version_id":version_id,
             "version":selected_label,
-            "installed_files":lock.entries.len(),
-            "files":lock.entries.iter().map(|entry| entry.path.clone()).collect::<Vec<_>>(),
+            "installed_files":publish.len(),
+            "reused_dependencies":reused_dependencies,
+            "files":publish.iter().map(|(_, destination, _, _)| destination.strip_prefix(&game_dir).unwrap_or(destination).to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "dependencies_included":lock.entries.len().saturating_sub(1)
         }))
     }.await;
