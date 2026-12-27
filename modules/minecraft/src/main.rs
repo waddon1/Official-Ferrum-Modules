@@ -1,4 +1,4 @@
-//! Ferrum Minecraft RPC adapter: Theseus owns installed modpack instances; FME remains for provider and Modpack Studio workflows.
+//! Ferrum Minecraft RPC adapter: Ferrum's native Rust engine owns Minecraft instances, installation and launching.
 #![recursion_limit = "512"]
 
 use serde::{Deserialize, Serialize};
@@ -18,6 +18,7 @@ mod ui;
 mod installer;
 mod instance;
 mod loaders;
+mod launch;
 mod server;
 mod packwiz;
 mod theseus_bridge;
@@ -738,6 +739,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.instances.install.modrinth".into(),
                 "minecraft.instances.install.curseforge".into(),
                 "minecraft.instances.install.vanilla".into(),
+                "minecraft.instances.native.launch".into(),
+                "minecraft.instances.native.stop".into(),
+                "minecraft.instances.native.status".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
                 "minecraft.skin.library.import_url".into(),
@@ -910,6 +914,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 match instance::delete(&root, name) {
                     Ok(value) => Outcome::Success(value),
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_delete_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.launch" => {
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(launch::launch(&root, name)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_launch_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.stop" => {
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(launch::stop(name)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_stop_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.status" => {
+                let name = request.params.get("instance_name").and_then(Value::as_str);
+                match launch::status(name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_status_failed".into(), message }),
                 }
             },
             "minecraft.theseus.health" => match runtime.block_on(theseus_bridge::request(&root, "runtime.health", json!({}))) {
