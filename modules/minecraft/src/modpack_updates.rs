@@ -562,7 +562,7 @@ pub async fn apply(
     if !candidate.get("available").and_then(Value::as_bool).unwrap_or(false)
         || candidate.get("version_id").and_then(Value::as_str) != Some(selected_version_id)
     {
-        return Err("the selected modpack update is no longer the latest compatible release; check again before applying".into());
+        return Err("the selected modpack update is no longer the latest published release; check again before applying".into());
     }
 
     let temp_name = format!(
@@ -588,24 +588,33 @@ pub async fn apply(
         let next_minecraft = new_metadata.get("mc_version").and_then(Value::as_str).unwrap_or("");
         let next_loader = new_metadata.get("loader").and_then(Value::as_str).unwrap_or("vanilla");
         let next_loader_version = new_metadata.get("loader_version").and_then(Value::as_str).unwrap_or("");
-        let current_loader_version = metadata.get("loader_version").and_then(Value::as_str).unwrap_or("");
         let next_version_id = new_metadata.get("version_id").and_then(Value::as_str).unwrap_or("");
-        let current_version_profile = metadata.get("version_id").and_then(Value::as_str).unwrap_or("");
-        if next_minecraft != minecraft_version || next_loader != loader || next_loader_version != current_loader_version
-            || next_version_id != current_version_profile
-        {
-            return Err("this modpack update changes the Minecraft or loader runtime; in-place runtime migration is not supported yet. The existing instance has been left untouched.".into());
+        if next_minecraft.is_empty() || next_version_id.is_empty() {
+            return Err("staged modpack metadata is missing its Minecraft runtime profile".into());
         }
-        if next_manifest.minecraft.version != previous_manifest.minecraft.version
-            || next_manifest.minecraft.loader != previous_manifest.minecraft.loader
-            || next_manifest.minecraft.loader_version != previous_manifest.minecraft.loader_version
+        let manifest_loader = match &next_manifest.minecraft.loader {
+            crate::fme::Loader::Vanilla => "vanilla",
+            crate::fme::Loader::NeoForge => "neoforge",
+            crate::fme::Loader::Fabric => "fabric",
+            crate::fme::Loader::Quilt => "quilt",
+            crate::fme::Loader::Forge => "forge",
+        };
+        if next_manifest.minecraft.version != next_minecraft
+            || manifest_loader != next_loader
+            || next_manifest.minecraft.loader_version.as_deref().unwrap_or("") != next_loader_version
         {
-            return Err("the updated modpack changes its FME runtime target; the existing instance has been left untouched".into());
+            return Err("the staged FME manifest and instance metadata disagree about the new runtime profile".into());
         }
+        // Runtime profiles are validated and moved into the instance inside the
+        // same rollback-capable transaction as managed mods and pack overrides.
 
         metadata["pack_name"] = new_metadata.get("pack_name").cloned().unwrap_or_else(|| metadata["pack_name"].clone());
         metadata["pack_version"] = new_metadata.get("pack_version").cloned().unwrap_or_else(|| metadata["pack_version"].clone());
         metadata["source_version"] = new_metadata.get("source_version").cloned().unwrap_or(json!(selected_version_id));
+        metadata["mc_version"] = json!(next_minecraft);
+        metadata["loader"] = json!(next_loader);
+        metadata["loader_version"] = new_metadata.get("loader_version").cloned().unwrap_or(Value::Null);
+        metadata["version_id"] = json!(next_version_id);
         if let Some(icon) = new_metadata.get("icon_url") { metadata["icon_url"] = icon.clone(); }
         let metadata_bytes = serde_json::to_vec_pretty(&metadata)
             .map_err(|error| format!("could not serialize updated instance metadata: {error}"))?;
@@ -630,6 +639,12 @@ pub async fn apply(
             "version":candidate.get("version").and_then(Value::as_str).unwrap_or(selected_version_id),
             "managed_files_before":previous_lock.entries.len(),
             "managed_files_after":next_lock.entries.len(),
+            "previous_minecraft_version":minecraft_version,
+            "minecraft_version":next_minecraft,
+            "previous_loader":loader,
+            "loader":next_loader,
+            "previous_version_profile":metadata["version_id"],
+            "version_profile":next_version_id,
             "preserved_unmanaged_files":true,
             "pack_overrides":override_summary
         }))
