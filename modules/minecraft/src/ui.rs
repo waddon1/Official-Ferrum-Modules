@@ -93,7 +93,7 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
             {"type":"action","id":"native-instance-settings-load","label":"Load launch settings","action":{"method":"minecraft.instances.native.settings.get","params":{"name":{"$input":"native-instance-settings-name"}}}},
             {"type":"status","id":"native-instance-settings-load-status","key":"native-instance-settings-load"},
             input("native-instance-memory-mb","Maximum memory (MB)","Blank keeps current value"),
-            input("native-instance-min-memory-mb","Initial memory (MB)","Blank keeps current value; maximum 8192"),
+            input("native-instance-min-memory-mb","Initial memory (MB)","Blank keeps current value; must not exceed maximum memory"),
             input("native-instance-java-path","Java executable path","Blank uses Ferrum-managed Java"),
             input("native-instance-jvm-args","Additional JVM arguments","Optional; blank clears custom arguments"),
             input("native-instance-game-args","Additional game arguments","Optional; blank clears custom arguments"),
@@ -335,6 +335,11 @@ mod tests {
             "native-pack-update-results",
             "native-instance-settings-name",
             "native-instance-settings-load",
+            "native-instance-memory-mb",
+            "native-instance-min-memory-mb",
+            "native-instance-java-path",
+            "native-instance-jvm-args",
+            "native-instance-game-args",
             "native-instance-settings-save",
         ] {
             assert!(library_text.contains(node_id), "native instance library must include {node_id}");
