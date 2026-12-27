@@ -533,22 +533,49 @@ mod tests {
         let project = root.join("project");
         let game = root.join("game");
         fs::create_dir_all(project.join("client-overrides/config")).unwrap();
+        fs::create_dir_all(project.join("client-overrides/mods")).unwrap();
         fs::create_dir_all(project.join("server-overrides")).unwrap();
-        fs::create_dir_all(&game).unwrap();
+        fs::create_dir_all(game.join("mods")).unwrap();
         fs::write(project.join("client-overrides/config/options.txt"), b"pack options").unwrap();
+        fs::write(project.join("client-overrides/mods/local-pack.jar"), b"local mod jar").unwrap();
+        fs::write(project.join("client-overrides/mods/provider-managed.jar"), b"pack copy loses to provider").unwrap();
         fs::write(project.join("server-overrides/server.properties"), b"server only").unwrap();
         fs::write(project.join(crate::fme::MANIFEST_FILE), b"manifest").unwrap();
+
+        let provider_bytes = b"provider-managed jar";
+        fs::write(game.join("mods/provider-managed.jar"), provider_bytes).unwrap();
+        let provider_hash = Sha256::digest(provider_bytes).iter()
+            .map(|byte| format!("{byte:02x}")).collect::<String>();
+        let lock = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "a".repeat(64),
+            entries: vec![crate::fme::LockEntry {
+                provider: crate::fme::Provider::Modrinth,
+                project_id: "provider-project".into(),
+                version_id: "provider-version".into(),
+                path: "mods/provider-managed.jar".into(),
+                url: "https://cdn.example.org/provider-managed.jar".into(),
+                sha256: provider_hash,
+                size: provider_bytes.len() as u64,
+                filename: "provider-managed.jar".into(),
+            }],
+        };
+        fs::write(game.join(crate::fme::LOCK_FILE), lock.to_toml().unwrap()).unwrap();
 
         copy_from_project(&project, &game).unwrap();
 
         assert_eq!(fs::read(game.join("config/options.txt")).unwrap(), b"pack options");
+        assert_eq!(fs::read(game.join("mods/local-pack.jar")).unwrap(), b"local mod jar");
+        assert_eq!(fs::read(game.join("mods/provider-managed.jar")).unwrap(), provider_bytes);
         assert!(!game.join("server.properties").exists());
         assert!(!game.join("server-overrides").exists());
         let registry = read_registry(&game).unwrap();
-        assert_eq!(registry.entries.len(), 1);
-        assert_eq!(registry.entries[0].path, "config/options.txt");
-        assert_eq!(registry.entries[0].size, b"pack options".len() as u64);
-        assert_eq!(registry.entries[0].sha256, entry("config/options.txt", b"pack options").sha256);
+        assert_eq!(registry.entries.len(), 2);
+        assert!(registry.entries.iter().any(|item| item.path == "config/options.txt"));
+        assert!(registry.entries.iter().any(|item| item.path == "mods/local-pack.jar"));
+        assert!(!registry.entries.iter().any(|item| item.path == "mods/provider-managed.jar"));
+        assert_eq!(registry.entries.iter().find(|item| item.path == "config/options.txt").unwrap().size, b"pack options".len() as u64);
+        assert_eq!(registry.entries.iter().find(|item| item.path == "config/options.txt").unwrap().sha256, entry("config/options.txt", b"pack options").sha256);
         fs::remove_dir_all(root).unwrap();
     }
 
