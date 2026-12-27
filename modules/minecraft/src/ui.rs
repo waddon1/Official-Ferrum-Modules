@@ -306,6 +306,30 @@ mod tests {
     }
 
     #[test]
+    fn native_content_screen_uses_only_declared_native_routes() {
+        let ui = describe("io.github.waddon1.minecraft", Vec::new());
+        let screens = ui["screens"].as_array().expect("module screens");
+        let content = screens.iter().find(|screen| screen["id"] == "instance-content")
+            .expect("native content screen");
+        let content_text = content.to_string();
+        let methods = [
+            "minecraft.instances.native.content.list",
+            "minecraft.instances.native.content.toggle",
+            "minecraft.instances.native.content.remove",
+        ];
+        for method in methods {
+            assert!(content_text.contains(method), "native content UI must expose {method}");
+        }
+        assert!(!content_text.contains("minecraft.theseus."), "native content UI must not call Theseus");
+        let manifest: Value = serde_json::from_str(include_str!("../module.json")).unwrap();
+        let permitted: HashSet<&str> = manifest["rpc_permissions"].as_array().unwrap()
+            .iter().filter_map(|rule| rule["method"].as_str()).collect();
+        for method in methods {
+            assert!(permitted.contains(method), "missing permission declaration for {method}");
+        }
+    }
+
+    #[test]
     fn modpack_studio_is_gated_by_the_module_ui() {
         let ui = describe("io.github.waddon1.minecraft", Vec::new());
         let screens = ui["screens"].as_array().expect("module screens");
