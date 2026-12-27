@@ -2135,16 +2135,23 @@ mod module_ui_rpc_tests {
             .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir()
             .join(format!("ferrum-native-clean-start-{}-{nonce}", std::process::id()));
-        let legacy_runtime = root.join("modules").join(ID).join("theseus-runtime").join("data");
-        std::fs::create_dir_all(&legacy_runtime).unwrap();
-        let legacy_database = legacy_runtime.join("app.db");
-        std::fs::write(&legacy_database, b"legacy account and instance state").unwrap();
+        let legacy_runtime_paths = [
+            root.join("runtime").join("modules").join(ID).join("theseus-runtime").join("data"),
+            root.join("modules").join(ID).join("theseus-runtime").join("data"),
+        ];
+        let mut legacy_databases = Vec::new();
+        for (index, legacy_runtime) in legacy_runtime_paths.iter().enumerate() {
+            std::fs::create_dir_all(legacy_runtime).unwrap();
+            let database = legacy_runtime.join("app.db");
+            std::fs::write(&database, format!("legacy account and instance state {index}")).unwrap();
+            legacy_databases.push(database);
+        }
 
         let listed = instance::list(&root).unwrap();
         assert_eq!(listed["count"], 0);
         assert!(listed["instances"].as_array().unwrap().is_empty());
         assert!(root.join("instances").is_dir());
-        assert!(legacy_database.is_file(), "legacy runtime state must not be deleted during clean start");
+        assert!(legacy_databases.iter().all(|path| path.is_file()), "legacy runtime state must not be deleted during clean start");
 
         std::fs::remove_dir_all(root).unwrap();
     }
