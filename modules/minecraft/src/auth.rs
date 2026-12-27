@@ -528,7 +528,7 @@ mod tests {
         })).unwrap();
         assert_eq!(capped, 300);
         assert!(pending_login_details(&json!({"device_code":"","expires_at":1})).is_err());
-        assert!(pending_login_details(&json!({"device_code":"bad\\ncode","expires_at":1})).is_err());
+        assert!(pending_login_details(&json!({"device_code":"bad\ncode","expires_at":1})).is_err());
         assert!(pending_login_details(&json!({"device_code":"code","expires_at":0})).is_err());
     }
 
