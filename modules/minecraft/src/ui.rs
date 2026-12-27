@@ -30,7 +30,12 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
             {"type":"action","id":"local-mrpack-install","label":"Install local MRPack natively","action":{"method":"minecraft.instances.install.mrpack","params":{"archive_path":{"$input":"local-mrpack-archive"},"instance_name":{"$input":"local-mrpack-instance-name"}}}},
             {"type":"status","id":"local-mrpack-install-status","key":"local-mrpack-install"}
         ]},
-        {"type":"text","id":"browse-local-curseforge-roadmap","text":"Local CurseForge ZIP import is the next archive-import step. New Modrinth pack installs use Ferrum's native Rust installer."}
+        {"type":"group","id":"browse-local-curseforge","label":"Install a local CurseForge pack","children":[
+            input("local-curseforge-archive","CurseForge ZIP path","/path/to/curseforge-pack.zip"),
+            input("local-curseforge-instance-name","Instance name","Choose a name for this instance"),
+            {"type":"action","id":"local-curseforge-install","label":"Install local CurseForge ZIP natively","action":{"method":"minecraft.instances.install.curseforge_archive","params":{"archive_path":{"$input":"local-curseforge-archive"},"instance_name":{"$input":"local-curseforge-instance-name"}}}},
+            {"type":"status","id":"local-curseforge-install-status","key":"local-curseforge-install"}
+        ]}
     ]});
 
     let instance_mods = json!({"id":"instance-content","title":"Manage Content","nodes":[
@@ -181,6 +186,7 @@ pub fn refreshed_by(method: &str) -> Option<&'static str> {
     match method {
         "minecraft.instances.install.modrinth" | "minecraft.instances.install.curseforge"
         | "minecraft.instances.install.vanilla" | "minecraft.instances.install.mrpack"
+        | "minecraft.instances.install.curseforge_archive"
         | "minecraft.instances.native.rename" | "minecraft.instances.native.duplicate"
         | "minecraft.instances.native.delete" => Some("native-instance-list"),
         "minecraft.instances.native.content.install" | "minecraft.instances.native.content.remove"
