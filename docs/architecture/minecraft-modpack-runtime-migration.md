@@ -1,6 +1,6 @@
 # Minecraft runtime architecture
 
-> Historical note: this document supersedes the former external-runtime migration plan. The chosen architecture is Ferrum's native Rust Minecraft engine; no Theseus process, sidecar, bridge or runtime package is part of the design.
+> This document supersedes the former external-runtime migration plan. The chosen architecture is Ferrum's native Rust Minecraft engine, with all game lifecycle operations owned by the module.
 
 The authoritative implementation status and release gates are maintained in [NATIVE_ENGINE_REWORK.md](../../modules/minecraft/NATIVE_ENGINE_REWORK.md).
 
