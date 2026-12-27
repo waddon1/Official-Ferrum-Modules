@@ -458,7 +458,7 @@ pub fn reconcile_update(
             Err(error) => return Err(format!("could not inspect pack override destination {path_text}: {error}")),
         };
 
-        let previous_matches = if let (Some(old), Some(metadata)) = (old, destination_metadata.as_ref()) {
+        let previous_matches = if let (Some(old), Some(_)) = (old, destination_metadata.as_ref()) {
             let (size, digest) = digest_file(&destination)?;
             size == old.size && digest.eq_ignore_ascii_case(&old.sha256)
         } else {
