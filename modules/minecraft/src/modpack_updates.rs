@@ -1,0 +1,482 @@
+//! Native modpack update preview and transactional apply.
+//!
+//! Updates reconcile only files recorded in the FME lockfile. Worlds, options,
+//! configs and all other unmanaged instance files are left untouched.
+
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+static UPDATE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn valid_instance_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && name.len() <= 80
+        && name == name.trim()
+        && !name.starts_with('.')
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric()
+            || matches!(byte, b' ' | b'-' | b'_' | b'.' | b'(' | b')'))
+}
+
+fn safe_relative_game_directory(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('/')
+        && !value.contains('\\')
+        && !value.contains(':')
+        && Path::new(value).components().all(|part| matches!(part, Component::Normal(_)))
+}
+
+fn read_regular_file(path: &Path, max_bytes: u64, label: &str) -> Result<Vec<u8>, String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("could not inspect {label}: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_bytes {
+        return Err(format!("{label} must be a regular file no larger than {max_bytes} bytes"));
+    }
+    fs::read(path).map_err(|error| format!("could not read {label}: {error}"))
+}
+
+fn load_instance_context(root: &Path, instance_name: &str) -> Result<(PathBuf, PathBuf, Value), String> {
+    if !valid_instance_name(instance_name) {
+        return Err("invalid Minecraft instance name".into());
+    }
+    let instances = crate::instances_directory(root)?;
+    let instance_path = instances.join(instance_name);
+    let instance_metadata = fs::symlink_metadata(&instance_path)
+        .map_err(|error| format!("could not inspect Minecraft instance: {error}"))?;
+    if instance_metadata.file_type().is_symlink() || !instance_metadata.is_dir() {
+        return Err("Minecraft instance must be a real directory".into());
+    }
+
+    let bytes = read_regular_file(&instance_path.join("instance.json"), 1024 * 1024, "instance metadata")?;
+    let metadata: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("invalid instance metadata: {error}"))?;
+    let relative = metadata.get("game_directory").and_then(Value::as_str).unwrap_or(".minecraft");
+    if relative != ".minecraft" && !safe_relative_game_directory(relative) {
+        return Err("instance metadata contains an unsafe game directory".into());
+    }
+    let game_dir = instance_path.join(relative);
+    let game_metadata = fs::symlink_metadata(&game_dir)
+        .map_err(|error| format!("Minecraft game directory is unavailable: {error}"))?;
+    if game_metadata.file_type().is_symlink() || !game_metadata.is_dir() {
+        return Err("Minecraft game directory must be a real directory, not a symbolic link".into());
+    }
+    Ok((instance_path, game_dir, metadata))
+}
+
+fn source_details(metadata: &Value) -> Result<(String, String, String, String, String), String> {
+    let provider = metadata.get("source_provider").and_then(Value::as_str)
+        .ok_or_else(|| "this instance was not installed from a supported modpack provider".to_owned())?;
+    if provider != "modrinth" && provider != "curseforge" {
+        return Err("only Modrinth and CurseForge sourced modpacks support native updates".into());
+    }
+    let project_id = metadata.get("project").and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "instance metadata is missing its modpack project ID".to_owned())?;
+    let current_version = metadata.get("source_version").and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "instance metadata is missing its installed modpack version ID".to_owned())?;
+    let minecraft_version = metadata.get("mc_version").and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "instance metadata is missing its Minecraft version".to_owned())?;
+    let loader = metadata.get("loader").and_then(Value::as_str).unwrap_or("vanilla");
+    Ok((
+        provider.to_owned(),
+        project_id.to_owned(),
+        current_version.to_owned(),
+        minecraft_version.to_owned(),
+        loader.to_owned(),
+    ))
+}
+
+fn read_valid_fme_state(game_dir: &Path) -> Result<(Vec<u8>, crate::fme::Manifest, crate::fme::Lockfile), String> {
+    let manifest_bytes = read_regular_file(
+        &game_dir.join(crate::fme::MANIFEST_FILE), 16 * 1024 * 1024, "FME manifest"
+    )?;
+    let manifest_text = std::str::from_utf8(&manifest_bytes)
+        .map_err(|_| "FME manifest is not valid UTF-8".to_owned())?;
+    let manifest = crate::fme::Manifest::parse(manifest_text).map_err(|issues|
+        issues.into_iter().map(|issue| format!("{}: {}", issue.field, issue.message))
+            .collect::<Vec<_>>().join("; ")
+    )?;
+
+    let lock_bytes = read_regular_file(
+        &game_dir.join(crate::fme::LOCK_FILE), 16 * 1024 * 1024, "FME lockfile"
+    )?;
+    let lock_text = std::str::from_utf8(&lock_bytes)
+        .map_err(|_| "FME lockfile is not valid UTF-8".to_owned())?;
+    let lock = crate::fme::Lockfile::parse(lock_text).map_err(|issues|
+        issues.into_iter().map(|issue| format!("{}: {}", issue.field, issue.message))
+            .collect::<Vec<_>>().join("; ")
+    )?;
+
+    let mut issues = lock.validate_against(&manifest, &manifest_bytes);
+    if issues.is_empty() {
+        issues.extend(lock.verify_files(game_dir));
+    }
+    if !issues.is_empty() {
+        return Err(format!("FME instance lockfile is not trustworthy: {}", issues.into_iter()
+            .map(|issue| format!("{}: {}", issue.field, issue.message))
+            .collect::<Vec<_>>().join("; ")
+        ));
+    }
+    Ok((manifest_bytes, manifest, lock))
+}
+
+fn candidate_details(
+    root: &Path,
+    instance_name: &str,
+    metadata: &Value,
+    release: &Value,
+) -> Result<Value, String> {
+    let (provider, project_id, current_version, minecraft_version, loader) = source_details(metadata)?;
+    let latest_version = release.get("version_id").and_then(Value::as_str)
+        .ok_or_else(|| "provider update response is missing a stable version ID".to_owned())?;
+    let latest_name = release.get("version").and_then(Value::as_str).unwrap_or(latest_version);
+    let latest_manifest = release.get("available").and_then(Value::as_bool).unwrap_or(false);
+    let game_dir = load_instance_context(root, instance_name)?.1;
+    let (_, manifest, lock) = read_valid_fme_state(&game_dir)?;
+    if manifest.minecraft.version != minecraft_version {
+        return Err("installed FME manifest and instance Minecraft versions do not match".into());
+    }
+    let count = lock.entries.len();
+    Ok(json!({
+        "instance_name":instance_name,
+        "provider":provider,
+        "project_id":project_id,
+        "current_version_id":current_version,
+        "latest_version_id":latest_version,
+        "latest_version":latest_name,
+        "available":latest_manifest,
+        "minecraft_version":minecraft_version,
+        "loader":loader,
+        "managed_file_count":count,
+        "published_at":release.get("published_at"),
+        "changelog":release.get("changelog")
+    }))
+}
+
+pub async fn check(root: &Path, instance_name: &str) -> Result<Value, String> {
+    let (_, game_dir, metadata) = load_instance_context(root, instance_name)?;
+    let (provider, project_id, current_version, minecraft_version, loader) = source_details(&metadata)?;
+    let (_, manifest, _) = read_valid_fme_state(&game_dir)?;
+    if manifest.minecraft.version != minecraft_version {
+        return Err("instance metadata and FME manifest Minecraft versions differ".into());
+    }
+
+    let release = crate::installer::check_modpack_release(
+        &provider, &project_id, &current_version, &minecraft_version, &loader
+    ).await?;
+    let available = release.get("available").and_then(Value::as_bool).unwrap_or(false);
+    let updates = if available {
+        vec![candidate_details(root, instance_name, &metadata, &release)?]
+    } else {
+        Vec::new()
+    };
+    Ok(json!({
+        "instance":instance_name,
+        "provider":provider,
+        "project_id":project_id,
+        "current_version_id":current_version,
+        "available":available,
+        "updates":updates,
+        "count":updates.len(),
+        "status":release.get("status").and_then(Value::as_str).unwrap_or("Update check completed")
+    }))
+}
+
+fn ensure_safe_parent(root: &Path, relative: &Path) -> Result<(), String> {
+    let components: Vec<_> = relative.components().collect();
+    if relative.is_absolute()
+        || components.is_empty()
+        || components.iter().any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(format!("unsafe modpack update path: {}", relative.display()));
+    }
+    let mut current = root.to_path_buf();
+    for component in &components[..components.len() - 1] {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+                return Err(format!("unsafe modpack update directory: {}", current.display())),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+                fs::create_dir(&current).map_err(|error| format!("could not create update directory: {error}"))?,
+            Err(error) => return Err(format!("could not inspect update directory: {error}")),
+        }
+    }
+    Ok(())
+}
+
+fn publish_update_transaction(
+    instance_path: &Path,
+    game_dir: &Path,
+    staging_instance: &Path,
+    staging_game_dir: &Path,
+    previous_lock: &crate::fme::Lockfile,
+    next_lock: &crate::fme::Lockfile,
+    next_manifest: &[u8],
+    next_metadata: &[u8],
+) -> Result<(), String> {
+    let nonce = UPDATE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let backup_root = instance_path.join(format!(".ferrum-pack-update-backup-{}-{nonce}", std::process::id()));
+    fs::create_dir(&backup_root).map_err(|error| format!("could not create modpack update backup: {error}"))?;
+    let old_paths: BTreeSet<String> = previous_lock.entries.iter().map(|entry| entry.path.clone()).collect();
+    let new_paths: BTreeSet<String> = next_lock.entries.iter().map(|entry| entry.path.clone()).collect();
+    let mut backed_up = Vec::<(PathBuf, PathBuf)>::new();
+    let mut published = Vec::<PathBuf>::new();
+
+    let operation = (|| -> Result<(), String> {
+        for entry in &next_lock.entries {
+            let relative = Path::new(&entry.path);
+            ensure_safe_parent(game_dir, relative)?;
+            let source = staging_game_dir.join(relative);
+            let source_meta = fs::symlink_metadata(&source)
+                .map_err(|error| format!("updated managed file {} is missing: {error}", entry.path))?;
+            if source_meta.file_type().is_symlink() || !source_meta.is_file() || source_meta.len() != entry.size {
+                return Err(format!("updated managed file {} failed size/type validation", entry.path));
+            }
+            let source_bytes = fs::read(&source).map_err(|error| format!("could not read updated managed file: {error}"))?;
+            let digest = {
+                use sha2::{Digest, Sha256};
+                Sha256::digest(&source_bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>()
+            };
+            if !digest.eq_ignore_ascii_case(&entry.sha256) {
+                return Err(format!("updated managed file {} failed SHA-256 validation", entry.path));
+            }
+
+            let destination = game_dir.join(relative);
+            match fs::symlink_metadata(&destination) {
+                Ok(metadata) => {
+                    if metadata.file_type().is_symlink() || !metadata.is_file() {
+                        return Err(format!("modpack update destination {} is not a regular file", entry.path));
+                    }
+                    if !old_paths.contains(&entry.path) {
+                        return Err(format!("refusing to overwrite unmanaged file {}", entry.path));
+                    }
+                    let backup = backup_root.join("files").join(relative);
+                    if let Some(parent) = backup.parent() {
+                        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+                    }
+                    fs::rename(&destination, &backup)
+                        .map_err(|error| format!("could not back up managed file {}: {error}", entry.path))?;
+                    backed_up.push((backup, destination.clone()));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("could not inspect update destination {}: {error}", entry.path)),
+            }
+            fs::rename(&source, &destination)
+                .map_err(|error| format!("could not publish updated managed file {}: {error}", entry.path))?;
+            published.push(destination);
+        }
+
+        for entry in &previous_lock.entries {
+            if new_paths.contains(&entry.path) { continue; }
+            let relative = Path::new(&entry.path);
+            let destination = game_dir.join(relative);
+            let metadata = fs::symlink_metadata(&destination)
+                .map_err(|error| format!("obsolete managed file {} is unavailable: {error}", entry.path))?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err(format!("obsolete managed file {} is no longer a regular file", entry.path));
+            }
+            let backup = backup_root.join("files").join(relative);
+            if let Some(parent) = backup.parent() {
+                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            fs::rename(&destination, &backup)
+                .map_err(|error| format!("could not stage obsolete managed file {}: {error}", entry.path))?;
+            backed_up.push((backup, destination));
+        }
+
+        for (filename, staged_bytes) in [
+            (crate::fme::MANIFEST_FILE, Some(next_manifest)),
+            (crate::fme::LOCK_FILE, None),
+        ] {
+            let destination = game_dir.join(filename);
+            let source = if filename == crate::fme::MANIFEST_FILE {
+                let temporary = staging_instance.join(".ferrum-next-manifest");
+                fs::write(&temporary, staged_bytes.unwrap_or_default()).map_err(|e| e.to_string())?;
+                temporary
+            } else {
+                staging_game_dir.join(filename)
+            };
+            let current = fs::symlink_metadata(&destination)
+                .map_err(|error| format!("could not inspect existing {filename}: {error}"))?;
+            if current.file_type().is_symlink() || !current.is_file() {
+                return Err(format!("existing {filename} must be a regular file"));
+            }
+            let backup = backup_root.join(filename);
+            fs::rename(&destination, &backup)
+                .map_err(|error| format!("could not back up existing {filename}: {error}"))?;
+            backed_up.push((backup, destination.clone()));
+            fs::rename(&source, &destination)
+                .map_err(|error| format!("could not publish updated {filename}: {error}"))?;
+            published.push(destination);
+        }
+
+        let metadata_destination = instance_path.join("instance.json");
+        let metadata_current = fs::symlink_metadata(&metadata_destination)
+            .map_err(|error| format!("could not inspect existing instance metadata: {error}"))?;
+        if metadata_current.file_type().is_symlink() || !metadata_current.is_file() {
+            return Err("existing instance metadata must be a regular file".into());
+        }
+        let metadata_backup = backup_root.join("instance.json");
+        fs::rename(&metadata_destination, &metadata_backup)
+            .map_err(|error| format!("could not back up instance metadata: {error}"))?;
+        backed_up.push((metadata_backup, metadata_destination.clone()));
+        let staged_metadata = staging_instance.join("instance.json");
+        fs::write(&staged_metadata, next_metadata).map_err(|error| format!("could not stage updated instance metadata: {error}"))?;
+        fs::rename(&staged_metadata, &metadata_destination)
+            .map_err(|error| format!("could not publish updated instance metadata: {error}"))?;
+        published.push(metadata_destination);
+        Ok(())
+    })();
+
+    if let Err(error) = operation {
+        for path in published.iter().rev() { let _ = fs::remove_file(path); }
+        for (saved, original) in backed_up.iter().rev() {
+            if let Some(parent) = original.parent() { let _ = fs::create_dir_all(parent); }
+            let _ = fs::rename(saved, original);
+        }
+        let _ = fs::remove_dir_all(&backup_root);
+        return Err(error);
+    }
+    fs::remove_dir_all(&backup_root)
+        .map_err(|error| format!("modpack update committed but backup cleanup failed: {error}"))?;
+    Ok(())
+}
+
+pub async fn apply(
+    root: &Path,
+    instance_name: &str,
+    selected_version_id: &str,
+) -> Result<Value, String> {
+    if selected_version_id.is_empty() || selected_version_id.len() > 128
+        || selected_version_id.chars().any(char::is_control)
+    {
+        return Err("invalid selected modpack version ID".into());
+    }
+    let (instance_path, game_dir, mut metadata) = load_instance_context(root, instance_name)?;
+    let (provider, project_id, current_version, minecraft_version, loader) = source_details(&metadata)?;
+    let (previous_manifest_bytes, previous_manifest, previous_lock) = read_valid_fme_state(&game_dir)?;
+    let candidate = crate::installer::check_modpack_release(
+        &provider, &project_id, &current_version, &minecraft_version, &loader
+    ).await?;
+    if !candidate.get("available").and_then(Value::as_bool).unwrap_or(false)
+        || candidate.get("version_id").and_then(Value::as_str) != Some(selected_version_id)
+    {
+        return Err("the selected modpack update is no longer the latest compatible release; check again before applying".into());
+    }
+
+    let temp_name = format!(
+        "FerrumUpdate-{}-{}",
+        std::process::id(),
+        UPDATE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    );
+    let mut progress = |_event: Value| {};
+    let install_result = match provider.as_str() {
+        "modrinth" => crate::installer::install_modrinth_project(
+            root, &project_id, &temp_name, Some(selected_version_id), &mut progress
+        ).await,
+        "curseforge" => crate::installer::install_curseforge_project(
+            root, &project_id, selected_version_id, &temp_name, &mut progress
+        ).await,
+        _ => unreachable!(),
+    };
+    install_result.map_err(|error| format!("could not stage the selected modpack update: {error}"))?;
+
+    let result = (|| -> Result<Value, String> {
+        let (staging_instance, staging_game_dir, new_metadata) = load_instance_context(root, &temp_name)?;
+        let (next_manifest_bytes, next_manifest, next_lock) = read_valid_fme_state(&staging_game_dir)?;
+        let next_minecraft = new_metadata.get("mc_version").and_then(Value::as_str).unwrap_or("");
+        let next_loader = new_metadata.get("loader").and_then(Value::as_str).unwrap_or("vanilla");
+        let next_loader_version = new_metadata.get("loader_version").and_then(Value::as_str).unwrap_or("");
+        let current_loader_version = metadata.get("loader_version").and_then(Value::as_str).unwrap_or("");
+        let next_version_id = new_metadata.get("version_id").and_then(Value::as_str).unwrap_or("");
+        let current_version_profile = metadata.get("version_id").and_then(Value::as_str).unwrap_or("");
+        if next_minecraft != minecraft_version || next_loader != loader || next_loader_version != current_loader_version
+            || next_version_id != current_version_profile
+        {
+            return Err("this modpack update changes the Minecraft or loader runtime; in-place runtime migration is not supported yet. The existing instance has been left untouched.".into());
+        }
+        if next_manifest.minecraft.version != previous_manifest.minecraft.version
+            || next_manifest.minecraft.loader != previous_manifest.minecraft.loader
+            || next_manifest.minecraft.loader_version != previous_manifest.minecraft.loader_version
+        {
+            return Err("the updated modpack changes its FME runtime target; the existing instance has been left untouched".into());
+        }
+
+        metadata["pack_name"] = new_metadata.get("pack_name").cloned().unwrap_or_else(|| metadata["pack_name"].clone());
+        metadata["pack_version"] = new_metadata.get("pack_version").cloned().unwrap_or_else(|| metadata["pack_version"].clone());
+        metadata["source_version"] = new_metadata.get("source_version").cloned().unwrap_or(json!(selected_version_id));
+        if let Some(icon) = new_metadata.get("icon_url") { metadata["icon_url"] = icon.clone(); }
+        let metadata_bytes = serde_json::to_vec_pretty(&metadata)
+            .map_err(|error| format!("could not serialize updated instance metadata: {error}"))?;
+
+        publish_update_transaction(
+            &instance_path,
+            &game_dir,
+            &staging_instance,
+            &staging_game_dir,
+            &previous_lock,
+            &next_lock,
+            &next_manifest_bytes,
+            &metadata_bytes,
+        )?;
+        Ok(json!({
+            "updated":true,
+            "instance":instance_name,
+            "provider":provider,
+            "project_id":project_id,
+            "previous_version_id":current_version,
+            "version_id":selected_version_id,
+            "version":candidate.get("version").and_then(Value::as_str).unwrap_or(selected_version_id),
+            "managed_files_before":previous_lock.entries.len(),
+            "managed_files_after":next_lock.entries.len(),
+            "preserved_unmanaged_files":true
+        }))
+    })();
+    let _ = fs::remove_dir_all(&root.join("modules/io.github.waddon1.minecraft/instances").join(&temp_name));
+    // The instance directory may be selected through a custom instance root.
+    let _ = fs::remove_dir_all(&staging_instance_path(root, &temp_name));
+    let _ = previous_manifest_bytes;
+    result
+}
+
+fn staging_instance_path(root: &Path, name: &str) -> PathBuf {
+    crate::instances_directory(root).unwrap_or_else(|_| root.join("instances")).join(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_directory_validation_rejects_traversal_and_symlinks() {
+        for path in ["", "../outside", "/tmp/game", "a/../b", "a\\\\b"] {
+            assert!(!safe_relative_game_directory(path));
+        }
+        assert!(safe_relative_game_directory(".minecraft"));
+        assert!(safe_relative_game_directory("instance/.minecraft"));
+    }
+
+    #[test]
+    fn modpack_source_requires_provider_project_and_version() {
+        let invalid = json!({"source_provider":"vanilla"});
+        assert!(source_details(&invalid).is_err());
+        let valid = json!({
+            "source_provider":"modrinth",
+            "project":"abc123",
+            "source_version":"v2",
+            "mc_version":"1.21.1",
+            "loader":"fabric"
+        });
+        let result = source_details(&valid).unwrap();
+        assert_eq!(result.0, "modrinth");
+        assert_eq!(result.1, "abc123");
+        assert_eq!(result.2, "v2");
+    }
+}
