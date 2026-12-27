@@ -632,7 +632,7 @@ mod tests {
         assert_eq!(fs::read(game.join("mods/user.jar")).unwrap(), b"user-owned mod");
         assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"old manifest");
         assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), b"old lock");
-        assert!(instance.join("instance.json").is_dir());
+        assert_eq!(fs::read(instance.join("instance.json")).unwrap(), original_metadata);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -690,6 +690,7 @@ mod tests {
         assert_eq!(fs::read(game.join(".ferrum/pack-overrides.json")).unwrap(), old_registry);
         assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"old manifest");
         assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), b"old lock");
+        assert!(instance.join("instance.json").is_dir());
         assert!(!fs::read_dir(&instance).unwrap().any(|entry|
             entry.unwrap().file_name().to_string_lossy().starts_with(".ferrum-pack-update-backup-")));
         fs::remove_dir_all(root).unwrap();
