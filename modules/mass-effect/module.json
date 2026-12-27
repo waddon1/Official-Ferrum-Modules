@@ -235,6 +235,12 @@
       ]
     },
     {
+      "method": "mass_effect.me3tweaks.manager.reopen",
+      "permissions": [
+        "read_game_directory"
+      ]
+    },
+    {
       "method": "mass_effect.nexus.lmp_files",
       "permissions": [
         "network_access",
