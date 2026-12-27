@@ -274,7 +274,6 @@ where F: FnMut(Value) {
         progress(serde_json::json!({"stage":format!("Installing {loader} mod loader"),"completed_files":0,"total_files":1}));
         let version_id = crate::loaders::install_loader(&game_dir, &loader, loader_version.as_deref(), &manifest.minecraft.version).await?;
         progress(serde_json::json!({"stage":format!("Installing {loader} mod loader"),"completed_files":1,"total_files":1}));
-        copy_fme_instance_overrides(&imported_project, &game_dir)?;
         fs::copy(&manifest_path, game_dir.join(crate::fme::MANIFEST_FILE)).await
             .map_err(|error| format!("could not publish instance FME manifest: {error}"))?;
         let manifest = crate::fme::Manifest::parse(std::str::from_utf8(&fs::read(game_dir.join(crate::fme::MANIFEST_FILE)).await.map_err(|e| e.to_string())?)
@@ -292,6 +291,7 @@ where F: FnMut(Value) {
         let lock = crate::fme_resolver::download_and_lock(&expanded_manifest, &manifest_bytes, &resolution, &game_dir).await
             .map_err(|error| format!("FME mod installation failed: {error}"))?;
         progress(serde_json::json!({"stage":"FME mod installation complete","completed_files":lock.entries.len(),"total_files":lock.entries.len()}));
+        copy_fme_instance_overrides(&imported_project, &game_dir)?;
         fs::remove_dir_all(&imported_project).await.map_err(|error| format!("could not clean temporary FME import project: {error}"))?;
         let metadata = serde_json::json!({
             "name":instance_name,"pack_name":manifest.pack.name,"pack_version":manifest.pack.version,
@@ -393,8 +393,6 @@ where
             &game_dir, &loader, loader_version.as_deref(), &manifest.minecraft.version
         ).await?;
         progress(serde_json::json!({"stage":format!("Installing {loader} mod loader"),"completed_files":1,"total_files":1}));
-        copy_fme_instance_overrides(&imported_project, &game_dir)
-            .map_err(|error| format!("could not apply CurseForge overrides: {error}"))?;
         let fme_manifest_path = game_dir.join(crate::fme::MANIFEST_FILE);
         let imported_text = toml::to_string_pretty(&manifest)
             .map_err(|error| format!("could not serialize imported FME manifest: {error}"))?;
@@ -417,6 +415,8 @@ where
             &expanded_manifest, &resolved_bytes, &resolution, &game_dir
         ).await.map_err(|error| format!("FME mod installation failed: {error}"))?;
         progress(serde_json::json!({"stage":"CurseForge mod installation complete","completed_files":lock.entries.len(),"total_files":lock.entries.len()}));
+        copy_fme_instance_overrides(&imported_project, &game_dir)
+            .map_err(|error| format!("could not apply CurseForge overrides: {error}"))?;
         fs::remove_dir_all(&imported_project).await
             .map_err(|error| format!("could not clean temporary import project: {error}"))?;
 
@@ -544,10 +544,6 @@ where F: FnMut(Value) {
             !matches!(&dependency.side, crate::fme::ModSide::Server)
         );
 
-        // Place shared and client overrides into the actual game directory. Server-only
-        // overrides are retained by standalone FME projects but are not applied to clients.
-        copy_fme_instance_overrides(&imported_project, &game_dir)
-            .map_err(|e| format!("could not apply FME modpack overrides: {e}"))?;
         std::fs::copy(&imported_manifest_path, game_dir.join(crate::fme::MANIFEST_FILE))
             .map_err(|e| format!("could not publish instance FME manifest: {e}"))?;
 
@@ -567,6 +563,8 @@ where F: FnMut(Value) {
             &expanded_manifest, &manifest_bytes, &resolution, &game_dir
         ).await.map_err(|e| format!("FME mod installation failed: {e}"))?;
         progress(serde_json::json!({"stage":"FME mod installation complete","completed_files":lock.entries.len(),"total_files":lock.entries.len()}));
+        copy_fme_instance_overrides(&imported_project, &game_dir)
+            .map_err(|error| format!("could not apply FME modpack overrides: {error}"))?;
         fs::remove_dir_all(&imported_project).await
             .map_err(|e| format!("could not clean temporary FME import project: {e}"))?;
 
