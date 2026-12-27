@@ -341,6 +341,7 @@ mod launch_settings_tests {
 }
 
 pub fn rename(root: &Path, old_name: &str, new_name: &str) -> Result<Value, String> {
+    crate::launch::ensure_stopped(root, old_name)?;
     let old_path = instance_path(root, old_name)?;
     let new_path = instance_path(root, new_name)?;
     ensure_instance_dir(&old_path)?;
@@ -388,6 +389,7 @@ fn copy_tree(source: &Path, destination: &Path, shared_cache: &Path) -> Result<(
 }
 
 pub fn duplicate(root: &Path, source_name: &str, new_name: &str) -> Result<Value, String> {
+    crate::launch::ensure_stopped(root, source_name)?;
     let source = instance_path(root, source_name)?;
     let destination = instance_path(root, new_name)?;
     ensure_instance_dir(&source)?;
@@ -417,6 +419,7 @@ pub fn duplicate(root: &Path, source_name: &str, new_name: &str) -> Result<Value
 }
 
 pub fn delete(root: &Path, name: &str) -> Result<Value, String> {
+    crate::launch::ensure_stopped(root, name)?;
     let path = instance_path(root, name)?;
     ensure_instance_dir(&path)?;
     // Do not follow symlinks; remove_dir_all removes the link itself if one is
