@@ -1010,8 +1010,13 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn recovered_process_status_and_stop_work_without_child_handle() {
+    #[test]
+    fn recovered_process_status_and_stop_work_without_child_handle() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("could not create process-recovery test runtime");
+        runtime.block_on(async {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("ferrum-process-recovery-{}-{nonce}", std::process::id()));
         let game_directory = root.join("Pack").join(".minecraft");
@@ -1038,6 +1043,7 @@ mod tests {
         assert_eq!(stopped["running"], false);
         assert!(read_process_records(&root).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
+        });
     }
 
     #[cfg(target_os = "linux")]
