@@ -515,28 +515,28 @@ pub async fn install(
 
         let mut published_files = Vec::new();
         let mut published_registry = Vec::new();
-        for (source, destination, registry_path, record) in publish {
-            if let Err(error) = fs::hard_link(&source, &destination) {
+        for (source, destination, registry_path, record) in &publish {
+            if let Err(error) = fs::hard_link(source, destination) {
                 for path in published_registry.iter().rev() { let _ = fs::remove_file(path); }
                 for path in published_files.iter().rev() { let _ = fs::remove_file(path); }
                 return Err(format!("could not publish mod file without overwriting existing content: {error}"));
             }
-            published_files.push(destination);
+            published_files.push(destination.clone());
             let record_temp = staging.join(format!("{}.registry.tmp", published_registry.len()));
-            let record_bytes = serde_json::to_vec_pretty(&record)
+            let record_bytes = serde_json::to_vec_pretty(record)
                 .map_err(|error| format!("could not serialize content registry record: {error}"))?;
             if let Err(error) = fs::write(&record_temp, record_bytes) {
                 for path in published_registry.iter().rev() { let _ = fs::remove_file(path); }
                 for path in published_files.iter().rev() { let _ = fs::remove_file(path); }
                 return Err(format!("could not stage native content registry record: {error}"));
             }
-            if let Err(error) = fs::hard_link(&record_temp, &registry_path) {
+            if let Err(error) = fs::hard_link(&record_temp, registry_path) {
                 for path in published_registry.iter().rev() { let _ = fs::remove_file(path); }
                 for path in published_files.iter().rev() { let _ = fs::remove_file(path); }
                 return Err(format!("could not publish native content registry record: {error}"));
             }
             let _ = fs::remove_file(record_temp);
-            published_registry.push(registry_path);
+            published_registry.push(registry_path.clone());
         }
 
         Ok::<Value, String>(json!({
