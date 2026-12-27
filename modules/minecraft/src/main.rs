@@ -741,6 +741,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.instances.install.curseforge".into(),
                 "minecraft.instances.install.vanilla".into(),
                 "minecraft.instances.install.mrpack".into(),
+                "minecraft.instances.install.curseforge_archive".into(),
                 "minecraft.instances.native.launch".into(),
                 "minecraft.instances.native.stop".into(),
                 "minecraft.instances.native.status".into(),
@@ -868,6 +869,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 match runtime.block_on(installer::install_modrinth_project(&root, project, name, selected, &mut progress)) {
                     Ok(value) => Outcome::Success(value),
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_modrinth_install_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.install.curseforge_archive" => {
+                let archive = request.params.get("archive_path").and_then(Value::as_str).unwrap_or("");
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_curseforge_archive(
+                    &root, Path::new(archive), name, &mut progress
+                )) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_curseforge_archive_install_failed".into(), message }),
                 }
             },
             "minecraft.instances.install.mrpack" => {
