@@ -328,7 +328,6 @@ mod launch_settings_tests {
     }
 
     #[test]
-    #[test]
     fn rejects_invalid_custom_argument_strings() {
         let game_args = format!("--gameDir {}{}{}", '"', "/tmp/My Game", '"');
         assert!(validate_custom_arguments(&json!({"jvm_args":"-Ddemo=true"}), "jvm_args").is_ok());
