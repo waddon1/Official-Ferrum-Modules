@@ -897,6 +897,23 @@
         "read_module_data",
         "write_module_data"
       ]
+    },
+    {
+      "method": "minecraft.instances.native.modpack.update.check",
+      "permissions": [
+        "read_module_data",
+        "network_access",
+        "use_stored_credentials"
+      ]
+    },
+    {
+      "method": "minecraft.instances.native.modpack.update.apply",
+      "permissions": [
+        "read_module_data",
+        "write_module_data",
+        "network_access",
+        "use_stored_credentials"
+      ]
     }
   ]
 }
