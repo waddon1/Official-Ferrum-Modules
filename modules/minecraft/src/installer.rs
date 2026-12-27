@@ -30,24 +30,18 @@ pub async fn check_modpack_release(
     match provider {
         "modrinth" => {
             let url = format!("https://api.modrinth.com/v2/project/{project_id}/version");
-            let loaders = if loader.eq_ignore_ascii_case("vanilla") { Vec::<String>::new() } else { vec![loader.to_ascii_lowercase()] };
-            let mut request = client.get(url).query(&[("game_versions", format!("[\"{minecraft_version}\"]"))]);
-            if !loaders.is_empty() {
-                request = request.query(&[("loaders", serde_json::to_string(&loaders).map_err(|error| error.to_string())?)]);
-            }
-            let response = request.send().await
+            // Discover the newest published pack version even when it changes
+            // the Minecraft or loader profile. The staged archive is authoritative
+            // for the new runtime target and is validated before transaction commit.
+            let response = client.get(url).send().await
                 .map_err(|error| format!("Modrinth modpack update check failed: {error}"))?
                 .error_for_status()
                 .map_err(|error| format!("Modrinth modpack update check returned an error: {error}"))?;
             let versions: Vec<Value> = response.json().await
                 .map_err(|error| format!("Modrinth returned invalid modpack versions: {error}"))?;
-            let latest = versions.iter().find(|version| {
+            let latest = versions.iter().find(|version|
                 version.get("version_type").and_then(Value::as_str) == Some("release")
-                    && version.get("game_versions").and_then(Value::as_array)
-                        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(minecraft_version)))
-                    && (loaders.is_empty() || version.get("loaders").and_then(Value::as_array)
-                        .is_some_and(|items| items.iter().any(|item| item.as_str().is_some_and(|value| value.eq_ignore_ascii_case(loader)))))
-            });
+            );
             let Some(latest) = latest else {
                 return Ok(serde_json::json!({"available":false,"status":"No compatible release found"}));
             };
@@ -60,7 +54,9 @@ pub async fn check_modpack_release(
                 "version_id": version_id,
                 "version": version_number,
                 "published_at": latest.get("date_published"),
-                "changelog": latest.get("changelog")
+                "changelog": latest.get("changelog"),
+                "minecraft_versions": latest.get("game_versions"),
+                "loaders": latest.get("loaders")
             }))
         }
         "curseforge" => {
@@ -68,20 +64,10 @@ pub async fn check_modpack_release(
                 return Err("CurseForge modpack project ID must be numeric".into());
             }
             let api_key = crate::auth::curseforge_api_key()?;
-            let mut request = client.get(format!("https://api.curseforge.com/v1/mods/{project_id}/files"))
+            let response = client.get(format!("https://api.curseforge.com/v1/mods/{project_id}/files"))
                 .header("x-api-key", api_key)
-                .query(&[("gameVersion", minecraft_version), ("pageSize", "50"), ("index", "0")]);
-            let loader_type = match loader.to_ascii_lowercase().as_str() {
-                "forge" => Some("1"),
-                "fabric" => Some("4"),
-                "quilt" => Some("5"),
-                "neoforge" => Some("6"),
-                _ => None,
-            };
-            if let Some(loader_type) = loader_type {
-                request = request.query(&[("modLoaderType", loader_type)]);
-            }
-            let response = request.send().await
+                .query(&[("pageSize", "50"), ("index", "0")])
+                .send().await
                 .map_err(|error| format!("CurseForge modpack update check failed: {error}"))?
                 .error_for_status()
                 .map_err(|error| format!("CurseForge modpack update check returned an error: {error}"))?;
@@ -89,11 +75,9 @@ pub async fn check_modpack_release(
                 .map_err(|error| format!("CurseForge returned invalid modpack files: {error}"))?;
             let files = payload.get("data").and_then(Value::as_array)
                 .ok_or_else(|| "CurseForge response is missing its file list".to_owned())?;
-            let latest = files.iter().find(|file| {
+            let latest = files.iter().find(|file|
                 file.get("releaseType").and_then(Value::as_u64) == Some(1)
-                    && file.get("gameVersions").and_then(Value::as_array)
-                        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(minecraft_version)))
-            });
+            );
             let Some(latest) = latest else {
                 return Ok(serde_json::json!({"available":false,"status":"No compatible release found"}));
             };
@@ -108,7 +92,9 @@ pub async fn check_modpack_release(
                 "version_id": version_id,
                 "version": version,
                 "published_at": latest.get("fileDate"),
-                "changelog": null
+                "changelog": null,
+                "minecraft_versions": latest.get("gameVersions"),
+                "mod_loader_type": latest.get("modLoader")
             }))
         }
         _ => Err(format!("unsupported modpack source provider: {provider}")),
