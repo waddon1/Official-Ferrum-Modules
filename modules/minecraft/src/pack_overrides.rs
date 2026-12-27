@@ -68,8 +68,8 @@ fn safe_relative(value: &str) -> Result<PathBuf, String> {
     let components: Vec<_> = path.components().collect();
     let first_name = components.first().and_then(|part| part.as_os_str().to_str());
     let reserved = first_name.is_some_and(|name| {
-        [" .ferrum", "versions", "libraries", "assets", "natives"]
-            .iter().any(|reserved| name.eq_ignore_ascii_case(reserved.trim()))
+        [REGISTRY_DIRECTORY, "versions", "libraries", "assets", "natives"]
+            .iter().any(|reserved| name.eq_ignore_ascii_case(reserved))
     }) || (components.len() == 1 && first_name.is_some_and(|name| {
         name.eq_ignore_ascii_case(crate::fme::MANIFEST_FILE)
             || name.eq_ignore_ascii_case(crate::fme::LOCK_FILE)
@@ -627,6 +627,9 @@ mod tests {
         assert!(validate_registry(&duplicate).is_err());
         assert!(safe_relative("../outside").is_err());
         assert!(safe_relative(".ferrum/pack-overrides.json").is_err());
+        for path in ["versions/1.21.1/client.jar", "libraries/com/example/lib.jar", "assets/indexes/1.21.json", "natives/libexample.so"] {
+            assert!(safe_relative(path).is_err(), "accepted protected runtime path: {path}");
+        }
         assert!(safe_relative(crate::fme::MANIFEST_FILE).is_err());
         assert!(safe_relative(crate::fme::LOCK_FILE).is_err());
         assert!(safe_relative("config/options.txt").is_ok());
