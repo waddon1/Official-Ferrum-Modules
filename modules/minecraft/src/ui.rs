@@ -330,6 +330,8 @@ mod tests {
             "minecraft.instances.native.launch",
             "minecraft.instances.native.stop",
             "minecraft.instances.native.status",
+            "minecraft.instances.native.modpack.update.check",
+            "minecraft.instances.native.modpack.update.apply",
         ] {
             assert!(library_text.contains(method), "native library must expose {method}");
         }
@@ -348,6 +350,8 @@ mod tests {
             "minecraft.instances.native.launch",
             "minecraft.instances.native.stop",
             "minecraft.instances.native.status",
+            "minecraft.instances.native.modpack.update.check",
+            "minecraft.instances.native.modpack.update.apply",
             "minecraft.modpacks.search_curseforge",
         ] {
             assert!(permitted.contains(method), "missing permission declaration for {method}");
@@ -355,6 +359,7 @@ mod tests {
         assert_eq!(refreshed_by("minecraft.instances.install.modrinth"), Some("native-instance-list"));
         assert_eq!(refreshed_by("minecraft.instances.install.curseforge"), Some("native-instance-list"));
         assert_eq!(refreshed_by("minecraft.instances.install.vanilla"), Some("native-instance-list"));
+        assert_eq!(refreshed_by("minecraft.instances.native.modpack.update.apply"), Some("native-instance-list"));
     }
 
     #[test]
