@@ -114,6 +114,7 @@ pub fn list(root: &Path, instance_name: &str, selected_type: &str) -> Result<Val
         }
         Ok(_) => {}
     }
+    let managed = managed_paths(&game_dir);
     let mut items = Vec::new();
     for entry in fs::read_dir(&directory).map_err(|e| format!("could not list {kind}: {e}"))? {
         let entry = entry.map_err(|e| e.to_string())?;
@@ -132,7 +133,8 @@ pub fn list(root: &Path, instance_name: &str, selected_type: &str) -> Result<Val
             "content_type": kind,
             "enabled": enabled,
             "is_directory": file_type.is_dir(),
-            "size": size
+            "size": size,
+            "managed": managed.contains(&relative)
         }));
     }
     items.sort_by(|a,b| a["file_name"].as_str().unwrap_or("").to_lowercase()
@@ -175,7 +177,12 @@ pub fn toggle(
     }
     fs::rename(&source, &destination).map_err(|e| format!("could not change content state: {e}"))?;
     let filename = destination.file_name().and_then(|value| value.to_str()).unwrap_or("");
-    Ok(json!({"updated":true,"enabled":enabled,"file_path":format!("{kind}/{filename}")}))
+    let new_relative = format!("{kind}/{filename}");
+    if let Err(error) = update_managed_path(&game_dir, relative_path, Some(&new_relative)) {
+        let _ = fs::rename(&destination, &source);
+        return Err(error);
+    }
+    Ok(json!({"updated":true,"enabled":enabled,"file_path":new_relative}))
 }
 
 fn ensure_tree_has_no_symlinks(path: &Path) -> Result<(), String> {
@@ -207,7 +214,8 @@ pub fn remove(
     } else {
         fs::remove_file(&target).map_err(|e| format!("could not remove content file: {e}"))?;
     }
-    Ok(json!({"removed":true,"file_path":relative_path,"content_type":kind}))
+    let registry_warning = update_managed_path(&game_dir, relative_path, None).err();
+    Ok(json!({"removed":true,"file_path":relative_path,"content_type":kind,"registry_warning":registry_warning}))
 }
 
 fn loader_from_metadata(metadata: &Value) -> Result<crate::fme::Loader, String> {
@@ -447,7 +455,7 @@ pub async fn install(
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(format!("could not inspect mod destination: {error}")),
             }
-            let provider_name = match entry.provider {
+            let provider_name = match &entry.provider {
                 crate::fme::Provider::Modrinth => "modrinth",
                 crate::fme::Provider::CurseForge => "curseforge",
                 crate::fme::Provider::Direct => "direct",
@@ -474,23 +482,26 @@ pub async fn install(
         let mut published_files = Vec::new();
         let mut published_registry = Vec::new();
         for (source, destination, registry_path, record) in publish {
-            if let Err(error) = fs::rename(&source, &destination) {
+            if let Err(error) = fs::hard_link(&source, &destination) {
                 for path in published_registry.iter().rev() { let _ = fs::remove_file(path); }
                 for path in published_files.iter().rev() { let _ = fs::remove_file(path); }
-                return Err(format!("could not publish mod file: {error}"));
+                return Err(format!("could not publish mod file without overwriting existing content: {error}"));
             }
             published_files.push(destination);
             let record_temp = staging.join(format!("{}.registry.tmp", published_registry.len()));
-            if let Err(error) = fs::write(&record_temp, serde_json::to_vec_pretty(&record).unwrap_or_default()) {
+            let record_bytes = serde_json::to_vec_pretty(&record)
+                .map_err(|error| format!("could not serialize content registry record: {error}"))?;
+            if let Err(error) = fs::write(&record_temp, record_bytes) {
                 for path in published_registry.iter().rev() { let _ = fs::remove_file(path); }
                 for path in published_files.iter().rev() { let _ = fs::remove_file(path); }
                 return Err(format!("could not stage native content registry record: {error}"));
             }
-            if let Err(error) = fs::rename(&record_temp, &registry_path) {
+            if let Err(error) = fs::hard_link(&record_temp, &registry_path) {
                 for path in published_registry.iter().rev() { let _ = fs::remove_file(path); }
                 for path in published_files.iter().rev() { let _ = fs::remove_file(path); }
                 return Err(format!("could not publish native content registry record: {error}"));
             }
+            let _ = fs::remove_file(record_temp);
             published_registry.push(registry_path);
         }
 
@@ -568,6 +579,24 @@ mod tests {
         assert!(safe_content_path(root, "mods", "mods/nested/evil.jar").is_err());
         assert!(safe_content_path(root, "mods", "mods\\evil.jar").is_err());
         assert!(safe_content_path(root, "unknown", "unknown/a.jar").is_err());
+    }
+
+    #[test]
+    fn native_manifest_uses_instance_loader_and_target() {
+        let metadata = json!({"mc_version":"1.20.1","loader":"fabric","loader_version":"0.15.11"});
+        let manifest = target_manifest(&metadata, Vec::new()).unwrap();
+        assert_eq!(manifest.minecraft.version, "1.20.1");
+        assert_eq!(manifest.minecraft.loader, crate::fme::Loader::Fabric);
+        assert_eq!(manifest.minecraft.loader_version.as_deref(), Some("0.15.11"));
+    }
+
+    #[test]
+    fn mod_destinations_require_a_single_jar_under_mods() {
+        assert!(validate_mod_destination("mods/sodium.jar").is_ok());
+        assert!(validate_mod_destination("mods/nested/sodium.jar").is_err());
+        assert!(validate_mod_destination("../mods/sodium.jar").is_err());
+        assert!(validate_mod_destination("resourcepacks/pack.zip").is_err());
+        assert!(validate_mod_destination("mods/not-a-mod.zip").is_err());
     }
 
     #[test]
