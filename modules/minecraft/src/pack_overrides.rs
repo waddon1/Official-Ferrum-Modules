@@ -234,6 +234,13 @@ fn collect_tree(source: &Path, relative: &Path, files: &mut Vec<(PathBuf, PathBu
     Ok(())
 }
 
+fn normalized_path_key(value: &str) -> String {
+    #[cfg(target_os = "windows")]
+    { value.to_ascii_lowercase() }
+    #[cfg(not(target_os = "windows"))]
+    { value.to_owned() }
+}
+
 fn managed_fme_paths(game_dir: &Path) -> Result<HashSet<String>, String> {
     let path = game_dir.join(crate::fme::LOCK_FILE);
     let metadata = fs::symlink_metadata(&path)
@@ -248,7 +255,7 @@ fn managed_fme_paths(game_dir: &Path) -> Result<HashSet<String>, String> {
             .map(|issue| format!("{}: {}", issue.field, issue.message))
             .collect::<Vec<_>>().join("; "))
     })?;
-    Ok(lock.entries.into_iter().map(|entry| entry.path).collect())
+    Ok(lock.entries.into_iter().map(|entry| normalized_path_key(&entry.path)).collect())
 }
 
 /// Copy supported client overrides from a normalized imported pack project and
@@ -303,7 +310,7 @@ pub fn copy_from_project(source: &Path, game_dir: &Path) -> Result<(), String> {
         }
         // Provider-managed files have already been installed from the verified
         // lockfile. Do not let a bundled override overwrite the selected version.
-        if managed_paths.contains(&relative_text) {
+        if managed_paths.contains(&normalized_path_key(&relative_text)) {
             continue;
         }
         let (source_size, source_hash) = digest_file(&source_file)?;
@@ -333,6 +340,38 @@ pub fn copy_from_project(source: &Path, game_dir: &Path) -> Result<(), String> {
         });
     }
     write_registry(game_dir, &registry)
+}
+
+/// Find candidate destinations that are still byte-identical to a file recorded
+/// in the current pack override registry. The update transaction may safely
+/// replace these tracked files when a new provider lock takes ownership.
+pub fn unchanged_override_paths(
+    game_dir: &Path,
+    candidates: &BTreeSet<String>,
+) -> Result<HashSet<String>, String> {
+    let candidate_keys: HashSet<String> = candidates.iter()
+        .map(|value| normalized_path_key(value))
+        .collect();
+    let registry = read_registry(game_dir)?;
+    let mut unchanged = HashSet::new();
+    for entry in registry.entries {
+        let key = normalized_path_key(&entry.path);
+        if !candidate_keys.contains(&key) { continue; }
+        let relative = safe_relative(&entry.path)?;
+        let path = game_dir.join(relative);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => continue,
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("could not inspect tracked pack override {}: {error}", entry.path)),
+        };
+        if metadata.len() != entry.size { continue; }
+        let (size, digest) = digest_file(&path)?;
+        if size == entry.size && digest.eq_ignore_ascii_case(&entry.sha256) {
+            unchanged.insert(key);
+        }
+    }
+    Ok(unchanged)
 }
 
 fn verify_staged_entry(staging_game_dir: &Path, entry: &OverrideEntry) -> Result<PathBuf, String> {
@@ -373,6 +412,7 @@ pub fn reconcile_update(
         .map(|entry| (entry.path.clone(), entry)).collect();
     let next_map: BTreeMap<String, OverrideEntry> = next.entries.into_iter()
         .map(|entry| (entry.path.clone(), entry)).collect();
+    let next_provider_paths = managed_fme_paths(staging_game_dir)?;
     let paths: BTreeSet<String> = previous_map.keys().chain(next_map.keys()).cloned().collect();
 
     let mut installed = 0usize;
@@ -386,6 +426,17 @@ pub fn reconcile_update(
         let old = previous_map.get(&path_text);
         let new = next_map.get(&path_text);
         let destination = game_dir.join(&relative);
+        if next_provider_paths.contains(&normalized_path_key(&path_text)) {
+            let provider_file = fs::symlink_metadata(&destination)
+                .map_err(|error| format!("new provider-managed file {path_text} is unavailable after installation: {error}"))?;
+            if provider_file.file_type().is_symlink() || !provider_file.is_file() {
+                return Err(format!("new provider-managed destination {path_text} is not a regular file"));
+            }
+            // The FME lock now owns this destination. Never remove it as an
+            // obsolete local override, even when its bytes match the old pack.
+            preserved += 1;
+            continue;
+        }
         let destination_metadata = match fs::symlink_metadata(&destination) {
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() || !metadata.is_file() {
