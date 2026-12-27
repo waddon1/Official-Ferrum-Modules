@@ -221,7 +221,7 @@ fn publish_update_transaction(
     next_lock: &crate::fme::Lockfile,
     next_manifest: &[u8],
     next_metadata: &[u8],
-) -> Result<(), String> {
+) -> Result<Value, String> {
     let nonce = UPDATE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let backup_root = instance_path.join(format!(".ferrum-pack-update-backup-{}-{nonce}", std::process::id()));
     fs::create_dir(&backup_root).map_err(|error| format!("could not create modpack update backup: {error}"))?;
@@ -229,6 +229,7 @@ fn publish_update_transaction(
     let new_paths: BTreeSet<String> = next_lock.entries.iter().map(|entry| entry.path.clone()).collect();
     let mut backed_up = Vec::<(PathBuf, PathBuf)>::new();
     let mut published = Vec::<PathBuf>::new();
+    let mut override_summary = Value::Null;
 
     let operation = (|| -> Result<(), String> {
         for entry in &next_lock.entries {
@@ -292,6 +293,10 @@ fn publish_update_transaction(
             backed_up.push((backup, destination));
         }
 
+        override_summary = crate::pack_overrides::reconcile_update(
+            game_dir, staging_game_dir, &backup_root, &mut backed_up, &mut published,
+        )?;
+
         for (filename, staged_bytes) in [
             (crate::fme::MANIFEST_FILE, Some(next_manifest)),
             (crate::fme::LOCK_FILE, None),
@@ -347,7 +352,7 @@ fn publish_update_transaction(
     }
     fs::remove_dir_all(&backup_root)
         .map_err(|error| format!("modpack update committed but backup cleanup failed: {error}"))?;
-    Ok(())
+    Ok(override_summary)
 }
 
 pub async fn apply(
@@ -418,7 +423,7 @@ pub async fn apply(
         let metadata_bytes = serde_json::to_vec_pretty(&metadata)
             .map_err(|error| format!("could not serialize updated instance metadata: {error}"))?;
 
-        publish_update_transaction(
+        let override_summary = publish_update_transaction(
             &instance_path,
             &game_dir,
             &staging_instance,
@@ -438,7 +443,8 @@ pub async fn apply(
             "version":candidate.get("version").and_then(Value::as_str).unwrap_or(selected_version_id),
             "managed_files_before":previous_lock.entries.len(),
             "managed_files_after":next_lock.entries.len(),
-            "preserved_unmanaged_files":true
+            "preserved_unmanaged_files":true,
+            "pack_overrides":override_summary
         }))
     })();
     let _ = fs::remove_dir_all(&staging_instance_path(root, &temp_name));
