@@ -435,6 +435,16 @@ fn safe_relative_path(value: &str) -> bool {
     {
         return false;
     }
+    let mut components = value.split('/');
+    let first = components.next().unwrap_or_default();
+    if first.eq_ignore_ascii_case(".ferrum") {
+        return false;
+    }
+    if components.next().is_none()
+        && (first.eq_ignore_ascii_case(MANIFEST_FILE) || first.eq_ignore_ascii_case(LOCK_FILE))
+    {
+        return false;
+    }
     let path = Path::new(value);
     path.is_relative()
         && path.components().all(|component| matches!(component, Component::Normal(_)))
@@ -559,7 +569,17 @@ path = "mods/sodium.jar"
 
     #[test]
     fn rejects_non_portable_destination_paths() {
-        for path in ["/rooted.jar", "C:/outside.jar", "mods//bad.jar", "mods/", "mods/./test.jar", "mods/../test.jar"] {
+        for path in [
+            "/rooted.jar",
+            "C:/outside.jar",
+            "mods//bad.jar",
+            "mods/",
+            "mods/./test.jar",
+            "mods/../test.jar",
+            ".ferrum/pack-overrides.json",
+            "ferrum-modpack.toml",
+            "ferrum-modpack.lock",
+        ] {
             assert!(!safe_relative_path(path), "accepted unsafe path: {path}");
         }
     }
