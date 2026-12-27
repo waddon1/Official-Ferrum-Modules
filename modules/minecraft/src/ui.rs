@@ -257,8 +257,6 @@ mod tests {
             "minecraft.instances.native.content.updates.check",
             "minecraft.instances.native.content.update",
             "minecraft.instances.native.content.pin",
-            "minecraft.instances.native.modpack.update.check",
-            "minecraft.instances.native.modpack.update.apply",
         ] {
             assert!(manager_text.contains(method), "native content manager must expose {method}");
             assert!(permitted.contains(method), "Core must permit {method}");
@@ -266,8 +264,6 @@ mod tests {
         assert!(!manager_text.contains("minecraft.theseus."),
             "native content manager must not call Theseus");
         for node_id in [
-            "native-pack-update-instance-name", "native-pack-update-check",
-            "native-pack-update-results",
             "native-content-instance-name", "native-content-check-updates",
             "native-content-update-results", "native-content-list-mods",
             "native-content-mod-list", "native-content-search-modrinth",
@@ -321,6 +317,13 @@ mod tests {
         let library = screens.iter().find(|screen| screen["id"] == "native-instances")
             .expect("native instance library screen");
         let library_text = library.to_string();
+        for node_id in [
+            "native-pack-update-instance-name",
+            "native-pack-update-check",
+            "native-pack-update-results",
+        ] {
+            assert!(library_text.contains(node_id), "native instance library must include {node_id}");
+        }
         for method in [
             "minecraft.instances.native.list",
             "minecraft.instances.native.inspect",
