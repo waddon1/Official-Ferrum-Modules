@@ -123,11 +123,13 @@ fn default_memory_mb(root: &Path) -> u32 {
 
 fn read_launch_settings(metadata: &Value, root: &Path) -> Value {
     let launch = metadata.get("launch").and_then(Value::as_object);
+    let memory_mb = launch.and_then(|value| value.get("memory_mb")).and_then(Value::as_u64)
+        .filter(|value| (512..=32768).contains(value)).unwrap_or(default_memory_mb(root) as u64);
+    let min_memory_mb = launch.and_then(|value| value.get("min_memory_mb")).and_then(Value::as_u64)
+        .filter(|value| (512..=memory_mb).contains(value)).unwrap_or(512);
     json!({
-        "memory_mb": launch.and_then(|value| value.get("memory_mb")).and_then(Value::as_u64)
-            .filter(|value| (512..=32768).contains(value)).unwrap_or(default_memory_mb(root)),
-        "min_memory_mb": launch.and_then(|value| value.get("min_memory_mb")).and_then(Value::as_u64)
-            .filter(|value| (512..=32768).contains(value)).unwrap_or(512),
+        "memory_mb": memory_mb,
+        "min_memory_mb": min_memory_mb,
         "java_path": launch.and_then(|value| value.get("java_path")).and_then(Value::as_str).unwrap_or(""),
         "jvm_args": launch.and_then(|value| value.get("jvm_args")).and_then(Value::as_str).unwrap_or(""),
         "game_args": launch.and_then(|value| value.get("game_args")).and_then(Value::as_str).unwrap_or("")
