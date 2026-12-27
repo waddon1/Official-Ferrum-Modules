@@ -856,6 +856,14 @@
         "network_access",
         "use_stored_credentials"
       ]
+    },
+    {
+      "method": "minecraft.instances.install.mrpack",
+      "permissions": [
+        "read_module_data",
+        "write_module_data",
+        "network_access"
+      ]
     }
   ]
 }
