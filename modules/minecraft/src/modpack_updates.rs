@@ -627,7 +627,7 @@ mod tests {
             b"new manifest", br#"{"name":"Pack","pack_version":"2"}"#
         ).unwrap_err();
 
-        assert!(error.contains("unmanaged file"));
+        assert!(error.contains("unmanaged or locally modified file"));
         assert_eq!(fs::read(game.join("mods/replace.jar")).unwrap(), b"old managed mod");
         assert_eq!(fs::read(game.join("mods/user.jar")).unwrap(), b"user-owned mod");
         assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"old manifest");
