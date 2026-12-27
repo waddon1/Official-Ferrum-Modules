@@ -88,6 +88,12 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
         {"type":"action","id":"native-instance-process-status","label":"Check running games","action":{"method":"minecraft.instances.native.status","params":{}}},
         {"type":"status","id":"native-instance-process-status-result","key":"native-instance-process-status"},
         {"type":"data_list","id":"native-instance-results","key":"native-instance-list","collection":"instances","primary_field":"name","subtitle_field":"pack_name","secondary_fields":["pack_version","mc_version","loader","loader_version","source_provider"],"row_actions":[{"label":"Play","action":{"method":"minecraft.instances.native.launch","params":{"instance_name":{"$item":"directory_name"}}}},{"label":"Stop","action":{"method":"minecraft.instances.native.stop","params":{"instance_name":{"$item":"directory_name"}}}},{"label":"Inspect","action":{"method":"minecraft.instances.native.inspect","params":{"name":{"$item":"directory_name"}}}}],"refresh_action":{"method":"minecraft.instances.native.list","params":{}}},
+        {"type":"group","id":"native-pack-update","label":"Modpack updates","children":[
+            input("native-pack-update-instance-name","Instance name","Exact native instance name"),
+            {"type":"action","id":"native-pack-update-check","label":"Check for modpack update","action":{"method":"minecraft.instances.native.modpack.update.check","params":{"instance_name":{"$input":"native-pack-update-instance-name"}}}},
+            {"type":"status","id":"native-pack-update-check-status","key":"native-pack-update-check"},
+            {"type":"data_list","id":"native-pack-update-results","key":"native-pack-update-check","collection":"updates","primary_field":"latest_version","subtitle_field":"current_version_id","secondary_fields":["provider","project_id","latest_version_id","minecraft_version","loader","managed_file_count"],"row_action_label":"Apply update","row_action":{"method":"minecraft.instances.native.modpack.update.apply","params":{"instance_name":{"$item":"instance_name"},"version_id":{"$item":"latest_version_id"}}}}
+        ]},
         {"type":"text_input","id":"native-instance-source-name","label":"Existing instance name","placeholder":"Exact instance name"},
         {"type":"text_input","id":"native-instance-new-name","label":"New instance name","placeholder":"New name"},
         {"type":"action","id":"native-instance-rename","label":"Rename instance","action":{"method":"minecraft.instances.native.rename","params":{"old_name":{"$input":"native-instance-source-name"},"new_name":{"$input":"native-instance-new-name"}}}},
@@ -198,6 +204,7 @@ pub fn refreshed_by(method: &str) -> Option<&'static str> {
         | "minecraft.instances.native.content.toggle" => Some("native-content-list-mods"),
         "minecraft.instances.native.content.update" => Some("native-content-check-updates"),
         "minecraft.instances.native.content.pin" => Some("native-content-list-mods"),
+        "minecraft.instances.native.modpack.update.apply" => Some("native-instance-list"),
         "minecraft.theseus.modpacks.install" | "minecraft.theseus.instances.modpack.apply_update"
         | "minecraft.theseus.instances.rename" | "minecraft.theseus.instances.remove"
         | "minecraft.theseus.instances.duplicate" => Some("refresh-instances"),
@@ -250,6 +257,8 @@ mod tests {
             "minecraft.instances.native.content.updates.check",
             "minecraft.instances.native.content.update",
             "minecraft.instances.native.content.pin",
+            "minecraft.instances.native.modpack.update.check",
+            "minecraft.instances.native.modpack.update.apply",
         ] {
             assert!(manager_text.contains(method), "native content manager must expose {method}");
             assert!(permitted.contains(method), "Core must permit {method}");
@@ -257,6 +266,8 @@ mod tests {
         assert!(!manager_text.contains("minecraft.theseus."),
             "native content manager must not call Theseus");
         for node_id in [
+            "native-pack-update-instance-name", "native-pack-update-check",
+            "native-pack-update-results",
             "native-content-instance-name", "native-content-check-updates",
             "native-content-update-results", "native-content-list-mods",
             "native-content-mod-list", "native-content-search-modrinth",
