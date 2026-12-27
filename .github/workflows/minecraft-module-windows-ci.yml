@@ -1,0 +1,127 @@
+name: Minecraft module Windows CI
+
+on:
+  push:
+    branches: [Minecraft-Module]
+    paths:
+      - "modules/minecraft/**"
+      - ".github/workflows/minecraft-module-windows-ci.yml"
+  pull_request:
+    paths:
+      - "modules/minecraft/**"
+      - ".github/workflows/minecraft-module-windows-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: minecraft-module-windows-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  minecraft-module-windows:
+    name: Test and build Minecraft module + FME (Windows x86_64)
+    runs-on: windows-latest
+    steps:
+      - name: Check out source (SHA-256 Git repository)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init --object-format=sha256
+          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          AUTH="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+          git -c http.extraheader="AUTHORIZATION: basic $AUTH" fetch --no-tags --depth=1 origin "$GITHUB_REF"
+          git checkout --detach FETCH_HEAD
+          CHECKED_OUT_SHA="$(git rev-parse HEAD)"
+          if [[ "$CHECKED_OUT_SHA" != "$GITHUB_SHA" ]]; then
+            echo "The ref moved while this CI run was queued; refusing to build a different commit." >&2
+            echo "Event SHA: $GITHUB_SHA; checked-out SHA: $CHECKED_OUT_SHA" >&2
+            exit 1
+          fi
+
+      - name: Read and validate module version
+        id: module-version
+        shell: bash
+        run: |
+          VERSION="$(python -c 'import tomllib; print(tomllib.load(open("modules/minecraft/Cargo.toml", "rb"))["package"]["version"])')"
+          MANIFEST_VERSION="$(python -c 'import json; print(json.load(open("modules/minecraft/module.json"))["version"])')"
+          if [[ "$VERSION" != "$MANIFEST_VERSION" ]]; then
+            echo "Cargo.toml version ($VERSION) does not match module.json version ($MANIFEST_VERSION)." >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            modules/minecraft -> target
+
+      - name: Run all module and FME tests
+        shell: bash
+        env:
+          FERRUM_MSA_CLIENT_ID: ${{ vars.FERRUM_MSA_CLIENT_ID }}
+        run: cargo test --manifest-path modules/minecraft/Cargo.toml --all-targets --timings
+
+      - name: Build every Minecraft module binary
+        shell: bash
+        env:
+          FERRUM_MSA_CLIENT_ID: ${{ vars.FERRUM_MSA_CLIENT_ID }}
+        run: cargo build --release --manifest-path modules/minecraft/Cargo.toml --bins --timings
+
+      - name: Stage verified module build artifact
+        shell: bash
+        env:
+          MODULE_VERSION: ${{ steps.module-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/minecraft-module-artifact"
+          mkdir -p "$STAGE"
+          install -m 0755 modules/minecraft/target/release/ferrum-minecraft-module.exe "$STAGE/ferrum-minecraft-module.exe"
+          install -m 0755 modules/minecraft/target/release/fme.exe "$STAGE/fme.exe"
+          python - "$STAGE" "$MODULE_VERSION" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import sys
+
+          stage = pathlib.Path(sys.argv[1])
+          files = ("ferrum-minecraft-module.exe", "fme.exe")
+          checksums = {
+              name: hashlib.sha256((stage / name).read_bytes()).hexdigest()
+              for name in files
+          }
+          info = {
+              "schema_version": 1,
+              "artifact_kind": "minecraft-module",
+              "version": sys.argv[2],
+              "target": "windows-x86_64",
+              "commit_sha": os.environ["GITHUB_SHA"],
+              "workflow_run_id": int(os.environ["GITHUB_RUN_ID"]),
+              "files": checksums,
+          }
+          (stage / "build-info.json").write_text(json.dumps(info, indent=2) + "\n")
+          PY
+
+      - name: Upload verified Minecraft module and FME binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferrum-minecraft-module-${{ steps.module-version.outputs.version }}-windows-x86_64
+          path: ${{ runner.temp }}/minecraft-module-artifact/*
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Upload Cargo timing report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: minecraft-module-windows-cargo-timings-${{ github.run_id }}
+          path: modules/minecraft/target/cargo-timings/
+          if-no-files-found: ignore
+          retention-days: 14
