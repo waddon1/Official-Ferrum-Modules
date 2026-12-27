@@ -459,14 +459,13 @@ pub async fn install(
         let mods_dir = game_dir.join("mods");
         ensure_real_directory(&mods_dir, "mods directory")?;
         let registry = registry_directory(&game_dir)?;
-        let existing_records = read_managed_records(&game_dir)?;
-        let existing_by_identity: HashMap<String, Value> = existing_records.iter().map(|record| {
+        let existing_by_identity: HashMap<String, Value> = records.iter().map(|record| {
             let identity = format!("{}:{}", record["provider"].as_str().unwrap_or(""), record["project_id"].as_str().unwrap_or(""));
             (identity, record.clone())
         }).collect();
         let requested_identity = format!("{provider}:{project_id}");
         let mut reused_dependencies = 0usize;
-        let mut publish = Vec::new();
+        let mut publish: Vec<(Option<PathBuf>, PathBuf, PathBuf, Value)> = Vec::new();
 
         for entry in &lock.entries {
             let (_, filename) = validate_mod_destination(&entry.path)?;
@@ -490,38 +489,62 @@ pub async fn install(
             }
 
             let source = staging.join(&entry.path);
-            let source_meta = fs::symlink_metadata(&source)
-                .map_err(|error| format!("staged mod is missing: {error}"))?;
-            if source_meta.file_type().is_symlink() || !source_meta.is_file() || source_meta.len() != entry.size {
-                return Err(format!("staged mod failed final file validation: {}", entry.path));
-            }
-            if !sha256_file(&source)?.eq_ignore_ascii_case(&entry.sha256) {
-                return Err(format!("staged mod failed SHA-256 validation: {}", entry.path));
-            }
             let destination = game_dir.join(&entry.path);
-            match fs::symlink_metadata(&destination) {
-                Ok(_) => return Err(format!("refusing to overwrite existing or unmanaged file: {}", entry.path)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("could not inspect mod destination: {error}")),
-            }
+            let reused_fme_file = existing_fme_lock.as_ref().is_some_and(|existing_lock|
+                existing_lock.entries.iter().any(|locked|
+                    locked.provider == entry.provider
+                        && locked.project_id == entry.project_id
+                        && locked.version_id == entry.version_id
+                        && locked.path == entry.path
+                        && locked.size == entry.size
+                        && locked.sha256.eq_ignore_ascii_case(&entry.sha256)
+                )
+            );
+            let source_to_publish = if reused_fme_file {
+                let meta = fs::symlink_metadata(&destination)
+                    .map_err(|error| format!("FME-locked dependency {} is missing: {error}", entry.path))?;
+                if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != entry.size
+                    || !sha256_file(&destination)?.eq_ignore_ascii_case(&entry.sha256) {
+                    return Err(format!("FME-locked dependency {} failed integrity verification", entry.path));
+                }
+                reused_dependencies += 1;
+                None
+            } else {
+                let source_meta = fs::symlink_metadata(&source)
+                    .map_err(|error| format!("staged mod is missing: {error}"))?;
+                if source_meta.file_type().is_symlink() || !source_meta.is_file() || source_meta.len() != entry.size {
+                    return Err(format!("staged mod failed final file validation: {}", entry.path));
+                }
+                if !sha256_file(&source)?.eq_ignore_ascii_case(&entry.sha256) {
+                    return Err(format!("staged mod failed SHA-256 validation: {}", entry.path));
+                }
+                match fs::symlink_metadata(&destination) {
+                    Ok(_) => return Err(format!("refusing to overwrite existing or unmanaged file: {}", entry.path)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(format!("could not inspect mod destination: {error}")),
+                }
+                Some(source)
+            };
             let registry_path = registry.join(format!("{provider_name}-{}.json", entry.project_id));
             match fs::symlink_metadata(&registry_path) {
                 Ok(_) => return Err(format!("project {} already has a registry entry", entry.project_id)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(format!("could not inspect content registry: {error}")),
             }
-            publish.push((source, destination, registry_path, registry_value(entry)));
+            publish.push((source_to_publish, destination, registry_path, registry_value(entry)));
         }
 
         let mut published_files = Vec::new();
         let mut published_registry = Vec::new();
         for (source, destination, registry_path, record) in &publish {
-            if let Err(error) = fs::hard_link(source, destination) {
-                for path in published_registry.iter().rev() { let _ = fs::remove_file(path); }
-                for path in published_files.iter().rev() { let _ = fs::remove_file(path); }
-                return Err(format!("could not publish mod file without overwriting existing content: {error}"));
+            if let Some(source) = source {
+                if let Err(error) = fs::hard_link(source, destination) {
+                    for path in published_registry.iter().rev() { let _ = fs::remove_file(path); }
+                    for path in published_files.iter().rev() { let _ = fs::remove_file(path); }
+                    return Err(format!("could not publish mod file without overwriting existing content: {error}"));
+                }
+                published_files.push(destination.clone());
             }
-            published_files.push(destination.clone());
             let record_temp = staging.join(format!("{}.registry.tmp", published_registry.len()));
             let record_bytes = serde_json::to_vec_pretty(record)
                 .map_err(|error| format!("could not serialize content registry record: {error}"))?;
@@ -546,7 +569,7 @@ pub async fn install(
             "project_id":project_id,
             "version_id":version_id,
             "version":selected_label,
-            "installed_files":publish.len(),
+            "installed_files":published_files.len(),
             "reused_dependencies":reused_dependencies,
             "files":publish.iter().map(|(_, destination, _, _)| destination.strip_prefix(&game_dir).unwrap_or(destination).to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "dependencies_included":lock.entries.len().saturating_sub(1)
