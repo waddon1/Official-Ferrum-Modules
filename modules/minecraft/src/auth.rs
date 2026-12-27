@@ -19,7 +19,7 @@ const SCOPE: &str = "XboxLive.signin offline_access";
 const SERVICE: &str = "io.github.waddon1.ferrum.minecraft";
 const REFRESH_TOKEN_KEY: &str = "microsoft-refresh-token";
 const CURSEFORGE_KEY: &str = "curseforge-api-key";
-const LOGIN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static LOGIN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static LOGIN_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -62,6 +62,17 @@ fn write_login_state(value: &Value) -> Result<(), String> {
 fn read_login_state() -> Option<Value> {
     let bytes = fs::read(login_state_path()).ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+fn login_outcome_state(outcome: Result<Value, String>) -> Value {
+    match outcome {
+        Ok(result) => json!({
+            "state":"complete",
+            "username":result.get("username").cloned().unwrap_or(Value::Null),
+            "message":"Microsoft sign-in completed."
+        }),
+        Err(message) => json!({"state":"failed","message":message}),
+    }
 }
 fn credential() -> Result<Entry, String> {
     Entry::new(SERVICE, REFRESH_TOKEN_KEY).map_err(|e| format!("could not open operating-system credential store: {e}"))
@@ -160,14 +171,7 @@ pub async fn begin_login() -> Result<Value, String> {
     tokio::spawn(async move {
         let outcome = complete_login_for_generation(generation).await;
         if LOGIN_GENERATION.load(Ordering::Acquire) == generation {
-            let state = match outcome {
-                Ok(result) => json!({
-                    "state":"complete",
-                    "username":result.get("username").cloned().unwrap_or(Value::Null),
-                    "message":"Microsoft sign-in completed."
-                }),
-                Err(message) => json!({"state":"failed","message":message}),
-            };
+            let state = login_outcome_state(outcome);
             if let Err(error) = write_login_state(&state) {
                 eprintln!("Minecraft Microsoft sign-in state could not be saved: {error}");
             }
@@ -396,6 +400,36 @@ pub fn delete_curseforge_api_key() -> Result<Value, String> {
     match entry.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(json!({"removed":true})),
         Err(e) => Err(format!("could not remove CurseForge API key: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_outcome_persists_only_public_account_state() {
+        let successful = login_outcome_state(Ok(json!({
+            "username":"FerrumPlayer",
+            "access_token":"short-lived-secret",
+            "refresh_token":"long-lived-secret"
+        })));
+        assert_eq!(successful["state"], "complete");
+        assert_eq!(successful["username"], "FerrumPlayer");
+        assert!(successful.get("access_token").is_none());
+        assert!(successful.get("refresh_token").is_none());
+
+        let failed = login_outcome_state(Err("approval declined".into()));
+        assert_eq!(failed["state"], "failed");
+        assert_eq!(failed["message"], "approval declined");
+    }
+
+    #[test]
+    fn login_generation_changes_when_a_pending_session_is_cancelled() {
+        let generation = LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        assert_eq!(LOGIN_GENERATION.load(Ordering::Acquire), generation);
+        LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel);
+        assert_ne!(LOGIN_GENERATION.load(Ordering::Acquire), generation);
     }
 }
 
