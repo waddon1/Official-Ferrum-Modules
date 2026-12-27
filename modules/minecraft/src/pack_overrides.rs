@@ -508,6 +508,49 @@ mod tests {
     }
 
     #[test]
+    fn pack_import_flattens_client_overrides_and_records_verified_files() {
+        let root = temp("import");
+        let project = root.join("project");
+        let game = root.join("game");
+        fs::create_dir_all(project.join("client-overrides/config")).unwrap();
+        fs::create_dir_all(project.join("server-overrides")).unwrap();
+        fs::create_dir_all(&game).unwrap();
+        fs::write(project.join("client-overrides/config/options.txt"), b"pack options").unwrap();
+        fs::write(project.join("server-overrides/server.properties"), b"server only").unwrap();
+        fs::write(project.join("pack.toml"), b"manifest").unwrap();
+
+        copy_from_project(&project, &game).unwrap();
+
+        assert_eq!(fs::read(game.join("config/options.txt")).unwrap(), b"pack options");
+        assert!(!game.join("server.properties").exists());
+        assert!(!game.join("server-overrides").exists());
+        let registry = read_registry(&game).unwrap();
+        assert_eq!(registry.entries.len(), 1);
+        assert_eq!(registry.entries[0].path, "config/options.txt");
+        assert_eq!(registry.entries[0].size, b"pack options".len() as u64);
+        assert_eq!(registry.entries[0].sha256, entry("config/options.txt", b"pack options").sha256);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn pack_import_rejects_symlinked_client_override_tree() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let root = temp("import-symlink");
+            let project = root.join("project");
+            let game = root.join("game");
+            fs::create_dir_all(&project).unwrap();
+            fs::create_dir_all(&game).unwrap();
+            fs::write(root.join("outside.txt"), b"outside").unwrap();
+            symlink(root.join("outside.txt"), project.join("evil.txt")).unwrap();
+            assert!(copy_from_project(&project, &game).is_err());
+            assert!(!game.join("evil.txt").exists());
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
+    #[test]
     fn update_replaces_unchanged_files_and_removes_obsolete_overrides() {
         let root = temp("replace");
         let game = root.join("game");
