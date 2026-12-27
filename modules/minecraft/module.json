@@ -914,6 +914,19 @@
         "network_access",
         "use_stored_credentials"
       ]
+    },
+    {
+      "method": "minecraft.instances.native.settings.get",
+      "permissions": [
+        "read_module_data"
+      ]
+    },
+    {
+      "method": "minecraft.instances.native.settings.update",
+      "permissions": [
+        "read_module_data",
+        "write_module_data"
+      ]
     }
   ]
 }
