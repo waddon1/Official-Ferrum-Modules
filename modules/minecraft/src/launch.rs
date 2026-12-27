@@ -1007,6 +1007,37 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn recovered_process_status_and_stop_work_without_child_handle() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("ferrum-process-recovery-{}-{nonce}", std::process::id()));
+        let game_directory = root.join("Pack").join(".minecraft");
+        fs::create_dir_all(&game_directory).unwrap();
+        let sleep = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .map(|directory| directory.join("sleep"))
+            .find(|path| path.is_file())
+            .expect("Linux CI provides the sleep utility")
+            .canonicalize().unwrap();
+        let child = StdCommand::new(&sleep).arg("30").current_dir(&game_directory)
+            .spawn().expect("could not start test process");
+        let pid = child.id();
+        let record = make_process_record("Pack", pid, &sleep, &game_directory).unwrap();
+        drop(child); // Simulate losing the process handle when the module restarts.
+        write_process_records(&root, &[record]).unwrap();
+
+        let state = status(&root, Some("Pack")).unwrap();
+        assert_eq!(state["running"].as_array().unwrap().len(), 1);
+        assert_eq!(state["running"][0]["recovered"], true);
+        assert_eq!(state["running"][0]["pid"], pid);
+
+        let stopped = stop(&root, "Pack").await.unwrap();
+        assert_eq!(stopped["stopped"], true);
+        assert_eq!(stopped["running"], false);
+        assert!(read_process_records(&root).unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn process_identity_rejects_a_recycled_or_mismatched_pid() {
         let executable = std::env::current_exe().unwrap().canonicalize().unwrap();
