@@ -88,6 +88,18 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
         {"type":"action","id":"native-instance-process-status","label":"Check running games","action":{"method":"minecraft.instances.native.status","params":{}}},
         {"type":"status","id":"native-instance-process-status-result","key":"native-instance-process-status"},
         {"type":"data_list","id":"native-instance-results","key":"native-instance-list","collection":"instances","primary_field":"name","subtitle_field":"pack_name","secondary_fields":["pack_version","mc_version","loader","loader_version","source_provider"],"row_actions":[{"label":"Play","action":{"method":"minecraft.instances.native.launch","params":{"instance_name":{"$item":"directory_name"}}}},{"label":"Stop","action":{"method":"minecraft.instances.native.stop","params":{"instance_name":{"$item":"directory_name"}}}},{"label":"Inspect","action":{"method":"minecraft.instances.native.inspect","params":{"name":{"$item":"directory_name"}}}}],"refresh_action":{"method":"minecraft.instances.native.list","params":{}}},
+        {"type":"group","id":"native-instance-launch-settings","label":"Instance launch settings","children":[
+            input("native-instance-settings-name","Instance name","Exact instance directory name"),
+            {"type":"action","id":"native-instance-settings-load","label":"Load launch settings","action":{"method":"minecraft.instances.native.settings.get","params":{"name":{"$input":"native-instance-settings-name"}}}},
+            {"type":"status","id":"native-instance-settings-load-status","key":"native-instance-settings-load"},
+            input("native-instance-memory-mb","Maximum memory (MB)","Blank keeps current value"),
+            input("native-instance-min-memory-mb","Initial memory (MB)","Blank keeps current value; maximum 8192"),
+            input("native-instance-java-path","Java executable path","Blank uses Ferrum-managed Java"),
+            input("native-instance-jvm-args","Additional JVM arguments","Optional; blank clears custom arguments"),
+            input("native-instance-game-args","Additional game arguments","Optional; blank clears custom arguments"),
+            {"type":"action","id":"native-instance-settings-save","label":"Save instance launch settings","action":{"method":"minecraft.instances.native.settings.update","params":{"name":{"$input":"native-instance-settings-name"},"memory_mb":{"$input":"native-instance-memory-mb"},"min_memory_mb":{"$input":"native-instance-min-memory-mb"},"java_path":{"$input":"native-instance-java-path"},"jvm_args":{"$input":"native-instance-jvm-args"},"game_args":{"$input":"native-instance-game-args"}}}},
+            {"type":"status","id":"native-instance-settings-save-status","key":"native-instance-settings-save"}
+        ]},
         {"type":"group","id":"native-pack-update","label":"Modpack updates","children":[
             input("native-pack-update-instance-name","Instance name","Exact native instance name"),
             {"type":"action","id":"native-pack-update-check","label":"Check for modpack update","action":{"method":"minecraft.instances.native.modpack.update.check","params":{"instance_name":{"$input":"native-pack-update-instance-name"}}}},
@@ -321,6 +333,9 @@ mod tests {
             "native-pack-update-instance-name",
             "native-pack-update-check",
             "native-pack-update-results",
+            "native-instance-settings-name",
+            "native-instance-settings-load",
+            "native-instance-settings-save",
         ] {
             assert!(library_text.contains(node_id), "native instance library must include {node_id}");
         }
@@ -335,6 +350,8 @@ mod tests {
             "minecraft.instances.native.status",
             "minecraft.instances.native.modpack.update.check",
             "minecraft.instances.native.modpack.update.apply",
+            "minecraft.instances.native.settings.get",
+            "minecraft.instances.native.settings.update",
         ] {
             assert!(library_text.contains(method), "native library must expose {method}");
         }
@@ -355,6 +372,8 @@ mod tests {
             "minecraft.instances.native.status",
             "minecraft.instances.native.modpack.update.check",
             "minecraft.instances.native.modpack.update.apply",
+            "minecraft.instances.native.settings.get",
+            "minecraft.instances.native.settings.update",
             "minecraft.modpacks.search_curseforge",
         ] {
             assert!(permitted.contains(method), "missing permission declaration for {method}");
