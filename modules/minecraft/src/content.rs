@@ -387,6 +387,8 @@ pub async fn install(
         return Err("invalid provider version ID".into());
     }
     let (instance_path, game_dir, metadata) = instance_context(root, instance_name)?;
+    let records = read_managed_records(&game_dir)?;
+    let existing_fme_lock = read_valid_fme_lock(&game_dir)?;
     let provider_kind = match provider {
         "modrinth" => crate::fme::Provider::Modrinth,
         "curseforge" => crate::fme::Provider::CurseForge,
