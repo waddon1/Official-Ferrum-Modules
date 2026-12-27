@@ -32,6 +32,9 @@ toml = "1.2"
 zstd = "0.13"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [profile.release]
 lto = false
 codegen-units = 16
