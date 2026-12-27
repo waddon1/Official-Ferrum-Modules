@@ -2327,14 +2327,11 @@ async fn featured_modpack_nodes() -> Vec<Value> {
             }
         } else { None };
         let default_version = versions.get(default_index).cloned();
-        let mut install_params = json!({"location":{
-            "type":"fromVersionId",
-            "project_id":project.get("id").and_then(Value::as_str).unwrap_or(""),
-            "version_id":default.get("id").and_then(Value::as_str).unwrap_or(""),
-            "title":title,
-            "icon_url":project.get("icon_url").cloned().unwrap_or(Value::Null)
-        }});
-        install_params["location"]["version_id"] = json!({"$selected_version":true});
+        let install_params = json!({
+            "project_slug": slug,
+            "instance_name": title,
+            "selected_version": {"$selected_version": true}
+        });
         cards.push(json!({
             "type":"modpack_card",
             "id":format!("featured-{slug}"),
@@ -2346,7 +2343,7 @@ async fn featured_modpack_nodes() -> Vec<Value> {
             "version_labels":version_labels,
             "badges":badges,
             "default_version":default_version,
-            "action":{"method":"minecraft.theseus.modpacks.install","params":install_params}
+            "action":{"method":"minecraft.instances.install.modrinth","params":install_params}
         }));
         cards.push(json!({
             "type":"link",
