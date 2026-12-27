@@ -219,15 +219,6 @@
       ]
     },
     {
-      "method": "minecraft.account.complete_login",
-      "permissions": [
-        "network_access",
-        "write_module_data",
-        "use_stored_credentials",
-        "read_module_data"
-      ]
-    },
-    {
       "method": "minecraft.account.logout",
       "permissions": [
         "write_module_data",
