@@ -461,6 +461,116 @@ mod tests {
         assert!(safe_relative_game_directory("instance/.minecraft"));
     }
 
+    fn temporary_update_root(label: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        std::env::temp_dir().join(format!("ferrum-pack-update-{label}-{}-{nonce}", std::process::id()))
+    }
+
+    fn lock_entry(path: &str, bytes: &[u8], version: &str) -> crate::fme::LockEntry {
+        use sha2::{Digest, Sha256};
+        let digest = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        crate::fme::LockEntry {
+            provider: crate::fme::Provider::Modrinth,
+            project_id: "project123".into(),
+            version_id: version.into(),
+            path: path.into(),
+            url: "https://cdn.example.org/test.jar".into(),
+            sha256: digest,
+            size: bytes.len() as u64,
+            filename: Path::new(path).file_name().unwrap().to_string_lossy().into_owned(),
+        }
+    }
+
+    fn prepare_update_fixture(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let root = temporary_update_root(label);
+        let instance = root.join("Pack");
+        let game = instance.join(".minecraft");
+        let stage = root.join("PackUpdate");
+        let stage_game = stage.join(".minecraft");
+        fs::create_dir_all(game.join("mods")).unwrap();
+        fs::create_dir_all(stage_game.join("mods")).unwrap();
+        fs::write(instance.join("instance.json"), br#"{"name":"Pack","pack_version":"1"}"#).unwrap();
+        fs::write(game.join(crate::fme::MANIFEST_FILE), b"old manifest").unwrap();
+        fs::write(game.join(crate::fme::LOCK_FILE), b"old lock").unwrap();
+        fs::write(game.join("options.txt"), b"user options").unwrap();
+        fs::write(stage.join("instance.json"), br#"{"name":"PackUpdate"}"#).unwrap();
+        fs::write(stage_game.join(crate::fme::MANIFEST_FILE), b"new manifest").unwrap();
+        fs::write(stage_game.join(crate::fme::LOCK_FILE), b"new lock").unwrap();
+        (root, instance, stage)
+    }
+
+    #[test]
+    fn successful_modpack_update_replaces_only_locked_files_and_metadata() {
+        let (root, instance, stage) = prepare_update_fixture("success");
+        let game = instance.join(".minecraft");
+        let stage_game = stage.join(".minecraft");
+        fs::write(game.join("mods/old.jar"), b"old managed mod").unwrap();
+        fs::write(stage_game.join("mods/new.jar"), b"new managed mod").unwrap();
+        let previous = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "0".repeat(64),
+            entries: vec![lock_entry("mods/old.jar", b"old managed mod", "v1")],
+        };
+        let next = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "1".repeat(64),
+            entries: vec![lock_entry("mods/new.jar", b"new managed mod", "v2")],
+        };
+        let metadata = br#"{"name":"Pack","pack_version":"2"}"#;
+        publish_update_transaction(
+            &instance, &game, &stage, &stage_game, &previous, &next,
+            b"new manifest", metadata
+        ).unwrap();
+
+        assert_eq!(fs::read(game.join("mods/new.jar")).unwrap(), b"new managed mod");
+        assert!(!game.join("mods/old.jar").exists());
+        assert_eq!(fs::read(game.join("options.txt")).unwrap(), b"user options");
+        assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"new manifest");
+        assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), b"new lock");
+        assert_eq!(fs::read(instance.join("instance.json")).unwrap(), metadata);
+        assert!(!fs::read_dir(&instance).unwrap().any(|entry|
+            entry.unwrap().file_name().to_string_lossy().starts_with(".ferrum-pack-update-backup-")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn failed_modpack_update_rolls_back_managed_files_and_preserves_unmanaged_collisions() {
+        let (root, instance, stage) = prepare_update_fixture("rollback");
+        let game = instance.join(".minecraft");
+        let stage_game = stage.join(".minecraft");
+        fs::write(game.join("mods/replace.jar"), b"old managed mod").unwrap();
+        fs::write(game.join("mods/user.jar"), b"user-owned mod").unwrap();
+        fs::write(stage_game.join("mods/replace.jar"), b"new managed mod").unwrap();
+        fs::write(stage_game.join("mods/user.jar"), b"must not overwrite").unwrap();
+        let previous = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "0".repeat(64),
+            entries: vec![lock_entry("mods/replace.jar", b"old managed mod", "v1")],
+        };
+        let next = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "1".repeat(64),
+            entries: vec![
+                lock_entry("mods/replace.jar", b"new managed mod", "v2"),
+                lock_entry("mods/user.jar", b"must not overwrite", "dependency"),
+            ],
+        };
+        let original_metadata = fs::read(instance.join("instance.json")).unwrap();
+        let error = publish_update_transaction(
+            &instance, &game, &stage, &stage_game, &previous, &next,
+            b"new manifest", br#"{"name":"Pack","pack_version":"2"}"#
+        ).unwrap_err();
+
+        assert!(error.contains("unmanaged file"));
+        assert_eq!(fs::read(game.join("mods/replace.jar")).unwrap(), b"old managed mod");
+        assert_eq!(fs::read(game.join("mods/user.jar")).unwrap(), b"user-owned mod");
+        assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"old manifest");
+        assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), b"old lock");
+        assert_eq!(fs::read(instance.join("instance.json")).unwrap(), original_metadata);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn modpack_source_requires_provider_project_and_version() {
         let invalid = json!({"source_provider":"vanilla"});
