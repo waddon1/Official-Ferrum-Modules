@@ -58,9 +58,29 @@ fn is_saved_world_path(relative: &Path) -> bool {
     first_component_is(relative, "saves")
 }
 
+fn portable_component(value: &str) -> bool {
+    if value.is_empty() || value.ends_with('.') || value.ends_with(' ')
+        || value.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let stem = value.split('.').next().unwrap_or_default()
+        .trim_end_matches(|character| character == ' ' || character == '.')
+        .to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return false;
+    }
+    ![ "COM", "LPT" ].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|suffix| {
+            suffix.len() == 1 && matches!(suffix.as_bytes()[0], b'1'..=b'9')
+        })
+    })
+}
+
 fn safe_relative(value: &str) -> Result<PathBuf, String> {
     if value.is_empty() || value.len() > 4096 || value.starts_with('/')
-        || value.contains('\\') || value.contains(':')
+        || value.contains('\\') || value.contains(':') || value.contains('\0')
+        || value.split('/').any(|component| !portable_component(component) || component == "." || component == "..")
     {
         return Err("pack override contains an unsafe relative path".into());
     }
@@ -632,6 +652,9 @@ mod tests {
         }
         assert!(safe_relative(crate::fme::MANIFEST_FILE).is_err());
         assert!(safe_relative(crate::fme::LOCK_FILE).is_err());
+        for path in ["config//options.txt", "config/./options.txt", "config/NUL.txt", "config/COM1.jar", "config/trailing."] {
+            assert!(safe_relative(path).is_err(), "accepted non-portable path: {path}");
+        }
         assert!(safe_relative("config/options.txt").is_ok());
     }
 
