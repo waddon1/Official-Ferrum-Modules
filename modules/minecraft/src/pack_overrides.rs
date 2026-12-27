@@ -138,7 +138,7 @@ fn validate_registry(registry: &OverrideRegistry) -> Result<(), String> {
     let mut total = 0u64;
     for entry in &registry.entries {
         safe_relative(&entry.path)?;
-        if !paths.insert(entry.path.as_str()) {
+        if !paths.insert(normalized_path_key(&entry.path)) {
             return Err(format!("pack override registry contains duplicate path {}", entry.path));
         }
         if entry.size > MAX_FILE_BYTES || entry.sha256.len() != 64
