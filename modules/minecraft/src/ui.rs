@@ -62,7 +62,9 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
         {"type":"text","id":"native-instances-intro","text":"Instances installed by Ferrum's native Rust engine. Modrinth and CurseForge packs use the same instance registry."},
         {"type":"action","id":"native-instance-list","label":"Refresh instances","action":{"method":"minecraft.instances.native.list","params":{}}},
         {"type":"status","id":"native-instance-list-status","key":"native-instance-list"},
-        {"type":"data_list","id":"native-instance-results","key":"native-instance-list","collection":"instances","primary_field":"name","subtitle_field":"pack_name","secondary_fields":["pack_version","mc_version","loader","loader_version","source_provider"],"row_actions":[{"label":"Inspect","action":{"method":"minecraft.instances.native.inspect","params":{"name":{"$item":"directory_name"}}}}],"refresh_action":{"method":"minecraft.instances.native.list","params":{}}},
+        {"type":"action","id":"native-instance-process-status","label":"Check running games","action":{"method":"minecraft.instances.native.status","params":{}}},
+        {"type":"status","id":"native-instance-process-status-result","key":"native-instance-process-status"},
+        {"type":"data_list","id":"native-instance-results","key":"native-instance-list","collection":"instances","primary_field":"name","subtitle_field":"pack_name","secondary_fields":["pack_version","mc_version","loader","loader_version","source_provider"],"row_actions":[{"label":"Play","action":{"method":"minecraft.instances.native.launch","params":{"instance_name":{"$item":"directory_name"}}}},{"label":"Stop","action":{"method":"minecraft.instances.native.stop","params":{"instance_name":{"$item":"directory_name"}}}},{"label":"Inspect","action":{"method":"minecraft.instances.native.inspect","params":{"name":{"$item":"directory_name"}}}}],"refresh_action":{"method":"minecraft.instances.native.list","params":{}}},
         {"type":"text_input","id":"native-instance-source-name","label":"Existing instance name","placeholder":"Exact instance name"},
         {"type":"text_input","id":"native-instance-new-name","label":"New instance name","placeholder":"New name"},
         {"type":"action","id":"native-instance-rename","label":"Rename instance","action":{"method":"minecraft.instances.native.rename","params":{"old_name":{"$input":"native-instance-source-name"},"new_name":{"$input":"native-instance-new-name"}}}},
@@ -164,7 +166,7 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
 /// Lists to reload after a method changes what they show.
 pub fn refreshed_by(method: &str) -> Option<&'static str> {
     match method {
-        "minecraft.instances.install.modrinth" | "minecraft.instances.install.curseforge"
+        "minecraft.instances.install.modrinth" | "minecraft.instances.install.curseforge" | "minecraft.instances.install.vanilla"
         | "minecraft.instances.native.rename" | "minecraft.instances.native.duplicate"
         | "minecraft.instances.native.delete" => Some("native-instance-list"),
         "minecraft.theseus.modpacks.install" | "minecraft.theseus.instances.modpack.apply_update"
