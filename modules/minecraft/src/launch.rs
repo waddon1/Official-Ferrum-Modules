@@ -50,12 +50,17 @@ fn read_json(path: &Path) -> Result<Value, String> {
 fn merge_version(parent: Value, child: Value) -> Value {
     let mut merged = parent;
     let mut libraries = merged.get("libraries").and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut names: HashSet<String> = libraries.iter()
-        .filter_map(|item| item.get("name").and_then(Value::as_str).map(str::to_owned)).collect();
     if let Some(children) = child.get("libraries").and_then(Value::as_array) {
         for library in children {
-            let name = library.get("name").and_then(Value::as_str).unwrap_or("").to_owned();
-            if name.is_empty() || names.insert(name) { libraries.push(library.clone()); }
+            let name = library.get("name").and_then(Value::as_str).unwrap_or("");
+            if name.is_empty() {
+                libraries.push(library.clone());
+            } else if let Some(existing) = libraries.iter_mut().find(|item|
+                item.get("name").and_then(Value::as_str) == Some(name)) {
+                *existing = library.clone();
+            } else {
+                libraries.push(library.clone());
+            }
         }
     }
     if !libraries.is_empty() { merged["libraries"] = Value::Array(libraries); }
@@ -428,9 +433,9 @@ pub async fn launch(root: &Path, name: &str) -> Result<Value, String> {
     let mc_version = metadata.get("mc_version").and_then(Value::as_str).unwrap_or(version_id);
     let java = match custom_java(&metadata)? {
         Some(path) => path,
-        None => match system_java() {
-            Some(path) => path,
-            None => crate::loaders::managed_java_for_minecraft(&root.join("runtimes"), mc_version).await?,
+        None => match crate::loaders::managed_java_for_minecraft(&root.join("runtimes"), mc_version).await {
+            Ok(path) => path,
+            Err(managed_error) => system_java().ok_or(managed_error)?,
         }
     };
     if !java.is_file() { return Err(format!("Java executable is unavailable: {}", java.display())); }
@@ -489,10 +494,11 @@ mod tests {
     fn inherited_metadata_merges_arguments_and_libraries() {
         let parent = json!({"libraries":[{"name":"a:b:1"},{"name":"c:d:1"}],
             "arguments":{"jvm":["-Dparent=true"],"game":["--username"]},"assets":"legacy"});
-        let child = json!({"libraries":[{"name":"c:d:1"},{"name":"e:f:2"}],
+        let child = json!({"libraries":[{"name":"c:d:2"},{"name":"e:f:2"}],
             "arguments":{"jvm":["-Dchild=true"],"game":[format!("{}{{auth_player_name}}", '$')]},"mainClass":"example.Main"});
         let merged = merge_version(parent, child);
         assert_eq!(merged["libraries"].as_array().unwrap().len(), 3);
+        assert_eq!(merged["libraries"][1]["name"], "c:d:2");
         assert_eq!(merged["arguments"]["jvm"].as_array().unwrap().len(), 2);
         assert_eq!(merged["arguments"]["game"].as_array().unwrap().len(), 2);
         assert_eq!(merged["assets"], "legacy");
