@@ -302,6 +302,20 @@ fn custom_java(metadata: &Value) -> Result<Option<PathBuf>, String> {
         .map_err(|e| format!("configured Java executable is unavailable: {e}"))?;
     let meta = fs::symlink_metadata(&path).map_err(|e| format!("could not inspect configured Java: {e}"))?;
     if meta.file_type().is_symlink() || !meta.is_file() { return Err("configured Java path must resolve to a regular executable file".into()); }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err("configured Java file is not executable".into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        if !path.extension().and_then(|value| value.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe")) {
+            return Err("configured Java executable must be a .exe file".into());
+        }
+    }
     Ok(Some(path))
 }
 
