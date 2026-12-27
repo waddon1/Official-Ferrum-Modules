@@ -54,9 +54,11 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
             {"type":"data_list","id":"native-content-curseforge-results","key":"native-content-search-curseforge","collection":"results","primary_field":"title","subtitle_field":"description","secondary_fields":["downloads","project_url"],"versions_field":"versions","default_version_field":"default_version","row_action_label":"Install mod","row_action":{"method":"minecraft.instances.native.content.install","params":{"instance_name":{"$input":"native-content-instance-name"},"provider":"curseforge","project_id":{"$item":"project_id"},"version_id":{"$selected_version":true}}}},
             {"type":"action","id":"native-content-list-mods","label":"Refresh mods","action":{"method":"minecraft.instances.native.content.list","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"mods"}}},
             {"type":"status","id":"native-content-list-mods-status","key":"native-content-list-mods"},
-            {"type":"data_list","id":"native-content-mod-list","key":"native-content-list-mods","collection":"items","primary_field":"file_name","secondary_fields":["enabled","size","file_path"],"row_actions":[
+            {"type":"data_list","id":"native-content-mod-list","key":"native-content-list-mods","collection":"items","primary_field":"file_name","secondary_fields":["enabled","managed","pinned","size","file_path"],"row_actions":[
                 {"label":"Enable","action":{"method":"minecraft.instances.native.content.toggle","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"mods","file_path":{"$item":"file_path"},"enabled":true}}},
                 {"label":"Disable","action":{"method":"minecraft.instances.native.content.toggle","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"mods","file_path":{"$item":"file_path"},"enabled":false}}},
+                {"label":"Pin updates","action":{"method":"minecraft.instances.native.content.pin","params":{"instance_name":{"$input":"native-content-instance-name"},"provider":{"$item":"provider"},"project_id":{"$item":"project_id"},"pinned":true}}},
+                {"label":"Unpin updates","action":{"method":"minecraft.instances.native.content.pin","params":{"instance_name":{"$input":"native-content-instance-name"},"provider":{"$item":"provider"},"project_id":{"$item":"project_id"},"pinned":false}}},
                 {"label":"Remove","action":{"method":"minecraft.instances.native.content.remove","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"mods","file_path":{"$item":"file_path"}}}}
             ],"refresh_action":{"method":"minecraft.instances.native.content.list","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"mods"}}}
         ]},
@@ -195,6 +197,7 @@ pub fn refreshed_by(method: &str) -> Option<&'static str> {
         "minecraft.instances.native.content.install" | "minecraft.instances.native.content.remove"
         | "minecraft.instances.native.content.toggle" => Some("native-content-list-mods"),
         "minecraft.instances.native.content.update" => Some("native-content-check-updates"),
+        "minecraft.instances.native.content.pin" => Some("native-content-list-mods"),
         "minecraft.theseus.modpacks.install" | "minecraft.theseus.instances.modpack.apply_update"
         | "minecraft.theseus.instances.rename" | "minecraft.theseus.instances.remove"
         | "minecraft.theseus.instances.duplicate" => Some("refresh-instances"),
@@ -245,6 +248,8 @@ mod tests {
             "minecraft.instances.native.content.search",
             "minecraft.instances.native.content.install",
             "minecraft.instances.native.content.updates.check",
+            "minecraft.instances.native.content.update",
+            "minecraft.instances.native.content.pin",
         ] {
             assert!(manager_text.contains(method), "native content manager must expose {method}");
             assert!(permitted.contains(method), "Core must permit {method}");
