@@ -419,6 +419,7 @@ pub fn reconcile_update(
     let mut replaced = 0usize;
     let mut removed = 0usize;
     let mut preserved = 0usize;
+    let mut provider_managed = 0usize;
     let mut managed = Vec::new();
 
     for path_text in paths {
@@ -434,7 +435,7 @@ pub fn reconcile_update(
             }
             // The FME lock now owns this destination. Never remove it as an
             // obsolete local override, even when its bytes match the old pack.
-            preserved += 1;
+            provider_managed += 1;
             continue;
         }
         let destination_metadata = match fs::symlink_metadata(&destination) {
@@ -540,7 +541,8 @@ pub fn reconcile_update(
         "installed": installed,
         "replaced": replaced,
         "removed": removed,
-        "preserved_user_files": preserved
+        "preserved_user_files": preserved,
+        "provider_managed_files": provider_managed
     }))
 }
 
@@ -673,6 +675,50 @@ mod tests {
         assert!(!game.join("config/obsolete.toml").exists());
         assert_eq!(summary["replaced"], 1);
         assert_eq!(summary["removed"], 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_does_not_remove_an_override_that_becomes_provider_managed() {
+        let root = temp("provider-takeover");
+        let game = root.join("game");
+        let stage = root.join("stage");
+        let backup = root.join("backup");
+        fs::create_dir_all(game.join("mods")).unwrap();
+        fs::create_dir_all(stage.join("mods")).unwrap();
+        fs::create_dir_all(&backup).unwrap();
+        let old_bytes = b"old locally bundled jar";
+        let provider_bytes = b"new provider managed jar";
+        fs::write(game.join("mods/shared.jar"), provider_bytes).unwrap();
+        write_fixture_registry(&game, vec![entry("mods/shared.jar", old_bytes)]);
+
+        let provider_hash = Sha256::digest(provider_bytes).iter()
+            .map(|byte| format!("{byte:02x}")).collect::<String>();
+        let lock = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "b".repeat(64),
+            entries: vec![crate::fme::LockEntry {
+                provider: crate::fme::Provider::Modrinth,
+                project_id: "provider-project".into(),
+                version_id: "provider-v2".into(),
+                path: "mods/shared.jar".into(),
+                url: "https://cdn.example.org/shared.jar".into(),
+                sha256: provider_hash,
+                size: provider_bytes.len() as u64,
+                filename: "shared.jar".into(),
+            }],
+        };
+        fs::write(game.join(crate::fme::LOCK_FILE), lock.to_toml().unwrap()).unwrap();
+        fs::write(stage.join(crate::fme::LOCK_FILE), lock.to_toml().unwrap()).unwrap();
+
+        let mut backed_up = Vec::new();
+        let mut published = Vec::new();
+        let summary = reconcile_update(&game, &stage, &backup, &mut backed_up, &mut published).unwrap();
+
+        assert_eq!(fs::read(game.join("mods/shared.jar")).unwrap(), provider_bytes);
+        assert!(read_registry(&game).unwrap().entries.is_empty());
+        assert_eq!(summary["provider_managed_files"], 1);
+        assert_eq!(summary["preserved_user_files"], 0);
         fs::remove_dir_all(root).unwrap();
     }
 
