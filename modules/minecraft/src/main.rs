@@ -1,4 +1,4 @@
-//! Ferrum Minecraft RPC adapter: Theseus owns installed modpack instances; FME remains for provider and Modpack Studio workflows.
+//! Ferrum Minecraft RPC adapter: Ferrum's native Rust engine owns Minecraft instances, installation and launching.
 #![recursion_limit = "512"]
 
 use serde::{Deserialize, Serialize};
@@ -16,10 +16,14 @@ mod fme_server;
 mod skin;
 mod ui;
 mod installer;
+mod instance;
+mod content;
 mod loaders;
+mod launch;
+mod modpack_updates;
+mod pack_overrides;
 mod server;
 mod packwiz;
-mod theseus_bridge;
 
 const ID: &str = "io.github.waddon1.minecraft";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,9 +31,9 @@ const PROTOCOL: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
 const MAX_LINE: usize = 1024 * 1024;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
-struct MinecraftPreferences { memory_gb: u32, offline: bool, offline_name: String, sandbox: bool, migration_complete: bool, #[serde(default)] instance_directory: Option<String> }
+struct MinecraftPreferences { memory_gb: u32, offline: bool, offline_name: String, sandbox: bool, migration_complete: bool, #[serde(default)] native_instance_directory: Option<String> }
 impl Default for MinecraftPreferences {
-    fn default() -> Self { Self { memory_gb: 4, offline: false, offline_name: "Player".into(), sandbox: false, migration_complete: false, instance_directory: None } }
+    fn default() -> Self { Self { memory_gb: 4, offline: false, offline_name: "Player".into(), sandbox: false, migration_complete: false, native_instance_directory: None } }
 }
 fn preferences_path(root: &Path) -> PathBuf { root.join("modules").join(ID).join("preferences.json") }
 fn read_preferences(root: &Path) -> Result<Value, String> {
@@ -54,8 +58,8 @@ fn validate_preferences(p: &MinecraftPreferences) -> Result<(), String> {
 }
 pub(crate) fn instances_directory(root: &Path) -> Result<PathBuf, String> {
     let preferences = read_preferences(root)?;
-    let directory = preferences.get("instance_directory").and_then(Value::as_str)
-        .map(PathBuf::from).unwrap_or_else(|| root.join("instances"));
+    let directory = preferences.get("native_instance_directory").and_then(Value::as_str)
+        .map(PathBuf::from).unwrap_or_else(|| root.join("minecraft-native-instances"));
     if !directory.is_absolute() {
         return Err("Instance installation directory must be an absolute path".into());
     }
@@ -83,11 +87,11 @@ fn update_preferences(root: &Path, params: &Value) -> Result<Value, String> {
     let parse_bool = |key: &str| -> Result<bool, String> { match params.get(key).and_then(Value::as_str) {
         Some("true") => Ok(true), Some("false") => Ok(false), _ => Err(format!("{key} must be true or false"))
     }};
-    let mut instance_directory = params.get("instance_directory").and_then(Value::as_str)
+    let mut native_instance_directory = params.get("native_instance_directory").and_then(Value::as_str)
         .map(str::trim).filter(|value| !value.is_empty())
         .map(str::to_owned)
-        .or_else(|| saved.get("instance_directory").and_then(Value::as_str).map(str::to_owned));
-    if let Some(directory) = instance_directory.as_mut() {
+        .or_else(|| saved.get("native_instance_directory").and_then(Value::as_str).map(str::to_owned));
+    if let Some(directory) = native_instance_directory.as_mut() {
         let path = PathBuf::from(&*directory);
         if !path.is_absolute() { return Err("Instance installation directory must be an absolute path".into()); }
         fs::create_dir_all(&path).map_err(|error| format!("could not create instance installation directory: {error}"))?;
@@ -101,7 +105,7 @@ fn update_preferences(root: &Path, params: &Value) -> Result<Value, String> {
     let prefs = MinecraftPreferences {
         memory_gb, offline: parse_bool("offline")?,
         offline_name: params.get("offline_name").and_then(Value::as_str).ok_or("offline_name is required")?.trim().to_string(),
-        sandbox: parse_bool("sandbox")?, migration_complete: true, instance_directory,
+        sandbox: parse_bool("sandbox")?, migration_complete: true, native_instance_directory,
     };
     validate_preferences(&prefs)?;
     let path = preferences_path(root);
@@ -696,6 +700,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let stdout = io::stdout();
     let mut output = stdout.lock();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    if let Err(error) = runtime.block_on(auth::resume_pending_login()) {
+        eprintln!("Minecraft Microsoft sign-in recovery was skipped: {error}");
+    }
     write_line(
         &mut output,
         &InitializeResponse {
@@ -727,8 +734,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.account.status".into(),
                 "minecraft.account.launch_session".into(),
                 "minecraft.account.begin_login".into(),
-                "minecraft.account.complete_login".into(),
                 "minecraft.account.logout".into(),
+                "minecraft.instances.native.list".into(),
+                "minecraft.instances.native.inspect".into(),
+                "minecraft.instances.native.settings.get".into(),
+                "minecraft.instances.native.settings.update".into(),
+                "minecraft.instances.native.rename".into(),
+                "minecraft.instances.native.duplicate".into(),
+                "minecraft.instances.native.delete".into(),
+                "minecraft.instances.install.modrinth".into(),
+                "minecraft.instances.install.curseforge".into(),
+                "minecraft.instances.install.vanilla".into(),
+                "minecraft.instances.install.mrpack".into(),
+                "minecraft.instances.install.curseforge_archive".into(),
+                "minecraft.instances.native.launch".into(),
+                "minecraft.instances.native.stop".into(),
+                "minecraft.instances.native.status".into(),
+                "minecraft.instances.native.content.list".into(),
+                "minecraft.instances.native.content.toggle".into(),
+                "minecraft.instances.native.content.remove".into(),
+                "minecraft.instances.native.content.search".into(),
+                "minecraft.instances.native.content.install".into(),
+                "minecraft.instances.native.content.updates.check".into(),
+                "minecraft.instances.native.content.update".into(),
+                "minecraft.instances.native.content.pin".into(),
+                "minecraft.instances.native.modpack.update.check".into(),
+                "minecraft.instances.native.modpack.update.apply".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
                 "minecraft.skin.library.import_url".into(),
@@ -742,42 +773,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.skin.set_cape".into(),
                 "minecraft.skin.remove_cape".into(),
                 "minecraft.skin.preview_assets".into(),
-                "minecraft.theseus.health".into(),
-                "minecraft.theseus.instances.list".into(),
-                "minecraft.theseus.instances.settings.get".into(),
-                "minecraft.theseus.instances.rename".into(),
-                "minecraft.theseus.instances.settings.update".into(),
-                "minecraft.theseus.instances.remove".into(),
-                "minecraft.theseus.instances.duplicate".into(),
-                "minecraft.theseus.instances.path".into(),
-                "minecraft.theseus.instances.launch".into(),
-                "minecraft.theseus.instances.stop".into(),
-                "minecraft.theseus.processes.list".into(),
-                "minecraft.theseus.processes.kill".into(),
-                "minecraft.theseus.account.begin_login".into(),
-                "minecraft.theseus.account.finish_login".into(),
-                "minecraft.theseus.account.users".into(),
-                "minecraft.theseus.account.default_user".into(),
-                "minecraft.theseus.account.set_default_user".into(),
-                "minecraft.theseus.account.remove_user".into(),
-                "minecraft.theseus.instances.content.search".into(),
-                "minecraft.theseus.instances.content.list".into(),
-                "minecraft.theseus.instances.content.toggle".into(),
-                "minecraft.theseus.instances.content.remove".into(),
-                "minecraft.theseus.instances.content.preview_install".into(),
-                "minecraft.theseus.instances.content.install".into(),
-                "minecraft.theseus.instances.modpack.info".into(),
-                "minecraft.theseus.instances.modpack.preview_update".into(),
-                "minecraft.theseus.instances.modpack.apply_update".into(),
-                "minecraft.theseus.modpacks.preview".into(),
-                "minecraft.theseus.modpacks.install".into(),
-                "minecraft.theseus.jobs.list".into(),
-                "minecraft.theseus.jobs.get".into(),
-                "minecraft.theseus.jobs.cancel".into(),
-                "minecraft.theseus.jobs.pause".into(),
-                "minecraft.theseus.jobs.resume".into(),
-                "minecraft.theseus.jobs.retry".into(),
                 "minecraft.modpacks.search_modrinth".into(),
+                "minecraft.modpacks.search_curseforge".into(),
                 "minecraft.versions.available".into(),
                 "minecraft.loaders.available_versions".into(),
                 "minecraft.studio.ui.describe".into(),
@@ -817,354 +814,238 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let outcome = match request.method.as_str() {
-            "minecraft.account.status" => match runtime.block_on(auth::theseus_status(&root)) {
+            "minecraft.account.status" => match auth::status() {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_account_status_failed".into(), message }),
             },
-            "minecraft.account.begin_login" => match runtime.block_on(auth::theseus_begin_login(&root)) {
+            "minecraft.account.begin_login" => match runtime.block_on(auth::begin_login()) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_begin_failed".into(), message }),
             },
-            "minecraft.account.complete_login" => match runtime.block_on(auth::theseus_complete_login(&root)) {
-                Ok(value) => Outcome::Success(value),
-                Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_finish_failed".into(), message }),
-            },
-            "minecraft.account.logout" => match runtime.block_on(auth::theseus_logout(&root)) {
+            "minecraft.account.logout" => match auth::logout() {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_logout_failed".into(), message }),
             },
-            "minecraft.account.launch_session" => match runtime.block_on(auth::theseus_launch_session(&root)) {
+            "minecraft.account.launch_session" => match runtime.block_on(auth::launch_session()) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_auth_required".into(), message }),
             },
-            "minecraft.theseus.health" => match runtime.block_on(theseus_bridge::request(&root, "runtime.health", json!({}))) {
-                Ok(value) => Outcome::Success(value),
-                Err(message) => Outcome::Error(ProtocolError { code: "theseus_runtime_unavailable".into(), message }),
-            },
-            "minecraft.theseus.instances.launch" => {
-                let instance_id = request.params.get("instance_id").and_then(Value::as_str).unwrap_or("");
-                if instance_id.is_empty() {
-                    Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "instance_id is required".into() })
-                } else {
-                    match runtime.block_on(auth::require_theseus_signed_in(&root)) {
-                        Err(message) => Outcome::Error(ProtocolError { code: "minecraft_auth_required".into(), message }),
-                        Ok(()) => match runtime.block_on(theseus_bridge::request(&root, "instances.launch", json!({"instance_id": instance_id}))) {
-                            Ok(value) => Outcome::Success(value),
-                            Err(message) => Outcome::Error(ProtocolError { code: "theseus_launch_failed".into(), message }),
-                        }
-                    }
-                }
-            },
-            "minecraft.theseus.instances.stop" => {
-                let instance_id = request.params.get("instance_id").and_then(Value::as_str).unwrap_or("");
-                if instance_id.is_empty() {
-                    Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "instance_id is required".into() })
-                } else {
-                    match runtime.block_on(theseus_bridge::request(&root, "instances.stop", json!({"instance_id": instance_id}))) {
-                        Ok(value) => Outcome::Success(value),
-                        Err(message) => Outcome::Error(ProtocolError { code: "theseus_stop_failed".into(), message }),
-                    }
-                }
-            },
-            "minecraft.theseus.processes.list" => match runtime.block_on(theseus_bridge::request(&root, "processes.list", json!({}))) {
-                Ok(value) => Outcome::Success(json!({"processes": value})),
-                Err(message) => Outcome::Error(ProtocolError { code: "theseus_process_list_failed".into(), message }),
-            },
-            "minecraft.theseus.processes.kill" => match runtime.block_on(theseus_bridge::request(&root, "processes.kill", request.params.clone())) {
-                Ok(value) => Outcome::Success(value),
-                Err(message) => Outcome::Error(ProtocolError { code: "theseus_process_kill_failed".into(), message }),
-            },
-            "minecraft.theseus.account.begin_login" => match runtime.block_on(theseus_bridge::request(&root, "auth.begin_login", json!({}))) {
-                Ok(value) => Outcome::Success(value),
-                Err(message) => Outcome::Error(ProtocolError { code: "theseus_login_begin_failed".into(), message }),
-            },
-            "minecraft.theseus.account.finish_login" => match runtime.block_on(theseus_bridge::request(&root, "auth.finish_login", request.params.clone())) {
-                Ok(value) => Outcome::Success(value),
-                Err(message) => Outcome::Error(ProtocolError { code: "theseus_login_finish_failed".into(), message }),
-            },
-            "minecraft.theseus.account.users" => match runtime.block_on(theseus_bridge::request(&root, "auth.users", json!({}))) {
-                Ok(value) => Outcome::Success(value),
-                Err(message) => Outcome::Error(ProtocolError { code: "theseus_account_list_failed".into(), message }),
-            },
-            "minecraft.theseus.account.default_user" => match runtime.block_on(theseus_bridge::request(&root, "auth.default_user", json!({}))) {
-                Ok(value) => Outcome::Success(value),
-                Err(message) => Outcome::Error(ProtocolError { code: "theseus_default_account_failed".into(), message }),
-            },
-            "minecraft.theseus.account.set_default_user" => match runtime.block_on(theseus_bridge::request(&root, "auth.set_default_user", request.params.clone())) {
-                Ok(value) => Outcome::Success(value),
-                Err(message) => Outcome::Error(ProtocolError { code: "theseus_set_default_account_failed".into(), message }),
-            },
-            "minecraft.theseus.account.remove_user" => match runtime.block_on(theseus_bridge::request(&root, "auth.remove_user", request.params.clone())) {
-                Ok(value) => Outcome::Success(value),
-                Err(message) => Outcome::Error(ProtocolError { code: "theseus_remove_account_failed".into(), message }),
-            },
-            "minecraft.theseus.instances.rename" | "minecraft.theseus.instances.settings.get" | "minecraft.theseus.instances.settings.update"
-            | "minecraft.theseus.instances.remove" | "minecraft.theseus.instances.duplicate"
-            | "minecraft.theseus.instances.path" => {
-                let method = match request.method.as_str() {
-                    "minecraft.theseus.instances.rename" => "instances.rename",
-                    "minecraft.theseus.instances.settings.get" => "instances.settings.get",
-                    "minecraft.theseus.instances.settings.update" => "instances.settings.update",
-                    "minecraft.theseus.instances.remove" => "instances.remove",
-                    "minecraft.theseus.instances.duplicate" => "instances.duplicate",
-                    _ => "instances.path",
-                };
-                match runtime.block_on(theseus_bridge::request(&root, method, request.params.clone())) {
+
+
+            "minecraft.instances.install.modrinth" => {
+                let project = request.params.get("project_slug").and_then(Value::as_str).unwrap_or("");
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let selected = request.params.get("selected_version").and_then(Value::as_str);
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_modrinth_project(&root, project, name, selected, &mut progress)) {
                     Ok(value) => Outcome::Success(value),
-                    Err(message) => Outcome::Error(ProtocolError { code: "theseus_instance_operation_failed".into(), message }),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_modrinth_install_failed".into(), message }),
                 }
             },
-            "minecraft.theseus.instances.list" => match runtime.block_on(theseus_bridge::request(&root, "instances.list", json!({}))) {
-                Ok(value) => {
-                    let all = value.as_array().cloned().unwrap_or_default();
-                    let modpacks = all.into_iter().filter_map(|metadata| {
-                        let link = metadata.get("link")?;
-                        let is_modpack = link.get("modrinth_modpack").is_some()
-                            || link.get("server_project_modpack").is_some()
-                            || link.get("imported_modpack").is_some();
-                        if !is_modpack { return None; }
-                        let instance = metadata.get("instance")?;
-                        let content = metadata.get("applied_content_set")?;
-                        let id = instance.get("id")?.as_str()?;
-                        let name = instance.get("name")?.as_str()?;
-                        let game_version = content.get("game_version").and_then(Value::as_str).unwrap_or("Unknown");
-                        let loader = content.get("loader").and_then(Value::as_str).unwrap_or("vanilla");
-                        let loader_version = content.get("loader_version").and_then(Value::as_str).unwrap_or("");
-                        let install_stage = instance.get("install_stage").cloned().unwrap_or(Value::Null);
-                        Some(json!({
-                            "id": id, "name": name,
-                            "minecraft_version": game_version,
-                            "loader": loader,
-                            "loader_version": loader_version,
-                            "pack_summary": format!("{game_version} · {loader} {loader_version}").trim(),
-                            "install_stage": install_stage,
-                            "link": link,
-                            "launch_blocked": metadata.get("launch_blocked").and_then(Value::as_bool).unwrap_or(false)
-                        }))
-                    }).collect::<Vec<_>>();
-                    let modpack_ids = modpacks.iter().filter_map(|item| item.get("id").cloned()).collect::<Vec<_>>();
-                    Outcome::Success(json!({"instances": modpacks, "modpacks": modpacks, "modpack_ids": modpack_ids, "backend": "theseus"}))
-                },
-                Err(message) => Outcome::Error(ProtocolError { code: "theseus_instance_list_failed".into(), message }),
+            "minecraft.instances.install.curseforge_archive" => {
+                let archive = request.params.get("archive_path").and_then(Value::as_str).unwrap_or("");
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_curseforge_archive(
+                    &root, Path::new(archive), name, &mut progress
+                )) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_curseforge_archive_install_failed".into(), message }),
+                }
             },
-            "minecraft.theseus.instances.modpack.info" => {
-                let instance_id = request.params.get("instance_id").and_then(Value::as_str).unwrap_or("");
-                if instance_id.is_empty() {
-                    Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "instance_id is required".into() })
-                } else {
-                    match runtime.block_on(theseus_bridge::request(&root, "instances.linked_modpack_info", json!({"instance_id": instance_id}))) {
+            "minecraft.instances.install.mrpack" => {
+                let archive = request.params.get("archive_path").and_then(Value::as_str).unwrap_or("");
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_modrinth_pack(
+                    &root, Path::new(archive), name, &mut progress, None
+                )) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_mrpack_install_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.install.vanilla" => {
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let version = request.params.get("minecraft_version").and_then(Value::as_str).unwrap_or("");
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_vanilla_instance(&root, name, version, &mut progress)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_vanilla_install_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.install.curseforge" => {
+                let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
+                let file = request.params.get("file_id").and_then(Value::as_str).unwrap_or("");
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let mut progress = |_event: Value| {};
+                match runtime.block_on(installer::install_curseforge_project(&root, project, file, name, &mut progress)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_curseforge_install_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.list" => match instance::list(&root) {
+                Ok(value) => Outcome::Success(value),
+                Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_list_failed".into(), message }),
+            },
+                        "minecraft.instances.native.settings.get" => {
+                let name = request.params.get("name").and_then(Value::as_str).unwrap_or("");
+                match instance::settings(&root, name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_settings_get_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.settings.update" => {
+                let name = request.params.get("name").and_then(Value::as_str).unwrap_or("");
+                match instance::update_settings(&root, name, &request.params) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_settings_update_failed".into(), message }),
+                }
+            },
+"minecraft.instances.native.inspect" => {
+                let name = request.params.get("name").and_then(Value::as_str).unwrap_or("");
+                match instance::inspect(&root, name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_inspect_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.rename" => {
+                let old_name = request.params.get("old_name").and_then(Value::as_str).unwrap_or("");
+                let new_name = request.params.get("new_name").and_then(Value::as_str).unwrap_or("");
+                match instance::rename(&root, old_name, new_name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_rename_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.duplicate" => {
+                let source_name = request.params.get("source_name").and_then(Value::as_str).unwrap_or("");
+                let new_name = request.params.get("new_name").and_then(Value::as_str).unwrap_or("");
+                match instance::duplicate(&root, source_name, new_name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_duplicate_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.delete" => {
+                let name = request.params.get("name").and_then(Value::as_str).unwrap_or("");
+                match instance::delete(&root, name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_delete_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.launch" => {
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(launch::launch(&root, name)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_launch_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.stop" => {
+                let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(launch::stop(&root, name)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_stop_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.status" => {
+                let name = request.params.get("instance_name").and_then(Value::as_str);
+                match launch::status(&root, name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_status_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.content.list" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let kind = request.params.get("content_type").and_then(Value::as_str).unwrap_or("");
+                match content::list(&root, instance, kind) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_list_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.modpack.update.check" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(modpack_updates::check(&root, instance)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_modpack_update_check_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.modpack.update.apply" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let version = request.params.get("version_id").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(modpack_updates::apply(&root, instance, version)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_modpack_update_apply_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.content.pin" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let provider = request.params.get("provider").and_then(Value::as_str).unwrap_or("");
+                let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
+                let pinned = request.params.get("pinned").and_then(Value::as_bool);
+                match pinned {
+                    Some(pinned) => match content::set_pinned(&root, instance, provider, project, pinned) {
                         Ok(value) => Outcome::Success(value),
-                        Err(message) => Outcome::Error(ProtocolError { code: "theseus_modpack_update_info_failed".into(), message }),
-                    }
+                        Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_pin_failed".into(), message }),
+                    },
+                    None => Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "pinned must be true or false".into() }),
                 }
             },
-            "minecraft.theseus.instances.modpack.preview_update"
-            | "minecraft.theseus.instances.modpack.apply_update" => {
-                let instance_id = request.params.get("instance_id").and_then(Value::as_str).unwrap_or("");
-                let method = if request.method.ends_with("preview_update") {
-                    "packs.preview_update"
-                } else {
-                    "packs.apply_update"
-                };
-                if instance_id.is_empty() {
-                    Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "instance_id is required".into() })
-                } else {
-                    match runtime.block_on(theseus_bridge::request(&root, method, json!({"instance_id": instance_id}))) {
-                        Ok(value) => Outcome::Success(value),
-                        Err(message) => Outcome::Error(ProtocolError { code: "theseus_modpack_update_failed".into(), message }),
-                    }
+            "minecraft.instances.native.content.update" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let provider = request.params.get("provider").and_then(Value::as_str).unwrap_or("");
+                let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
+                let version = request.params.get("version_id").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(content::apply_update(&root, instance, provider, project, version)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_update_failed".into(), message }),
                 }
             },
-            "minecraft.theseus.instances.content.toggle" => {
-                let instance_id = request.params.get("instance_id").and_then(Value::as_str).unwrap_or("");
-                let project_path = request.params.get("project_path").and_then(Value::as_str).unwrap_or("");
+            "minecraft.instances.native.content.updates.check" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(content::check_updates(&root, instance)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_update_check_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.content.search" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let provider = request.params.get("provider").and_then(Value::as_str).unwrap_or("");
+                let query = request.params.get("query").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(content::search(&root, instance, provider, query)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_search_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.content.install" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let provider = request.params.get("provider").and_then(Value::as_str).unwrap_or("");
+                let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
+                let version = request.params.get("version_id").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(content::install(&root, instance, provider, project, version)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_install_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.content.toggle" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let kind = request.params.get("content_type").and_then(Value::as_str).unwrap_or("");
+                let path = request.params.get("file_path").and_then(Value::as_str).unwrap_or("");
                 let enabled = request.params.get("enabled").and_then(Value::as_bool);
-                if instance_id.is_empty() || project_path.is_empty() || enabled.is_none() {
-                    Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "instance_id, project_path and enabled are required".into() })
-                } else {
-                    match runtime.block_on(theseus_bridge::request(&root, "instances.content.toggle", json!({
-                        "instance_id": instance_id, "project_path": project_path, "enabled": enabled
-                    }))) {
+                match enabled {
+                    Some(enabled) => match content::toggle(&root, instance, kind, path, enabled) {
                         Ok(value) => Outcome::Success(value),
-                        Err(message) => Outcome::Error(ProtocolError { code: "theseus_content_toggle_failed".into(), message }),
-                    }
+                        Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_toggle_failed".into(), message }),
+                    },
+                    None => Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "enabled must be true or false".into() }),
                 }
             },
-            "minecraft.theseus.instances.content.remove" => {
-                let instance_id = request.params.get("instance_id").and_then(Value::as_str).unwrap_or("");
-                let project_path = request.params.get("project_path").and_then(Value::as_str).unwrap_or("");
-                if instance_id.is_empty() || project_path.is_empty() {
-                    Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "instance_id and project_path are required".into() })
-                } else {
-                    match runtime.block_on(theseus_bridge::request(&root, "instances.content.remove", json!({
-                        "instance_id": instance_id, "project_path": project_path
-                    }))) {
-                        Ok(value) => Outcome::Success(value),
-                        Err(message) => Outcome::Error(ProtocolError { code: "theseus_content_remove_failed".into(), message }),
-                    }
-                }
-            },
-            "minecraft.theseus.instances.content.preview_install" => {
-                let instance_id = request.params.get("instance_id").and_then(Value::as_str).unwrap_or("");
-                let mut install_request = request.params.get("install_request").cloned().unwrap_or(Value::Null);
-                if let Some(fields) = install_request.as_object_mut() {
-                    if fields.get("version_id").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
-                        fields.remove("version_id");
-                    }
-                }
-                if instance_id.is_empty() || install_request.is_null()
-                    || install_request.get("project_id").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
-                    Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "instance_id and a valid install_request with project_id are required".into() })
-                } else if install_request.get("content_type").and_then(Value::as_str) != Some("mod") {
-                    Outcome::Error(ProtocolError { code: "unsupported_content_type".into(), message: "Only Modrinth mods can be previewed for an instance through this operation".into() })
-                } else {
-                    match runtime.block_on(theseus_bridge::request(&root, "instances.content.preview_install", json!({
-                        "instance_id": instance_id, "install_request": install_request
-                    }))) {
-                        Ok(value) => Outcome::Success(value),
-                        Err(message) => Outcome::Error(ProtocolError { code: "theseus_content_preview_failed".into(), message }),
-                    }
-                }
-            },
-            "minecraft.theseus.instances.content.install" => {
-                let instance_id = request.params.get("instance_id").and_then(Value::as_str).unwrap_or("");
-                let mut install_request = request.params.get("install_request").cloned().unwrap_or(Value::Null);
-                // Match the preview, which drops a blank version: approval compares the exact request.
-                if let Some(fields) = install_request.as_object_mut() {
-                    if fields.get("version_id").and_then(Value::as_str).is_some_and(|id| id.trim().is_empty()) {
-                        fields.remove("version_id");
-                    }
-                }
-                if instance_id.is_empty() || install_request.is_null() {
-                    Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "instance_id and a valid install_request with project_id are required".into() })
-                } else if install_request.get("content_type").and_then(Value::as_str) != Some("mod") {
-                    Outcome::Error(ProtocolError { code: "unsupported_content_type".into(), message: "Only Modrinth mods can be added to an instance through this operation".into() })
-                } else {
-                    match runtime.block_on(theseus_bridge::request(&root, "instances.content.install", json!({
-                        "instance_id": instance_id, "install_request": install_request
-                    }))) {
-                        Ok(value) => Outcome::Success(value),
-                        Err(message) => Outcome::Error(ProtocolError { code: "theseus_content_install_failed".into(), message }),
-                    }
-                }
-            },
-            "minecraft.theseus.instances.content.search" => {
-                let instance_id = request.params.get("instance_id").and_then(Value::as_str).unwrap_or("");
-                let query = request.params.get("query").and_then(Value::as_str).unwrap_or("").trim();
-                if instance_id.is_empty() || query.is_empty() || query.len() > 200 || query.chars().any(char::is_control) {
-                    Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "instance_id and a valid search query are required".into() })
-                } else {
-                    match runtime.block_on(theseus_bridge::request(&root, "instances.list", json!({}))) {
-                        Ok(instances) => {
-                            let selected = normalize_theseus_instances(instances).and_then(|items| items.into_iter().find(|item|
-                                item.get("instance").and_then(|instance| instance.get("id")).and_then(Value::as_str) == Some(instance_id)
-                            ));
-                            match selected.as_ref() {
-                                Some(metadata) => {
-                                    let content = metadata.get("applied_content_set");
-                                    let game_version = content.and_then(|value| value.get("game_version")).and_then(Value::as_str).unwrap_or("");
-                                    let loader = content.and_then(|value| value.get("loader")).and_then(Value::as_str).unwrap_or("vanilla");
-                                    if game_version.is_empty() {
-                                        Outcome::Error(ProtocolError { code: "instance_version_missing".into(), message: "The selected instance has no resolved Minecraft version yet".into() })
-                                    } else {
-                                        let mut facets = vec![vec!["project_type:mod".to_owned()], vec![format!("versions:{game_version}")]];
-                                        if matches!(loader, "fabric" | "forge" | "neoforge" | "quilt") {
-                                            facets.push(vec![format!("categories:{loader}")]);
-                                        }
-                                        let facets = serde_json::to_string(&facets).unwrap_or_else(|_| "[]".into());
-                                        let result = runtime.block_on(async {
-                                            reqwest::Client::builder().user_agent("Ferrum-Launcher/1.0")
-                                                .timeout(std::time::Duration::from_secs(12)).build()
-                                                .map_err(|error| error.to_string())?
-                                                .get("https://api.modrinth.com/v2/search")
-                                                .query(&[("query", query), ("facets", facets.as_str()), ("limit", "30")])
-                                                .send().await.map_err(|error| format!("Could not contact Modrinth: {error}"))?
-                                                .error_for_status().map_err(|error| format!("Modrinth search failed: {error}"))?
-                                                .json::<Value>().await.map_err(|error| format!("Invalid Modrinth response: {error}"))
-                                        });
-                                        match result {
-                                            Ok(body) => {
-                                                let results = body.get("hits").and_then(Value::as_array).into_iter().flatten().filter_map(|hit| {
-                                                    let project_id = hit.get("project_id").and_then(Value::as_str)?;
-                                                    let slug = hit.get("slug").and_then(Value::as_str)?;
-                                                    let title = hit.get("title").and_then(Value::as_str)?;
-                                                    let latest_version = hit.get("latest_version").and_then(Value::as_str).unwrap_or("");
-                                                    let versions = if latest_version.is_empty() { Vec::<String>::new() } else {
-                                                        vec![latest_version.to_owned()]
-                                                    };
-                                                    Some(json!({
-                                                        "project_id": project_id, "slug": slug, "title": title,
-                                                        "description": hit.get("description").and_then(Value::as_str).unwrap_or(""),
-                                                        "downloads": hit.get("downloads").and_then(Value::as_u64).unwrap_or(0),
-                                                        "icon_url": hit.get("icon_url").cloned().unwrap_or(Value::Null),
-                                                        "project_url": format!("https://modrinth.com/mod/{slug}"),
-                                                        "versions": versions,
-                                                        "default_version": latest_version
-                                                    }))
-                                                }).collect::<Vec<_>>();
-                                                let count = results.len();
-                                                Outcome::Success(json!({"results": results, "count": count, "minecraft_version": game_version, "loader": loader}))
-                                            }
-                                            Err(message) => Outcome::Error(ProtocolError { code: "theseus_mod_search_failed".into(), message }),
-                                        }
-                                    }
-                                }
-                                None => Outcome::Error(ProtocolError { code: "instance_not_found".into(), message: "The selected Theseus instance was not found".into() })
-                            }
-                        }
-                        Err(message) => Outcome::Error(ProtocolError { code: "theseus_instance_list_failed".into(), message })
-                    }
-                }
-            },
-            "minecraft.theseus.instances.content.list" => {
-                let instance_id = request.params.get("instance_id").and_then(Value::as_str).unwrap_or("");
-                if instance_id.is_empty() {
-                    Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "instance_id is required".into() })
-                } else {
-                    match runtime.block_on(theseus_bridge::request(&root, "instances.content.list", json!({"instance_id": instance_id}))) {
-                        Ok(value) => Outcome::Success(json!({"items": value, "backend": "theseus"})),
-                        Err(message) => Outcome::Error(ProtocolError { code: "theseus_content_list_failed".into(), message }),
-                    }
-                }
-            },
-            "minecraft.theseus.modpacks.preview" => {
-                let location = request.params.get("location").cloned().unwrap_or(Value::Null);
-                match runtime.block_on(theseus_bridge::request(&root, "packs.preview", json!({"location": location}))) {
+            "minecraft.instances.native.content.remove" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let kind = request.params.get("content_type").and_then(Value::as_str).unwrap_or("");
+                let path = request.params.get("file_path").and_then(Value::as_str).unwrap_or("");
+                match content::remove(&root, instance, kind, path) {
                     Ok(value) => Outcome::Success(value),
-                    Err(message) => Outcome::Error(ProtocolError { code: "theseus_modpack_preview_failed".into(), message }),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_remove_failed".into(), message }),
                 }
             },
-            "minecraft.theseus.modpacks.install" => {
-                let location = request.params.get("location").cloned().unwrap_or(Value::Null);
-                let post_install_edit = request.params.get("post_install_edit").cloned().unwrap_or(Value::Null);
-                match runtime.block_on(theseus_bridge::request(&root, "packs.install_modrinth", json!({
-                    "location": location,
-                    "post_install_edit": post_install_edit
-                }))) {
-                    Ok(value) => Outcome::Success(value),
-                    Err(message) => Outcome::Error(ProtocolError { code: "theseus_modpack_install_failed".into(), message }),
-                }
-            },
-            "minecraft.theseus.jobs.list" => match runtime.block_on(theseus_bridge::request(&root, "jobs.list", request.params.clone())) {
-                Ok(value) => Outcome::Success(json!({"jobs": value})),
-                Err(message) => Outcome::Error(ProtocolError { code: "theseus_jobs_list_failed".into(), message }),
-            },
-            "minecraft.theseus.jobs.get" | "minecraft.theseus.jobs.cancel"
-            | "minecraft.theseus.jobs.pause" | "minecraft.theseus.jobs.resume"
-            | "minecraft.theseus.jobs.retry" => {
-                let method = match request.method.as_str() {
-                    "minecraft.theseus.jobs.get" => "jobs.get",
-                    "minecraft.theseus.jobs.cancel" => "jobs.cancel",
-                    "minecraft.theseus.jobs.pause" => "jobs.pause",
-                    "minecraft.theseus.jobs.resume" => "jobs.resume",
-                    _ => "jobs.retry",
-                };
-                match runtime.block_on(theseus_bridge::request(&root, method, request.params.clone())) {
-                    Ok(value) => Outcome::Success(value),
-                    Err(message) => Outcome::Error(ProtocolError { code: "theseus_job_operation_failed".into(), message }),
-                }
-            },
-            
             "fme.project.create" => {
                 let path = request.params.get("project_path").and_then(Value::as_str);
                 let name = request.params.get("name").and_then(Value::as_str);
@@ -1746,7 +1627,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "module.ui.describe" => match describe_module_ui(&root) {
                 Ok(contribution) => Outcome::Success(contribution),
                 Err(message) => Outcome::Error(ProtocolError {
-                    code: "theseus_runtime_storage_unavailable".into(),
+                    code: "module_ui_describe_failed".into(),
                     message,
                 }),
             },
@@ -1797,7 +1678,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "minecraft.account.status",
                     "minecraft.account.launch_session",
                     "minecraft.account.begin_login",
-                    "minecraft.account.complete_login",
                     "minecraft.account.logout",
                     "minecraft.skin.profile",
                     "minecraft.skin.upload",
@@ -1912,9 +1792,7 @@ async fn search_curseforge_modpacks(query: &str, api_key: &str) -> Result<Value,
         let versions = files.iter()
             .filter_map(|file| {
                 let id = file.get("fileId").and_then(Value::as_u64)?;
-                let name = file.get("filename").or_else(||file.get("fileName"))
-                    .and_then(Value::as_str).unwrap_or("Modpack release");
-                Some(format!("{name} ({id})"))
+                Some(id.to_string())
             })
             .collect::<Vec<_>>();
         if versions.is_empty() { continue; }
@@ -1923,9 +1801,7 @@ async fn search_curseforge_modpacks(query: &str, api_key: &str) -> Result<Value,
             .or_else(||files.first())
             .and_then(|file| {
                 let id = file.get("fileId").and_then(Value::as_u64)?;
-                let name = file.get("filename").or_else(||file.get("fileName"))
-                    .and_then(Value::as_str).unwrap_or("Modpack release");
-                Some(format!("{name} ({id})"))
+                Some(id.to_string())
             });
         results.push(json!({
             "project_id":project_id,
@@ -1993,55 +1869,11 @@ async fn ui_data(root: &Path) -> (Vec<Value>, Vec<String>, Vec<Value>) {
 }
 
 
-// Theseus versions may expose the instance collection as a JSON array or as
-// an object containing the collection. Normalize both forms at the runtime
-// boundary so all module consumers receive one stable array shape.
-fn normalize_theseus_instances(value: Value) -> Option<Vec<Value>> {
-    match value {
-        Value::Array(items) => Some(items),
-        Value::Object(mut object) => {
-            for key in ["instances", "items", "data"] {
-                if let Some(Value::Array(items)) = object.remove(key) {
-                    return Some(items);
-                }
-            }
-            let values = object.into_values().collect::<Vec<_>>();
-            if values.iter().all(|item| item.get("instance").is_some()) {
-                Some(values)
-            } else {
-                None
-            }
-        }
-        _ => None,
-    }
-}
-
-
 async fn fetch_installed_modpack_icon(client: &reqwest::Client, metadata: &Value) -> Option<String> {
-    let link = metadata.get("link")?;
-    let source = ["modrinth_modpack", "server_project_modpack", "imported_modpack"]
-        .iter()
-        .find_map(|key| link.get(*key).filter(|value| !value.is_null()));
-
-    let mut icon_url = metadata.get("icon_url")
-        .and_then(Value::as_str)
-        .or_else(|| source.and_then(|value| value.get("icon_url")).and_then(Value::as_str))
-        .map(str::to_owned);
-
-    if icon_url.is_none() {
-        let project_id = source.and_then(|value| {
-            ["project_id", "projectId", "id", "slug"]
-                .iter().find_map(|key| value.get(*key).and_then(Value::as_str))
-        })?;
-        let url = format!("https://api.modrinth.com/v2/project/{project_id}");
-        let project = client.get(url).send().await.ok()?.error_for_status().ok()?
-            .json::<Value>().await.ok()?;
-        icon_url = project.get("icon_url").and_then(Value::as_str).map(str::to_owned);
-    }
-
-    let url = reqwest::Url::parse(icon_url.as_deref()?).ok()?;
+    let icon_url = metadata.get("icon_url").and_then(Value::as_str)?;
+    let url = reqwest::Url::parse(icon_url).ok()?;
     if url.scheme() != "https"
-        || !matches!(url.host_str(), Some("cdn.modrinth.com" | "modrinth.com"))
+        || !matches!(url.host_str(), Some("cdn.modrinth.com" | "modrinth.com" | "media.forgecdn.net"))
     {
         return None;
     }
@@ -2057,17 +1889,16 @@ async fn fetch_installed_modpack_icon(client: &reqwest::Client, metadata: &Value
     Some(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
+/// Build the Core Modpacks/Library cards from Ferrum's native instance registry.
 async fn installed_modpack_nodes(root: &Path) -> Vec<Value> {
-    let instances = match theseus_bridge::request(root, "instances.list", json!({})).await {
-        Ok(value) => match normalize_theseus_instances(value) {
-            Some(instances) => instances,
-            None => return vec![json!({"type":"text","id":"library-load-error","text":"Theseus returned an unsupported installed-instance list format."})],
-        },
-        Err(error) => return vec![json!({"type":"text","id":"library-load-error","text":format!("Could not load installed modpacks from Theseus: {error}")})],
+    let instances = match instance::list(root) {
+        Ok(value) => value.get("instances").and_then(Value::as_array).cloned().unwrap_or_default(),
+        Err(error) => return vec![json!({"type":"text","id":"library-load-error","text":format!("Could not load native Minecraft instances: {error}")})],
     };
     let icon_client = match reqwest::Client::builder()
         .user_agent("Ferrum-Launcher/1.0")
         .timeout(std::time::Duration::from_secs(8))
+        .https_only(true)
         .build()
     {
         Ok(client) => client,
@@ -2075,43 +1906,59 @@ async fn installed_modpack_nodes(root: &Path) -> Vec<Value> {
     };
     let mut cards = Vec::new();
     for metadata in instances {
-        let Some(link) = metadata.get("link") else { continue };
-        let is_modpack = link.get("modrinth_modpack").is_some()
-            || link.get("server_project_modpack").is_some()
-            || link.get("imported_modpack").is_some();
-        if !is_modpack { continue; }
-        let Some(instance) = metadata.get("instance") else { continue };
-        let Some(instance_id) = instance.get("id").and_then(Value::as_str) else { continue };
-        let title = instance.get("name").and_then(Value::as_str).unwrap_or("Installed modpack");
-        let icon_data = fetch_installed_modpack_icon(&icon_client, &metadata).await;
-        let content = metadata.get("applied_content_set");
-        let game_version = content.and_then(|value| value.get("game_version")).and_then(Value::as_str).unwrap_or("Unknown Minecraft version");
-        let loader = content.and_then(|value| value.get("loader")).and_then(Value::as_str).unwrap_or("Unknown loader");
-        let loader_version = content.and_then(|value| value.get("loader_version")).and_then(Value::as_str).unwrap_or("");
-        let loader_badge = if loader_version.is_empty() { loader.to_owned() } else { format!("{loader} {loader_version}") };
-        let description = format!("Minecraft {game_version} · {loader_badge}");
-        let mut badges = vec![format!("Minecraft {game_version}"), loader_badge];
-        if metadata.get("launch_blocked").and_then(Value::as_bool) == Some(true) {
-            badges.push("Launch blocked".to_owned());
+        let Some(directory_name) = metadata.get("directory_name").and_then(Value::as_str) else { continue };
+        let Some(game_version) = metadata.get("mc_version").and_then(Value::as_str) else { continue };
+        let title = metadata.get("pack_name").and_then(Value::as_str)
+            .or_else(|| metadata.get("name").and_then(Value::as_str))
+            .unwrap_or(directory_name);
+        let pack_version = metadata.get("pack_version").and_then(Value::as_str).unwrap_or("");
+        let loader = metadata.get("loader").and_then(Value::as_str).unwrap_or("vanilla");
+        let loader_version = metadata.get("loader_version").and_then(Value::as_str).unwrap_or("");
+        let loader_badge = if loader_version.is_empty() {
+            loader.to_owned()
+        } else {
+            format!("{loader} {loader_version}")
+        };
+        let mut badges = vec![format!("Minecraft {game_version}"), loader_badge.clone()];
+        if !pack_version.is_empty() {
+            badges.push(format!("Pack {pack_version}"));
         }
+        let source = metadata.get("source_provider").and_then(Value::as_str).unwrap_or("vanilla");
+        if source != "vanilla" {
+            badges.push(match source {
+                "modrinth" => "Modrinth".to_owned(),
+                "curseforge" | "curseforge-archive" => "CurseForge".to_owned(),
+                "modrinth-archive" => "MRPack".to_owned(),
+                other => other.to_owned(),
+            });
+        }
+        let description = if pack_version.is_empty() {
+            format!("Minecraft {game_version} · {loader_badge}")
+        } else {
+            format!("Minecraft {game_version} · {loader_badge} · {pack_version}")
+        };
+        let icon_data = fetch_installed_modpack_icon(&icon_client, &metadata).await;
         cards.push(json!({
-            "type": "modpack_card",
-            "id": format!("installed-{instance_id}"),
-            "title": title,
-            "description": description,
-            "icon_data": icon_data,
-            "badges": badges,
-            "versions": [],
-            "version_labels": [],
-            "action_label": "Play",
-            "action": {
-                "method": "minecraft.theseus.instances.launch",
-                "params": {"instance_id": instance_id}
+            "type":"modpack_card",
+            "id":format!("installed-{directory_name}"),
+            "title":title,
+            "description":description,
+            "icon_data":icon_data,
+            "badges":badges,
+            "versions":[],
+            "version_labels":[],
+            "default_version":null,
+            "instance_name":directory_name,
+            "source_provider":source,
+            "action_label":"Play",
+            "action":{
+                "method":"minecraft.instances.native.launch",
+                "params":{"instance_name":directory_name}
             }
         }));
     }
     if cards.is_empty() {
-        cards.push(json!({"type":"text","id":"library-empty","text":"No installed modpacks yet. Browse Modrinth or install a local .mrpack to get started."}));
+        cards.push(json!({"type":"text","id":"library-empty","text":"No installed Minecraft instances yet. Browse Modrinth, choose a CurseForge pack or install a local archive to get started."}));
     }
     cards
 }
@@ -2231,14 +2078,11 @@ async fn featured_modpack_nodes() -> Vec<Value> {
             }
         } else { None };
         let default_version = versions.get(default_index).cloned();
-        let mut install_params = json!({"location":{
-            "type":"fromVersionId",
-            "project_id":project.get("id").and_then(Value::as_str).unwrap_or(""),
-            "version_id":default.get("id").and_then(Value::as_str).unwrap_or(""),
-            "title":title,
-            "icon_url":project.get("icon_url").cloned().unwrap_or(Value::Null)
-        }});
-        install_params["location"]["version_id"] = json!({"$selected_version":true});
+        let install_params = json!({
+            "project_slug": slug,
+            "instance_name": title,
+            "selected_version": {"$selected_version": true}
+        });
         cards.push(json!({
             "type":"modpack_card",
             "id":format!("featured-{slug}"),
@@ -2250,7 +2094,7 @@ async fn featured_modpack_nodes() -> Vec<Value> {
             "version_labels":version_labels,
             "badges":badges,
             "default_version":default_version,
-            "action":{"method":"minecraft.theseus.modpacks.install","params":install_params}
+            "action":{"method":"minecraft.instances.install.modrinth","params":install_params}
         }));
         cards.push(json!({
             "type":"link",
@@ -2268,8 +2112,7 @@ async fn featured_modpack_nodes() -> Vec<Value> {
     nodes
 }
 
-fn describe_module_ui(root: &Path) -> Result<Value, String> {
-    theseus_bridge::prepare_runtime_data(root)?;
+fn describe_module_ui(_root: &Path) -> Result<Value, String> {
     Ok(ui::describe(ID, Vec::new()))
 }
 
@@ -2287,14 +2130,43 @@ mod module_ui_rpc_tests {
     use super::*;
 
     #[test]
-    fn normalizes_theseus_instance_collection_shapes() {
-        let item = json!({"instance":{"id":"test-instance"}});
-        assert_eq!(normalize_theseus_instances(json!([item.clone()])), Some(vec![item.clone()]));
-        assert_eq!(normalize_theseus_instances(json!({"instances":[item.clone()]})), Some(vec![item.clone()]));
-        assert_eq!(normalize_theseus_instances(json!({"test-instance":item.clone()})), Some(vec![item]));
-        assert!(normalize_theseus_instances(json!({"unexpected":true})).is_none());
-    }
+    fn native_registry_starts_empty_and_leaves_legacy_runtime_data_untouched() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir()
+            .join(format!("ferrum-native-clean-start-{}-{nonce}", std::process::id()));
+        let legacy_runtime_paths = [
+            root.join("runtime").join("modules").join(ID).join("theseus-runtime").join("data"),
+            root.join("modules").join(ID).join("theseus-runtime").join("data"),
+        ];
+        let mut legacy_databases = Vec::new();
+        for (index, legacy_runtime) in legacy_runtime_paths.iter().enumerate() {
+            std::fs::create_dir_all(legacy_runtime).unwrap();
+            let database = legacy_runtime.join("app.db");
+            std::fs::write(&database, format!("legacy account and instance state {index}")).unwrap();
+            legacy_databases.push(database);
+        }
+        let legacy_instances = root.join("legacy-custom-instances");
+        let legacy_pack = legacy_instances.join("OldPack");
+        std::fs::create_dir_all(&legacy_pack).unwrap();
+        std::fs::write(legacy_pack.join("instance.json"), br#"{"name":"OldPack","game_directory":".minecraft"}"#).unwrap();
+        let preferences_dir = preferences_path(&root).parent().unwrap().to_path_buf();
+        std::fs::create_dir_all(&preferences_dir).unwrap();
+        let legacy_preferences = json!({
+            "memory_gb": 4, "offline": false, "offline_name": "Player", "sandbox": false,
+            "migration_complete": true, "instance_directory": legacy_instances
+        });
+        std::fs::write(preferences_path(&root), serde_json::to_vec(&legacy_preferences).unwrap()).unwrap();
 
+        let listed = instance::list(&root).unwrap();
+        assert_eq!(listed["count"], 0);
+        assert!(listed["instances"].as_array().unwrap().is_empty());
+        assert!(root.join("minecraft-native-instances").is_dir());
+        assert!(legacy_pack.join("instance.json").is_file(), "legacy instance data must not be deleted during clean start");
+        assert!(legacy_databases.iter().all(|path| path.is_file()), "legacy runtime databases must not be deleted during clean start");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn module_ui_describe_returns_a_valid_contribution() {
         let root = std::env::temp_dir().join(format!("ferrum-module-ui-test-{}", std::process::id()));

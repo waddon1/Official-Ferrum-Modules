@@ -2,7 +2,12 @@
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{fs, path::{Path, PathBuf}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 const CLIENT_ID: &str = match option_env!("FERRUM_MSA_CLIENT_ID") {
     Some(value) if !value.is_empty() => value,
@@ -14,6 +19,10 @@ const SCOPE: &str = "XboxLive.signin offline_access";
 const SERVICE: &str = "io.github.waddon1.ferrum.minecraft";
 const REFRESH_TOKEN_KEY: &str = "microsoft-refresh-token";
 const CURSEFORGE_KEY: &str = "curseforge-api-key";
+const USER_AGENT: &str = concat!("Ferrum-Minecraft-Module/", env!("CARGO_PKG_VERSION"));
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+static LOGIN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static LOGIN_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -45,6 +54,63 @@ struct TokenResponse {
 fn root() -> PathBuf { crate::module_root() }
 fn account_path() -> PathBuf { root().join("microsoft-account.json") }
 fn pending_path() -> PathBuf { root().join(".microsoft-device-session.json") }
+fn login_state_path() -> PathBuf { root().join("microsoft-login-state.json") }
+
+fn write_login_state(value: &Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec(value).map_err(|error| format!("could not serialize Microsoft sign-in state: {error}"))?;
+    save_private(&login_state_path(), &bytes)
+}
+
+fn read_login_state() -> Option<Value> {
+    let bytes = fs::read(login_state_path()).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn login_outcome_state(outcome: Result<Value, String>) -> Value {
+    match outcome {
+        Ok(result) => json!({
+            "state":"complete",
+            "username":result.get("username").cloned().unwrap_or(Value::Null),
+            "message":"Microsoft sign-in completed."
+        }),
+        Err(message) => json!({"state":"failed","message":message}),
+    }
+}
+
+fn pending_login_details(state: &Value) -> Result<(String, u64, u64), String> {
+    let device_code = state.get("device_code").and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty() && value.len() <= 4096
+            && !value.chars().any(char::is_control))
+        .ok_or_else(|| "pending Microsoft sign-in has an invalid device code".to_owned())?
+        .to_owned();
+    let expires_at = state.get("expires_at").and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+        .ok_or_else(|| "pending Microsoft sign-in has an invalid expiry".to_owned())?;
+    let interval = state.get("interval").and_then(Value::as_u64).unwrap_or(5).clamp(5, 300);
+    Ok((device_code, expires_at, interval))
+}
+
+fn spawn_login_poll(generation: u64) {
+    tokio::spawn(async move {
+        let outcome = complete_login_for_generation(generation).await;
+        if LOGIN_GENERATION.load(Ordering::Acquire) == generation {
+            let state = login_outcome_state(outcome);
+            if let Err(error) = write_login_state(&state) {
+                eprintln!("Minecraft Microsoft sign-in state could not be saved: {error}");
+            }
+            LOGIN_IN_PROGRESS.store(false, Ordering::Release);
+        }
+    });
+}
+fn http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .https_only(true)
+        .user_agent(USER_AGENT)
+        .timeout(HTTP_TIMEOUT)
+        .build()
+        .map_err(|error| format!("could not configure Microsoft authentication client: {error}"))
+}
+
 fn credential() -> Result<Entry, String> {
     Entry::new(SERVICE, REFRESH_TOKEN_KEY).map_err(|e| format!("could not open operating-system credential store: {e}"))
 }
@@ -68,32 +134,156 @@ fn save_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn status() -> Result<Value, String> {
-    if !account_path().is_file() { return Ok(json!({"signed_in":false})); }
-    let bytes = fs::read(account_path()).map_err(|e| format!("could not read account profile: {e}"))?;
-    let account: Account = serde_json::from_slice(&bytes).map_err(|e| format!("account profile is invalid: {e}"))?;
-    match credential()?.get_password() {
-        Ok(_) => Ok(json!({"signed_in":true,"username":account.username,"uuid":account.uuid})),
-        Err(keyring::Error::NoEntry) => Ok(json!({"signed_in":false,"message":"Microsoft refresh token is missing; sign in again."})),
-        Err(error) => Err(format!("could not check Microsoft credentials in the operating-system credential store: {error}")),
+    let signed_in = if account_path().is_file() {
+        let bytes = fs::read(account_path()).map_err(|e| format!("could not read account profile: {e}"))?;
+        let account: Account = serde_json::from_slice(&bytes).map_err(|e| format!("account profile is invalid: {e}"))?;
+        match credential()?.get_password() {
+            Ok(_) => return Ok(json!({
+                "signed_in":true,
+                "username":account.username,
+                "uuid":account.uuid,
+                "login_state":"complete"
+            })),
+            Err(keyring::Error::NoEntry) => false,
+            Err(error) => return Err(format!("could not check Microsoft credentials in the operating-system credential store: {error}")),
+        }
+    } else {
+        false
+    };
+
+    let mut result = json!({"signed_in":signed_in});
+    if let Some(state) = read_login_state() {
+        if let Some(state_name) = state.get("state").and_then(Value::as_str) {
+            result["login_state"] = json!(state_name);
+        }
+        if let Some(message) = state.get("message").and_then(Value::as_str) {
+            result["message"] = json!(message);
+        }
+        if let Some(expires_at) = state.get("expires_at").and_then(Value::as_u64) {
+            result["expires_at"] = json!(expires_at);
+        }
     }
+    if !signed_in && result.get("message").is_none() && account_path().exists() {
+        result["message"] = json!("Microsoft refresh token is missing; sign in again.");
+    }
+    Ok(result)
 }
 
 pub async fn begin_login() -> Result<Value, String> {
     if CLIENT_ID.trim().is_empty() {
         return Err("Microsoft sign-in is not configured in this build. Set FERRUM_MSA_CLIENT_ID to an approved Microsoft application ID and rebuild the Minecraft module.".into());
     }
-    let client = reqwest::Client::builder().https_only(true).user_agent("Ferrum-Minecraft-Module/0.1.5").build().map_err(|e| e.to_string())?;
+    let client = http_client()?;
     let response = client.post(DEVICE_URL).form(&[("client_id", CLIENT_ID), ("scope", SCOPE)]).send().await
         .map_err(|e| format!("could not start Microsoft sign-in: {e}"))?.error_for_status()
         .map_err(|e| format!("Microsoft rejected sign-in: {e}"))?;
     let device: DeviceCode = response.json().await.map_err(|e| format!("invalid Microsoft device-code response: {e}"))?;
-    let state = json!({"device_code":device.device_code,"expires_at":now()+device.expires_in,"interval":device.interval.max(5)});
-    save_private(&pending_path(), &serde_json::to_vec(&state).map_err(|e| e.to_string())?)?;
-    Ok(json!({"verification_uri":device.verification_uri,"verification_uri_complete":device.verification_uri_complete,"qr_url":device.verification_uri_complete.as_deref().unwrap_or(&device.verification_uri),"user_code":device.user_code,"expires_in":device.expires_in,"interval":device.interval.max(5),"instructions":"Scan the QR code or open the verification link, enter the code if requested, and leave Ferrum open. Sign-in will finish automatically after Microsoft approves it."}))
+    if device.device_code.trim().is_empty() || device.user_code.trim().is_empty()
+        || device.verification_uri.trim().is_empty() || device.expires_in == 0
+    {
+        return Err("Microsoft returned an incomplete or expired device-code response.".into());
+    }
+    if LOGIN_IN_PROGRESS.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return Err("A Microsoft sign-in is already in progress. Finish it or sign out before starting another.".into());
+    }
+    let expires_at = now().saturating_add(device.expires_in);
+    let state = json!({"device_code":device.device_code,"expires_at":expires_at,"interval":device.interval.max(5)});
+    if let Err(error) = save_private(&pending_path(), &serde_json::to_vec(&state).map_err(|e| e.to_string())?) {
+        LOGIN_IN_PROGRESS.store(false, Ordering::Release);
+        return Err(error);
+    }
+    if let Err(error) = write_login_state(&json!({
+        "state":"pending",
+        "expires_at":expires_at,
+        "message":"Waiting for Microsoft approval. Ferrum is polling automatically."
+    })) {
+        LOGIN_IN_PROGRESS.store(false, Ordering::Release);
+        let _ = fs::remove_file(pending_path());
+        return Err(error);
+    }
+
+    // The RPC returns the device code immediately. Polling continues on this
+    // module's long-lived Tokio runtime while the launcher remains responsive.
+    let generation = LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    spawn_login_poll(generation);
+
+    Ok(json!({
+        "verification_uri":device.verification_uri,
+        "verification_uri_complete":device.verification_uri_complete,
+        "qr_url":device.verification_uri_complete.as_deref().unwrap_or(&device.verification_uri),
+        "user_code":device.user_code,
+        "expires_in":device.expires_in,
+        "interval":device.interval.max(5),
+        "polling":true,
+        "instructions":"Scan the QR code or open the verification link and approve the request. Ferrum will complete sign-in automatically; refresh account status to see the result."
+    }))
 }
 
-async fn xbox_to_minecraft(access: &str) -> Result<(String, String), String> {
-    let client = reqwest::Client::builder().https_only(true).user_agent("Ferrum-Minecraft-Module/0.1.5").build().map_err(|e| e.to_string())?;
+/// Resume a persisted device-code flow after the module process restarts.
+/// The raw device code stays inside the module's private data directory.
+pub async fn resume_pending_login() -> Result<Value, String> {
+    if status()?.get("signed_in").and_then(Value::as_bool) == Some(true) {
+        match fs::remove_file(pending_path()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("could not clear stale pending Microsoft sign-in: {error}")),
+        }
+        return Ok(json!({"resumed":false,"signed_in":true}));
+    }
+
+    let path = pending_path();
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if read_login_state().and_then(|state| state.get("state").and_then(Value::as_str).map(str::to_owned))
+                .as_deref() == Some("pending")
+            {
+                write_login_state(&json!({
+                    "state":"failed",
+                    "message":"The previous Microsoft sign-in request could not be resumed. Start sign-in again."
+                }))?;
+            }
+            return Ok(json!({"resumed":false}));
+        }
+        Err(error) => return Err(format!("could not inspect pending Microsoft sign-in: {error}")),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 65536 {
+        return Err("pending Microsoft sign-in must be a regular file no larger than 64 KiB".into());
+    }
+
+    let bytes = fs::read(&path)
+        .map_err(|error| format!("could not read pending Microsoft sign-in: {error}"))?;
+    let state: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("pending Microsoft sign-in is invalid JSON: {error}"))?;
+    let (_device_code, expires_at, _interval) = pending_login_details(&state)?;
+    if expires_at <= now() {
+        let _ = fs::remove_file(&path);
+        write_login_state(&json!({
+            "state":"failed",
+            "expires_at":expires_at,
+            "message":"The previous Microsoft sign-in request expired while Ferrum was closed. Start sign-in again."
+        }))?;
+        return Ok(json!({"resumed":false,"expired":true}));
+    }
+
+    if LOGIN_IN_PROGRESS.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return Ok(json!({"resumed":false,"already_running":true}));
+    }
+    let generation = LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    if let Err(error) = write_login_state(&json!({
+        "state":"pending",
+        "expires_at":expires_at,
+        "message":"Resuming Microsoft sign-in and waiting for approval."
+    })) {
+        LOGIN_IN_PROGRESS.store(false, Ordering::Release);
+        return Err(error);
+    }
+    spawn_login_poll(generation);
+    Ok(json!({"resumed":true,"expires_at":expires_at}))
+}
+
+async fn xbox_to_minecraft(access: &str, expected_generation: Option<u64>) -> Result<(String, String), String> {
+    let client = http_client()?;
     let xbl = client.post("https://user.auth.xboxlive.com/user/authenticate")
         .header("x-xbl-contract-version","1")
         .json(&json!({"Properties":{"AuthMethod":"RPS","SiteName":"user.auth.xboxlive.com","RpsTicket":format!("d={access}")},"RelyingParty":"http://auth.xboxlive.com","TokenType":"JWT"}))
@@ -149,6 +339,11 @@ async fn xbox_to_minecraft(access: &str) -> Result<(String, String), String> {
         username:body["name"].as_str().ok_or("Minecraft profile has no username")?.to_owned(),
         uuid:body["id"].as_str().ok_or("Minecraft profile has no UUID")?.to_owned()
     };
+    if expected_generation.is_some_and(|generation|
+        LOGIN_GENERATION.load(Ordering::Acquire) != generation)
+    {
+        return Err("Microsoft sign-in was cancelled.".into());
+    }
     save_private(&account_path(),&serde_json::to_vec(&account).map_err(|e|e.to_string())?)?;
     Ok((mc_token.to_owned(),account.username))
 }
@@ -160,17 +355,24 @@ fn brief(v:&Value)->String {
     v.to_string().chars().take(240).collect()
 }
 
-pub async fn complete_login() -> Result<Value,String> {
+async fn complete_login_for_generation(generation: u64) -> Result<Value,String> {
+    complete_login_inner(Some(generation)).await
+}
+
+async fn complete_login_inner(expected_generation: Option<u64>) -> Result<Value,String> {
     let bytes=fs::read(pending_path()).map_err(|_|"No pending Microsoft sign-in. Start sign-in first.".to_owned())?;
     let state:Value=serde_json::from_slice(&bytes).map_err(|e|format!("pending sign-in data is invalid: {e}"))?;
-    let device=state["device_code"].as_str().ok_or("pending sign-in has no device code")?.to_owned();
-    let deadline=state["expires_at"].as_u64().ok_or("pending sign-in has no expiry")?;
-    let mut interval=state["interval"].as_u64().unwrap_or(5).max(5);
-    let client=reqwest::Client::builder().https_only(true).user_agent("Ferrum-Minecraft-Module/0.1.32").build().map_err(|e|e.to_string())?;
+    let (device, deadline, mut interval)=pending_login_details(&state)?;
+    let client = http_client()?;
 
     // Microsoft device-code authentication is a polling protocol. Keep polling at
-    // the server-provided interval until approval, denial, or code expiry.
+    // the server-provided interval until approval, denial, expiry or cancellation.
     loop {
+        if expected_generation.is_some_and(|generation|
+            LOGIN_GENERATION.load(Ordering::Acquire) != generation)
+        {
+            return Err("Microsoft sign-in was cancelled.".into());
+        }
         if now() >= deadline {
             let _=fs::remove_file(pending_path());
             return Err("Microsoft sign-in code expired. Start sign-in again.".into());
@@ -189,7 +391,7 @@ pub async fn complete_login() -> Result<Value,String> {
         match body.error.as_deref() {
             Some("authorization_pending") => continue,
             Some("slow_down") => {
-                interval=interval.saturating_add(5);
+                interval=interval.saturating_add(5).min(300);
                 continue;
             }
             Some("authorization_declined") => {
@@ -214,8 +416,21 @@ pub async fn complete_login() -> Result<Value,String> {
                 }
                 let access=body.access_token.ok_or("Microsoft did not return an access token")?;
                 let refresh=body.refresh_token.ok_or("Microsoft did not return a refresh token")?;
-                let (mc_token,username)=xbox_to_minecraft(&access).await?;
+                let (mc_token,username)=xbox_to_minecraft(&access, expected_generation).await?;
+                if expected_generation.is_some_and(|generation|
+                    LOGIN_GENERATION.load(Ordering::Acquire) != generation)
+                {
+                    let _ = fs::remove_file(account_path());
+                    return Err("Microsoft sign-in was cancelled.".into());
+                }
                 credential()?.set_password(&refresh).map_err(|e|format!("could not save Microsoft refresh token to the operating-system credential store: {e}"))?;
+                if expected_generation.is_some_and(|generation|
+                    LOGIN_GENERATION.load(Ordering::Acquire) != generation)
+                {
+                    let _ = credential()?.delete_credential();
+                    let _ = fs::remove_file(account_path());
+                    return Err("Microsoft sign-in was cancelled.".into());
+                }
                 let _=fs::remove_file(pending_path());
                 let profile=status()?;
                 return Ok(json!({"signed_in":true,"username":username,"profile":profile,"minecraft_token_valid":!mc_token.is_empty()}));
@@ -228,24 +443,30 @@ pub async fn session_token() -> Result<String,String> {
     let account=status()?;
     if account["signed_in"]!=true { return Err("Sign in with Microsoft before using Minecraft Services.".into()); }
     let refresh=credential()?.get_password().map_err(|e|format!("Microsoft refresh token is unavailable in the operating-system credential store: {e}"))?;
-    let client=reqwest::Client::builder().https_only(true).user_agent("Ferrum-Minecraft-Module/0.1.5").build().map_err(|e|e.to_string())?;
+    let client = http_client()?;
     let response=client.post(TOKEN_URL).form(&[("grant_type","refresh_token"),("client_id",CLIENT_ID),("refresh_token",refresh.as_str()),("scope",SCOPE)]).send().await
         .map_err(|e|format!("Microsoft session refresh failed: {e}"))?;
     let body:TokenResponse=response.json().await.map_err(|e|format!("invalid Microsoft refresh response: {e}"))?;
     if let Some(error)=body.error { return Err(format!("Microsoft session expired ({error}); sign in again.")); }
     if let Some(rotated)=body.refresh_token { credential()?.set_password(&rotated).map_err(|e|format!("could not update Microsoft refresh token: {e}"))?; }
     let access=body.access_token.ok_or("Microsoft did not return an access token")?;
-    let (token,_)=xbox_to_minecraft(&access).await?;
+    let (token,_)=xbox_to_minecraft(&access, None).await?;
     Ok(token)
 }
 
 pub fn logout()->Result<Value,String> {
+    // Invalidate a background poller before touching the credential store.
+    // This closes the race where a nearly completed login could save a
+    // refresh token after sign-out had already deleted the previous token.
+    LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel);
+    LOGIN_IN_PROGRESS.store(false, Ordering::Release);
     match credential()?.delete_credential() {
         Ok(())|Err(keyring::Error::NoEntry)=>{},
         Err(e)=>return Err(format!("could not remove Microsoft refresh token: {e}")),
     }
     match fs::remove_file(account_path()) { Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()) }
     let _=fs::remove_file(pending_path());
+    let _=fs::remove_file(login_state_path());
     Ok(json!({"signed_out":true}))
 }
 
@@ -271,231 +492,62 @@ pub fn delete_curseforge_api_key() -> Result<Value, String> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_outcome_persists_only_public_account_state() {
+        let successful = login_outcome_state(Ok(json!({
+            "username":"FerrumPlayer",
+            "access_token":"short-lived-secret",
+            "refresh_token":"long-lived-secret"
+        })));
+        assert_eq!(successful["state"], "complete");
+        assert_eq!(successful["username"], "FerrumPlayer");
+        assert!(successful.get("access_token").is_none());
+        assert!(successful.get("refresh_token").is_none());
+
+        let failed = login_outcome_state(Err("approval declined".into()));
+        assert_eq!(failed["state"], "failed");
+        assert_eq!(failed["message"], "approval declined");
+    }
+
+    #[test]
+    fn pending_device_code_state_validates_and_bounds_poll_interval() {
+        let (code, expires_at, interval) = pending_login_details(&json!({
+            "device_code":"opaque-device-code",
+            "expires_at":123456u64,
+            "interval":1u64
+        })).unwrap();
+        assert_eq!(code, "opaque-device-code");
+        assert_eq!(expires_at, 123456);
+        assert_eq!(interval, 5);
+
+        let (_, _, capped) = pending_login_details(&json!({
+            "device_code":"opaque-device-code",
+            "expires_at":123456u64,
+            "interval":900u64
+        })).unwrap();
+        assert_eq!(capped, 300);
+        assert!(pending_login_details(&json!({"device_code":"","expires_at":1})).is_err());
+        assert!(pending_login_details(&json!({"device_code":"bad\ncode","expires_at":1})).is_err());
+        assert!(pending_login_details(&json!({"device_code":"code","expires_at":0})).is_err());
+    }
+
+    #[test]
+    fn login_generation_changes_when_a_pending_session_is_cancelled() {
+        let generation = LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+        assert_eq!(LOGIN_GENERATION.load(Ordering::Acquire), generation);
+        LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel);
+        assert_ne!(LOGIN_GENERATION.load(Ordering::Acquire), generation);
+    }
+}
+
 /// Return a short-lived Minecraft launch session without exposing the refresh token to the host.
 pub async fn launch_session() -> Result<Value, String> {
     let token = session_token().await?;
     let account = status()?;
     if account["signed_in"] != true { return Err("Sign in with Microsoft in Minecraft Settings before launching.".into()); }
     Ok(json!({"access_token":token,"username":account["username"],"uuid":account["uuid"]}))
-}
-
-
-// The Minecraft module exposes a single account flow backed by Theseus. This is
-// the same credential database used when Theseus launches installed modpacks.
-fn theseus_pending_path() -> PathBuf {
-    root().join(".theseus-microsoft-login.json")
-}
-
-fn trusted_microsoft_url(value: &str) -> bool {
-    reqwest::Url::parse(value)
-        .ok()
-        .filter(|url| url.scheme() == "https")
-        .and_then(|url| url.host_str().map(str::to_owned))
-        .is_some_and(|host| {
-            ["microsoft.com", "microsoftonline.com", "live.com"]
-                .iter()
-                .any(|domain| host == *domain || host.ends_with(&format!(".{domain}")))
-        })
-}
-
-fn clear_legacy_microsoft_auth() {
-    // The former module-owned OAuth store is no longer authoritative. Remove
-    // its stale Microsoft-only entries while preserving the separate CurseForge
-    // API key stored under the same operating-system keyring service.
-    if let Ok(entry) = credential() {
-        match entry.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(_error) => {}
-        }
-    }
-    for path in [account_path(), pending_path()] {
-        if let Err(error) = fs::remove_file(&path) {
-            if error.kind() != std::io::ErrorKind::NotFound {
-                let _ = error;
-            }
-        }
-    }
-}
-
-fn active_theseus_user(snapshot: &Value) -> Option<(String, String)> {
-    snapshot.get("users")?.as_array()?.iter()
-        .find(|user| user.get("active").and_then(Value::as_bool) == Some(true))
-        .and_then(|user| Some((
-            user.get("name")?.as_str()?.to_owned(),
-            user.get("uuid")?.as_str()?.to_owned(),
-        )))
-}
-
-pub async fn theseus_status(host_root: &Path) -> Result<Value, String> {
-    clear_legacy_microsoft_auth();
-    let snapshot = crate::theseus_bridge::request(host_root, "auth.users", json!({})).await?;
-    let users = snapshot.get("users").and_then(Value::as_array)
-        .ok_or("Theseus returned an invalid Minecraft account list")?;
-    if let Some((username, uuid)) = active_theseus_user(&snapshot) {
-        Ok(json!({
-            "signed_in": true,
-            "username": username,
-            "uuid": uuid,
-            "account_count": users.len()
-        }))
-    } else {
-        Ok(json!({"signed_in": false, "account_count": users.len()}))
-    }
-}
-
-/// Start a sign-in the user approves on any device by scanning the QR code.
-pub async fn theseus_begin_login(host_root: &Path) -> Result<Value, String> {
-    let current = theseus_status(host_root).await?;
-    if current.get("signed_in").and_then(Value::as_bool) == Some(true) {
-        return Err("A Minecraft account is already connected. Sign out first to switch accounts.".into());
-    }
-
-    let device = crate::theseus_bridge::request(host_root, "auth.device_begin", json!({})).await?;
-    let (state, shown) = device_login_session(&device, now())?;
-    // The device code is a secret: it stays in a private file, never in the UI.
-    let encoded = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
-    save_private(&theseus_pending_path(), &encoded)?;
-    Ok(shown)
-}
-
-/// Split Microsoft's response into private polling state and what the UI shows.
-fn device_login_session(device: &Value, started: u64) -> Result<(Value, Value), String> {
-    let text = |key: &str| device.get(key).and_then(Value::as_str).filter(|value| !value.is_empty())
-        .ok_or_else(|| format!("Microsoft did not return {key}"));
-    let device_code = text("device_code")?;
-    let user_code = text("user_code")?;
-    let page = text("verification_uri")?;
-    if !trusted_microsoft_url(page) {
-        return Err("Microsoft returned an unexpected sign-in address; refusing to display it.".into());
-    }
-    let mut link = reqwest::Url::parse(page).map_err(|error| error.to_string())?;
-    link.query_pairs_mut().append_pair("otc", user_code);
-    let expires_in = device.get("expires_in").and_then(Value::as_u64).unwrap_or(900).min(1800);
-    let interval = device.get("interval").and_then(Value::as_u64).unwrap_or(5).clamp(1, 30);
-    Ok((
-        json!({"device_code": device_code, "expires_at": started.saturating_add(expires_in), "interval": interval}),
-        json!({
-            "qr_url": link.as_str(),
-            "verification_uri": page,
-            "user_code": user_code,
-            "expires_in": expires_in,
-            "message": "Scan the QR code with your phone and approve the sign-in. Ferrum signs in by itself; leave it open."
-        }),
-    ))
-}
-
-/// Poll until the user approves, declines or the code expires.
-pub async fn theseus_complete_login(host_root: &Path) -> Result<Value, String> {
-    let path = theseus_pending_path();
-    let read = || -> Option<Value> {
-        let metadata = fs::symlink_metadata(&path).ok()?;
-        if !metadata.is_file() || metadata.len() > 65536 { return None; }
-        serde_json::from_slice(&fs::read(&path).ok()?).ok()
-    };
-    let state = read().ok_or("No Microsoft sign-in is pending. Start sign-in again.")?;
-    let code = state["device_code"].as_str().ok_or("Pending sign-in has no code. Start again.")?.to_owned();
-    let deadline = state["expires_at"].as_u64().unwrap_or(0);
-    let mut interval = state["interval"].as_u64().unwrap_or(5);
-
-    while now() < deadline {
-        tokio::time::sleep(Duration::from_secs(interval)).await;
-        // Sign out or a newer attempt replaces the file; stop polling the old code.
-        if read().is_none_or(|current| current["device_code"] != code.as_str()) {
-            return Err("This sign-in attempt was cancelled.".into());
-        }
-        let result = crate::theseus_bridge::request(host_root, "auth.device_poll", json!({"device_code": code})).await?;
-        if result["signed_in"] == true {
-            let _ = fs::remove_file(&path);
-            return Ok(json!({
-                "signed_in": true,
-                "username": result["name"],
-                "uuid": result["uuid"],
-                "message": format!("Signed in as {}.", result["name"].as_str().unwrap_or("your Minecraft account"))
-            }));
-        }
-        match result["error"].as_str() {
-            Some("authorization_pending") => {}
-            Some("slow_down") => interval += 5,
-            other => {
-                let _ = fs::remove_file(&path);
-                return Err(format!("Microsoft sign-in did not finish ({}). Start again.", other.unwrap_or("unknown error")));
-            }
-        }
-    }
-    let _ = fs::remove_file(&path);
-    Err("The sign-in code expired. Start again.".into())
-}
-
-pub async fn theseus_logout(host_root: &Path) -> Result<Value, String> {
-    let snapshot = crate::theseus_bridge::request(host_root, "auth.users", json!({})).await?;
-    // This module intentionally exposes one Microsoft account, not an account
-    // switcher. Remove any accounts left by the former duplicate login screens
-    // so signing out cannot silently activate a second stored account.
-    if let Some(users) = snapshot.get("users").and_then(Value::as_array) {
-        for user in users {
-            if let Some(uuid) = user.get("uuid").and_then(Value::as_str) {
-                crate::theseus_bridge::request(host_root, "auth.remove_user", json!({"uuid": uuid})).await?;
-            }
-        }
-    }
-    let _ = fs::remove_file(theseus_pending_path());
-    let mut status = theseus_status(host_root).await?;
-    if let Some(object) = status.as_object_mut() {
-        object.insert("signed_out".into(), json!(true));
-    }
-    Ok(status)
-}
-
-pub async fn require_theseus_signed_in(host_root: &Path) -> Result<(), String> {
-    let status = theseus_status(host_root).await?;
-    if status.get("signed_in").and_then(Value::as_bool) == Some(true) {
-        Ok(())
-    } else {
-        Err("Sign in with Microsoft in Minecraft > Account & Skins before opening a modpack.".into())
-    }
-}
-
-pub async fn theseus_launch_session(host_root: &Path) -> Result<Value, String> {
-    let session = crate::theseus_bridge::request(host_root, "auth.launch_session", json!({})).await?;
-    let username = session.get("username").and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or("Theseus returned a launch session without a Minecraft username")?;
-    let uuid = session.get("uuid").and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or("Theseus returned a launch session without a Minecraft UUID")?;
-    let access_token = session.get("access_token").and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .ok_or("Theseus returned a launch session without a Minecraft access token")?;
-    Ok(json!({
-        "signed_in": true,
-        "username": username,
-        "uuid": uuid,
-        "access_token": access_token
-    }))
-}
-
-
-#[cfg(test)]
-mod theseus_account_tests {
-    use super::*;
-
-    #[test]
-    fn microsoft_auth_urls_must_be_https_and_owned_by_microsoft() {
-        assert!(trusted_microsoft_url("https://login.live.com/oauth20_authorize.srf"));
-        assert!(trusted_microsoft_url("https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize"));
-        assert!(!trusted_microsoft_url("http://login.live.com/authorize"));
-        assert!(!trusted_microsoft_url("https://example.com/authorize"));
-    }
-
-    #[test]
-    fn device_login_shows_a_prefilled_link_and_hides_the_device_code() {
-        let device = json!({"device_code":"secret","user_code":"ABCD1234",
-            "verification_uri":"https://www.microsoft.com/link","expires_in":900,"interval":5});
-        let (state, shown) = device_login_session(&device, 100).unwrap();
-        assert_eq!(shown["qr_url"], "https://www.microsoft.com/link?otc=ABCD1234");
-        assert!(!shown.to_string().contains("secret"));
-        assert_eq!(state["expires_at"], 1000);
-        let bad = json!({"device_code":"s","user_code":"u","verification_uri":"https://example.com/link"});
-        assert!(device_login_session(&bad, 0).is_err());
-    }
 }

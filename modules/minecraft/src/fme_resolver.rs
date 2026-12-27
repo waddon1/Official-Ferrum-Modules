@@ -855,6 +855,67 @@ mod tests {
     }
 
     #[test]
+    fn reuses_cached_artifacts_only_after_hash_verification() {
+        use sha2::{Digest, Sha256};
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("ferrum-fme-cache-test-{}-{nonce}", std::process::id()));
+        let cached = root.join("mods/test.jar");
+        let staged = root.join("stage/test.artifact");
+        std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        let bytes = b"cached verified mod artifact";
+        std::fs::write(&cached, bytes).unwrap();
+        let digest = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let artifact = ResolvedArtifact {
+            provider: Provider::Modrinth,
+            project_id: "project123".into(),
+            version_id: "version123".into(),
+            filename: "test.jar".into(),
+            url: "https://cdn.example.org/test.jar".into(),
+            destination: "mods/test.jar".into(),
+            size: bytes.len() as u64,
+            hashes: BTreeMap::from([("sha256".into(), digest.clone())]),
+            sha256: Some(digest.clone()),
+            primary: true,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let reused = runtime.block_on(stage_verified_cached_artifact(&cached, &staged, &artifact)).unwrap();
+        assert_eq!(reused.as_deref(), Some(digest.as_str()));
+        assert_eq!(std::fs::read(&staged).unwrap(), bytes);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ignores_tampered_cached_artifacts() {
+        use sha2::{Digest, Sha256};
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("ferrum-fme-cache-bad-{}-{nonce}", std::process::id()));
+        let cached = root.join("mods/test.jar");
+        let staged = root.join("stage/test.artifact");
+        std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+        std::fs::write(&cached, b"tampered").unwrap();
+        let expected = Sha256::digest(b"correct file").iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let artifact = ResolvedArtifact {
+            provider: Provider::Modrinth,
+            project_id: "project123".into(),
+            version_id: "version123".into(),
+            filename: "test.jar".into(),
+            url: "https://cdn.example.org/test.jar".into(),
+            destination: "mods/test.jar".into(),
+            size: b"correct file".len() as u64,
+            hashes: BTreeMap::from([("sha256".into(), expected.clone())]),
+            sha256: Some(expected),
+            primary: true,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let reused = runtime.block_on(stage_verified_cached_artifact(&cached, &staged, &artifact)).unwrap();
+        assert!(reused.is_none());
+        assert!(!staged.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_path_like_filenames() {
         assert!(validate_filename("../mod.jar").is_err());
         assert!(validate_filename("folder/mod.jar").is_err());
@@ -867,11 +928,105 @@ mod tests {
 /// hashes and calculated SHA-256, then publish the files and native lockfile.
 /// Downloads are bounded to four concurrent transfers and are staged before any
 /// destination is modified.
+async fn stage_verified_cached_artifact(
+    cached_path: &std::path::Path,
+    stage_path: &std::path::Path,
+    artifact: &ResolvedArtifact,
+) -> Result<Option<String>, ResolveError> {
+    use sha1::Sha1;
+    use sha2::{Digest, Sha256, Sha512};
+    use md5::Md5;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let metadata = match tokio::fs::symlink_metadata(cached_path).await {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(ResolveError(format!("could not inspect reusable artifact: {error}"))),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() != artifact.size {
+        return Ok(None);
+    }
+    let mut input = tokio::fs::File::open(cached_path).await
+        .map_err(|error| ResolveError(format!("could not open reusable artifact: {error}")))?;
+    let mut output = tokio::fs::OpenOptions::new().write(true).create_new(true).open(stage_path).await
+        .map_err(|error| ResolveError(format!("could not create cached artifact staging file: {error}")))?;
+    let mut sha256 = Sha256::new();
+    let mut sha1 = Sha1::new();
+    let mut sha512 = Sha512::new();
+    let mut md5 = Md5::new();
+    let mut total = 0u64;
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let count = input.read(&mut buffer).await
+            .map_err(|error| ResolveError(format!("could not read reusable artifact: {error}")))?;
+        if count == 0 { break; }
+        total = total.checked_add(count as u64)
+            .ok_or_else(|| ResolveError("reusable artifact size overflow".into()))?;
+        if total > artifact.size {
+            let _ = tokio::fs::remove_file(stage_path).await;
+            return Ok(None);
+        }
+        let chunk = &buffer[..count];
+        sha256.update(chunk);
+        sha1.update(chunk);
+        sha512.update(chunk);
+        md5.update(chunk);
+        output.write_all(chunk).await
+            .map_err(|error| ResolveError(format!("could not stage reusable artifact: {error}")))?;
+    }
+    output.flush().await.map_err(|error| ResolveError(format!("could not flush reusable artifact: {error}")))?;
+    output.sync_all().await.map_err(|error| ResolveError(format!("could not sync reusable artifact: {error}")))?;
+    drop(output);
+    if total != artifact.size {
+        let _ = tokio::fs::remove_file(stage_path).await;
+        return Ok(None);
+    }
+    let digest256 = sha256.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let digest1 = sha1.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let digest512 = sha512.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    let digest_md5 = md5.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+    for (algorithm, actual) in [("sha1", digest1.as_str()), ("sha512", digest512.as_str()), ("sha256", digest256.as_str()), ("md5", digest_md5.as_str())] {
+        if let Some(expected) = artifact.hashes.get(algorithm) {
+            if !actual.eq_ignore_ascii_case(expected) {
+                let _ = tokio::fs::remove_file(stage_path).await;
+                return Ok(None);
+            }
+        }
+    }
+    if artifact.sha256.as_deref().is_some_and(|expected| !digest256.eq_ignore_ascii_case(expected)) {
+        let _ = tokio::fs::remove_file(stage_path).await;
+        return Ok(None);
+    }
+    Ok(Some(digest256))
+}
+
 pub async fn download_and_lock(
     manifest: &Manifest,
     manifest_bytes: &[u8],
     resolution: &Resolution,
     instance_root: &std::path::Path,
+) -> Result<crate::fme::Lockfile, ResolveError> {
+    download_and_lock_internal(manifest, manifest_bytes, resolution, instance_root, None).await
+}
+
+/// As above, but reuse already-installed artifacts beneath `reuse_root` when
+/// their size and all published provider hashes still match the selected version.
+pub async fn download_and_lock_reusing(
+    manifest: &Manifest,
+    manifest_bytes: &[u8],
+    resolution: &Resolution,
+    instance_root: &std::path::Path,
+    reuse_root: &std::path::Path,
+) -> Result<crate::fme::Lockfile, ResolveError> {
+    download_and_lock_internal(manifest, manifest_bytes, resolution, instance_root, Some(reuse_root)).await
+}
+
+async fn download_and_lock_internal(
+    manifest: &Manifest,
+    manifest_bytes: &[u8],
+    resolution: &Resolution,
+    instance_root: &std::path::Path,
+    reuse_root: Option<&std::path::Path>,
 ) -> Result<crate::fme::Lockfile, ResolveError> {
     use futures_util::{stream, StreamExt};
     use sha1::Sha1;
@@ -909,6 +1064,7 @@ pub async fn download_and_lock(
     fs::create_dir(&staging)
         .map_err(|error| ResolveError(format!("could not create FME staging directory: {error}")))?;
 
+    let reuse_root = reuse_root.map(std::path::Path::to_path_buf);
     let client = Client::builder().user_agent("Ferrum-Launcher/FME")
         .https_only(true).build()
         .map_err(|error| ResolveError(format!("could not create download client: {error}")))?;
@@ -921,9 +1077,16 @@ pub async fn download_and_lock(
     let downloads = stream::iter(resolution.artifacts.iter().cloned().enumerate().map(|(index, artifact)| {
         let client = client.clone();
         let curseforge_key = curseforge_key.clone();
+        let reuse_root = reuse_root.clone();
         let stage_path = staging.join(format!("{index}.artifact"));
         async move {
             let result = async {
+                if let Some(reuse_root) = reuse_root.as_ref() {
+                    let reusable_path = reuse_root.join(&artifact.destination);
+                    if let Some(digest) = stage_verified_cached_artifact(&reusable_path, &stage_path, &artifact).await? {
+                        return Ok::<_, ResolveError>((index, artifact, digest));
+                    }
+                }
                 validate_artifact_url(&artifact.url)?;
                 validate_filename(&artifact.filename)?;
                 if artifact.size == 0 || artifact.size > 2 * 1024 * 1024 * 1024 {

@@ -427,11 +427,44 @@ fn valid_id(value: &str) -> bool {
         && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+fn safe_portable_component(value: &str) -> bool {
+    if value.is_empty() || value.ends_with('.') || value.ends_with(' ')
+        || value.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let stem = value.split('.').next().unwrap_or_default()
+        .trim_end_matches(|character| character == ' ' || character == '.')
+        .to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return false;
+    }
+    !["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|suffix| {
+            suffix.len() == 1 && matches!(suffix.as_bytes()[0], b'1'..=b'9')
+        })
+    })
+}
+
 fn safe_relative_path(value: &str) -> bool {
     if value.is_empty() || value.len() > 512
         || value.contains('\\') || value.contains('\0') || value.contains(':')
         || value.starts_with('/') || value.ends_with('/')
-        || value.split('/').any(|component| component.is_empty() || component == "." || component == "..")
+        || value.split('/').any(|component| {
+            component == "." || component == ".." || !safe_portable_component(component)
+        })
+    {
+        return false;
+    }
+    let mut components = value.split('/');
+    let first = components.next().unwrap_or_default();
+    if [
+        ".ferrum", "versions", "libraries", "assets", "natives", "saves",
+    ].iter().any(|reserved| first.eq_ignore_ascii_case(reserved)) {
+        return false;
+    }
+    if components.next().is_none()
+        && (first.eq_ignore_ascii_case(MANIFEST_FILE) || first.eq_ignore_ascii_case(LOCK_FILE))
     {
         return false;
     }
@@ -559,7 +592,26 @@ path = "mods/sodium.jar"
 
     #[test]
     fn rejects_non_portable_destination_paths() {
-        for path in ["/rooted.jar", "C:/outside.jar", "mods//bad.jar", "mods/", "mods/./test.jar", "mods/../test.jar"] {
+        for path in [
+            "/rooted.jar",
+            "C:/outside.jar",
+            "mods//bad.jar",
+            "mods/",
+            "mods/./test.jar",
+            "mods/../test.jar",
+            ".ferrum/pack-overrides.json",
+            "ferrum-modpack.toml",
+            "ferrum-modpack.lock",
+            "versions/1.21.1/client.jar",
+            "libraries/org/example/library.jar",
+            "assets/indexes/1.21.json",
+            "natives/libexample.so",
+            "saves/World/level.dat",
+            "mods//duplicate.jar",
+            "mods/NUL.jar",
+            "mods/COM1.jar",
+            "mods/trailing.",
+        ] {
             assert!(!safe_relative_path(path), "accepted unsafe path: {path}");
         }
     }

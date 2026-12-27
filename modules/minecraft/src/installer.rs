@@ -30,26 +30,20 @@ pub async fn check_modpack_release(
     match provider {
         "modrinth" => {
             let url = format!("https://api.modrinth.com/v2/project/{project_id}/version");
-            let loaders = if loader.eq_ignore_ascii_case("vanilla") { Vec::<String>::new() } else { vec![loader.to_ascii_lowercase()] };
-            let mut request = client.get(url).query(&[("game_versions", format!("[\"{minecraft_version}\"]"))]);
-            if !loaders.is_empty() {
-                request = request.query(&[("loaders", serde_json::to_string(&loaders).map_err(|error| error.to_string())?)]);
-            }
-            let response = request.send().await
+            // Discover the newest published pack version even when it changes
+            // the Minecraft or loader profile. The staged archive is authoritative
+            // for the new runtime target and is validated before transaction commit.
+            let response = client.get(url).send().await
                 .map_err(|error| format!("Modrinth modpack update check failed: {error}"))?
                 .error_for_status()
                 .map_err(|error| format!("Modrinth modpack update check returned an error: {error}"))?;
             let versions: Vec<Value> = response.json().await
                 .map_err(|error| format!("Modrinth returned invalid modpack versions: {error}"))?;
-            let latest = versions.iter().find(|version| {
+            let latest = versions.iter().find(|version|
                 version.get("version_type").and_then(Value::as_str) == Some("release")
-                    && version.get("game_versions").and_then(Value::as_array)
-                        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(minecraft_version)))
-                    && (loaders.is_empty() || version.get("loaders").and_then(Value::as_array)
-                        .is_some_and(|items| items.iter().any(|item| item.as_str().is_some_and(|value| value.eq_ignore_ascii_case(loader)))))
-            });
+            );
             let Some(latest) = latest else {
-                return Ok(serde_json::json!({"available":false,"status":"No compatible release found"}));
+                return Ok(serde_json::json!({"available":false,"status":"No published release found"}));
             };
             let version_id = latest.get("id").and_then(Value::as_str)
                 .ok_or_else(|| "Modrinth release is missing its version ID".to_owned())?;
@@ -60,7 +54,11 @@ pub async fn check_modpack_release(
                 "version_id": version_id,
                 "version": version_number,
                 "published_at": latest.get("date_published"),
-                "changelog": latest.get("changelog")
+                "changelog": latest.get("changelog"),
+                "minecraft_versions": latest.get("game_versions"),
+                "loaders": latest.get("loaders"),
+                "current_minecraft_version": minecraft_version,
+                "current_loader": loader
             }))
         }
         "curseforge" => {
@@ -68,20 +66,10 @@ pub async fn check_modpack_release(
                 return Err("CurseForge modpack project ID must be numeric".into());
             }
             let api_key = crate::auth::curseforge_api_key()?;
-            let mut request = client.get(format!("https://api.curseforge.com/v1/mods/{project_id}/files"))
+            let response = client.get(format!("https://api.curseforge.com/v1/mods/{project_id}/files"))
                 .header("x-api-key", api_key)
-                .query(&[("gameVersion", minecraft_version), ("pageSize", "50"), ("index", "0")]);
-            let loader_type = match loader.to_ascii_lowercase().as_str() {
-                "forge" => Some("1"),
-                "fabric" => Some("4"),
-                "quilt" => Some("5"),
-                "neoforge" => Some("6"),
-                _ => None,
-            };
-            if let Some(loader_type) = loader_type {
-                request = request.query(&[("modLoaderType", loader_type)]);
-            }
-            let response = request.send().await
+                .query(&[("pageSize", "50"), ("index", "0")])
+                .send().await
                 .map_err(|error| format!("CurseForge modpack update check failed: {error}"))?
                 .error_for_status()
                 .map_err(|error| format!("CurseForge modpack update check returned an error: {error}"))?;
@@ -89,13 +77,11 @@ pub async fn check_modpack_release(
                 .map_err(|error| format!("CurseForge returned invalid modpack files: {error}"))?;
             let files = payload.get("data").and_then(Value::as_array)
                 .ok_or_else(|| "CurseForge response is missing its file list".to_owned())?;
-            let latest = files.iter().find(|file| {
+            let latest = files.iter().find(|file|
                 file.get("releaseType").and_then(Value::as_u64) == Some(1)
-                    && file.get("gameVersions").and_then(Value::as_array)
-                        .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(minecraft_version)))
-            });
+            );
             let Some(latest) = latest else {
-                return Ok(serde_json::json!({"available":false,"status":"No compatible release found"}));
+                return Ok(serde_json::json!({"available":false,"status":"No published release found"}));
             };
             let version_id = latest.get("id").and_then(Value::as_u64)
                 .map(|id| id.to_string())
@@ -108,7 +94,11 @@ pub async fn check_modpack_release(
                 "version_id": version_id,
                 "version": version,
                 "published_at": latest.get("fileDate"),
-                "changelog": null
+                "changelog": null,
+                "minecraft_versions": latest.get("gameVersions"),
+                "mod_loader_type": latest.get("modLoaderType"),
+                "current_minecraft_version": minecraft_version,
+                "current_loader": loader
             }))
         }
         _ => Err(format!("unsupported modpack source provider: {provider}")),
@@ -143,7 +133,7 @@ where F: FnMut(Value) {
         if selected.is_empty() || selected.len() > 128 || selected.chars().any(char::is_control) {
             return Err("invalid selected Modrinth version".into());
         }
-        versions.iter().find(|v| v.get("version_number").and_then(Value::as_str) == Some(selected))
+        versions.iter().find(|v| v.get("id").and_then(Value::as_str) == Some(selected) || v.get("version_number").and_then(Value::as_str) == Some(selected))
             .ok_or_else(|| format!("selected Modrinth version '{selected}' is no longer available"))?
     } else {
         versions.iter().find(|v| v.get("version_type").and_then(Value::as_str) == Some("release"))
@@ -274,7 +264,6 @@ where F: FnMut(Value) {
         progress(serde_json::json!({"stage":format!("Installing {loader} mod loader"),"completed_files":0,"total_files":1}));
         let version_id = crate::loaders::install_loader(&game_dir, &loader, loader_version.as_deref(), &manifest.minecraft.version).await?;
         progress(serde_json::json!({"stage":format!("Installing {loader} mod loader"),"completed_files":1,"total_files":1}));
-        copy_fme_instance_overrides(&imported_project, &game_dir)?;
         fs::copy(&manifest_path, game_dir.join(crate::fme::MANIFEST_FILE)).await
             .map_err(|error| format!("could not publish instance FME manifest: {error}"))?;
         let manifest = crate::fme::Manifest::parse(std::str::from_utf8(&fs::read(game_dir.join(crate::fme::MANIFEST_FILE)).await.map_err(|e| e.to_string())?)
@@ -292,6 +281,7 @@ where F: FnMut(Value) {
         let lock = crate::fme_resolver::download_and_lock(&expanded_manifest, &manifest_bytes, &resolution, &game_dir).await
             .map_err(|error| format!("FME mod installation failed: {error}"))?;
         progress(serde_json::json!({"stage":"FME mod installation complete","completed_files":lock.entries.len(),"total_files":lock.entries.len()}));
+        copy_fme_instance_overrides(&imported_project, &game_dir)?;
         fs::remove_dir_all(&imported_project).await.map_err(|error| format!("could not clean temporary FME import project: {error}"))?;
         let metadata = serde_json::json!({
             "name":instance_name,"pack_name":manifest.pack.name,"pack_version":manifest.pack.version,
@@ -311,6 +301,153 @@ where F: FnMut(Value) {
         }))
     }.await;
     if result.is_err() { let _ = fs::remove_dir_all(&staging).await; }
+    result
+}
+
+/// Install a local CurseForge manifest ZIP as a Ferrum-native Minecraft instance.
+pub async fn install_curseforge_archive<F>(
+    root: &Path,
+    archive_path: &Path,
+    instance_name: &str,
+    progress: &mut F,
+) -> Result<Value, String>
+where
+    F: FnMut(Value),
+{
+    if instance_name.trim().is_empty() || instance_name.len() > 100
+        || instance_name != instance_name.trim()
+        || instance_name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return Err("invalid instance name".into());
+    }
+    if archive_path.extension().and_then(|value| value.to_str())
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("zip")) {
+        return Err("selected CurseForge archive must be a .zip file".into());
+    }
+    let api_key = crate::auth::curseforge_api_key()?;
+    let instances = crate::instances_directory(root)?;
+    fs::create_dir_all(&instances).await
+        .map_err(|error| format!("could not create instances directory: {error}"))?;
+    let target = instances.join(instance_name);
+    match fs::symlink_metadata(&target).await {
+        Ok(_) => return Err("an instance with that name already exists".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("could not inspect instance destination: {error}")),
+    }
+    let staging = instances.join(format!(
+        ".install-curseforge-local-{}-{}",
+        std::process::id(),
+        DOWNLOAD_TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    fs::create_dir(&staging).await
+        .map_err(|error| format!("could not create CurseForge staging directory: {error}"))?;
+
+    let result = async {
+        let imported_project = staging.canonicalize()
+            .map_err(|error| format!("could not resolve staging directory: {error}"))?
+            .join(".fme-import");
+        progress(serde_json::json!({"stage":"Importing local CurseForge archive","completed_files":0,"total_files":1}));
+        crate::fme_archive::import_curseforge(archive_path, &imported_project, Some(&api_key)).await?;
+        let manifest_path = imported_project.join(crate::fme::MANIFEST_FILE);
+        let manifest_bytes = fs::read(&manifest_path).await
+            .map_err(|error| format!("could not read imported FME manifest: {error}"))?;
+        let manifest_text = std::str::from_utf8(&manifest_bytes)
+            .map_err(|_| "imported FME manifest is not UTF-8".to_owned())?;
+        let mut manifest = crate::fme::Manifest::parse(manifest_text).map_err(|issues|
+            issues.into_iter().map(|issue| format!("{}: {}", issue.field, issue.message))
+                .collect::<Vec<_>>().join("; ")
+        )?;
+        manifest.mods.retain(|dependency|
+            !matches!(&dependency.side, crate::fme::ModSide::Server)
+        );
+        let loader = match &manifest.minecraft.loader {
+            crate::fme::Loader::Vanilla => "vanilla",
+            crate::fme::Loader::NeoForge => "neoforge",
+            crate::fme::Loader::Fabric => "fabric",
+            crate::fme::Loader::Quilt => "quilt",
+            crate::fme::Loader::Forge => "forge",
+        }.to_owned();
+        let loader_version = manifest.minecraft.loader_version.clone();
+        let game_dir = staging.join(".minecraft");
+        progress(serde_json::json!({"stage":"Installing Minecraft runtime","completed_files":0,"total_files":1}));
+        crate::installer::install_vanilla(
+            &game_dir,
+            &root.join("cache").join("minecraft-shared"),
+            &manifest.minecraft.version,
+            &manifest.minecraft.version,
+            progress,
+        ).await?;
+        progress(serde_json::json!({"stage":"Installing Minecraft runtime","completed_files":1,"total_files":1}));
+        progress(serde_json::json!({"stage":format!("Installing {loader} mod loader"),"completed_files":0,"total_files":1}));
+        let version_id = crate::loaders::install_loader(
+            &game_dir, &loader, loader_version.as_deref(), &manifest.minecraft.version
+        ).await?;
+        progress(serde_json::json!({"stage":format!("Installing {loader} mod loader"),"completed_files":1,"total_files":1}));
+        let fme_manifest_path = game_dir.join(crate::fme::MANIFEST_FILE);
+        let imported_text = toml::to_string_pretty(&manifest)
+            .map_err(|error| format!("could not serialize imported FME manifest: {error}"))?;
+        fs::write(&fme_manifest_path, imported_text.as_bytes()).await
+            .map_err(|error| format!("could not publish instance FME manifest: {error}"))?;
+
+        progress(serde_json::json!({"stage":"Resolving CurseForge dependencies","completed_files":0,"total_files":1}));
+        let (expanded_manifest, resolution) =
+            crate::fme_resolver::resolve_manifest_with_dependencies_and_key(&manifest, Some(&api_key)).await
+                .map_err(|error| format!("FME dependency resolution failed: {error}"))?;
+        let expanded_text = toml::to_string_pretty(&expanded_manifest)
+            .map_err(|error| format!("could not serialize resolved FME manifest: {error}"))?;
+        fs::write(&fme_manifest_path, expanded_text.as_bytes()).await
+            .map_err(|error| format!("could not write resolved FME manifest: {error}"))?;
+        let resolved_bytes = fs::read(&fme_manifest_path).await
+            .map_err(|error| format!("could not read resolved FME manifest: {error}"))?;
+
+        progress(serde_json::json!({"stage":"Downloading and verifying CurseForge mods","completed_files":0,"total_files":expanded_manifest.mods.len()}));
+        let lock = crate::fme_resolver::download_and_lock(
+            &expanded_manifest, &resolved_bytes, &resolution, &game_dir
+        ).await.map_err(|error| format!("FME mod installation failed: {error}"))?;
+        progress(serde_json::json!({"stage":"CurseForge mod installation complete","completed_files":lock.entries.len(),"total_files":lock.entries.len()}));
+        copy_fme_instance_overrides(&imported_project, &game_dir)
+            .map_err(|error| format!("could not apply CurseForge overrides: {error}"))?;
+        fs::remove_dir_all(&imported_project).await
+            .map_err(|error| format!("could not clean temporary import project: {error}"))?;
+
+        let metadata = serde_json::json!({
+            "name":instance_name,
+            "pack_name":manifest.pack.name,
+            "pack_version":manifest.pack.version,
+            "mc_version":manifest.minecraft.version,
+            "loader":loader,
+            "loader_version":loader_version,
+            "version_id":version_id,
+            "game_directory":".minecraft",
+            "project":null,
+            "source_version":null,
+            "source_provider":"curseforge-archive",
+            "icon_url":null,
+            "modpack_engine":"fme",
+            "launch":{"java_path":"","memory_mb":null,"min_memory_mb":null,"jvm_args":"","game_args":""},
+            "pack_files":[]
+        });
+        fs::write(staging.join("instance.json"), serde_json::to_vec_pretty(&metadata).map_err(|e| e.to_string())?)
+            .await.map_err(|error| format!("could not write instance metadata: {error}"))?;
+        fs::rename(&staging, &target).await
+            .map_err(|error| format!("could not publish CurseForge instance: {error}"))?;
+        Ok::<Value, String>(serde_json::json!({
+            "instance":instance_name,
+            "modpack":manifest.pack.name,
+            "minecraft_version":manifest.minecraft.version,
+            "loader":loader,
+            "loader_version":loader_version,
+            "version_id":version_id,
+            "modpack_engine":"fme",
+            "managed_mod_count":expanded_manifest.mods.len(),
+            "verified_file_count":lock.entries.len(),
+            "installed":true
+        }))
+    }.await;
+
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging).await;
+    }
     result
 }
 
@@ -397,10 +534,6 @@ where F: FnMut(Value) {
             !matches!(&dependency.side, crate::fme::ModSide::Server)
         );
 
-        // Place shared and client overrides into the actual game directory. Server-only
-        // overrides are retained by standalone FME projects but are not applied to clients.
-        copy_fme_instance_overrides(&imported_project, &game_dir)
-            .map_err(|e| format!("could not apply FME modpack overrides: {e}"))?;
         std::fs::copy(&imported_manifest_path, game_dir.join(crate::fme::MANIFEST_FILE))
             .map_err(|e| format!("could not publish instance FME manifest: {e}"))?;
 
@@ -420,6 +553,8 @@ where F: FnMut(Value) {
             &expanded_manifest, &manifest_bytes, &resolution, &game_dir
         ).await.map_err(|e| format!("FME mod installation failed: {e}"))?;
         progress(serde_json::json!({"stage":"FME mod installation complete","completed_files":lock.entries.len(),"total_files":lock.entries.len()}));
+        copy_fme_instance_overrides(&imported_project, &game_dir)
+            .map_err(|error| format!("could not apply FME modpack overrides: {error}"))?;
         fs::remove_dir_all(&imported_project).await
             .map_err(|e| format!("could not clean temporary FME import project: {e}"))?;
 
@@ -456,74 +591,76 @@ where F: FnMut(Value) {
     }))
 }
 
-fn copy_fme_instance_overrides(source: &Path, game_dir: &Path) -> Result<(), String> {
-    use std::fs;
-    let source_meta = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
-    if source_meta.file_type().is_symlink() || !source_meta.is_dir() {
-        return Err("FME import directory must be a real directory".into());
+/// Install a clean vanilla instance using the same verified Mojang downloader and shared cache as modpacks.
+pub async fn install_vanilla_instance<F>(
+    root: &Path,
+    instance_name: &str,
+    minecraft_version: &str,
+    progress: &mut F,
+) -> Result<Value, String>
+where
+    F: FnMut(Value),
+{
+    if minecraft_version.is_empty()
+        || minecraft_version.len() > 32
+        || !minecraft_version.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'+'))
+    {
+        return Err("invalid Minecraft release version".into());
     }
-    for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name();
-        let name_text = name.to_string_lossy();
-        if name_text == crate::fme::MANIFEST_FILE || name_text == "server-overrides" {
-            continue;
-        }
-        let metadata = entry.file_type().map_err(|e| e.to_string())?;
-        if metadata.is_symlink() {
-            return Err("FME override tree contains a symbolic link".into());
-        }
-        if name_text == "client-overrides" {
-            if !metadata.is_dir() { return Err("client-overrides must be a directory".into()); }
-            for client_entry in fs::read_dir(entry.path()).map_err(|e| e.to_string())? {
-                let client_entry = client_entry.map_err(|e| e.to_string())?;
-                let client_type = client_entry.file_type().map_err(|e| e.to_string())?;
-                if client_type.is_symlink() { return Err("client override contains a symbolic link".into()); }
-                let target = game_dir.join(client_entry.file_name());
-                if client_type.is_dir() {
-                    copy_directory_tree(&client_entry.path(), &target)?;
-                } else if client_type.is_file() {
-                    if let Some(parent) = target.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
-                    fs::copy(client_entry.path(), target).map_err(|e| e.to_string())?;
-                } else {
-                    return Err("client override contains an unsupported filesystem entry".into());
-                }
+    let instance_name = normalize_modpack_instance_name(instance_name, minecraft_version)?;
+    let instances = crate::instances_directory(root)?;
+    let target = instances.join(&instance_name);
+    match fs::symlink_metadata(&target).await {
+        Ok(_) => return Err(format!("An instance named '{instance_name}' already exists")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("could not inspect vanilla instance destination: {error}")),
+    }
+    let staging = instances.join(format!(".staging-vanilla-{}-{}", std::process::id(), DOWNLOAD_TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    fs::create_dir(&staging).await.map_err(|error| format!("could not create vanilla instance staging directory: {error}"))?;
+    let game_dir = staging.join(".minecraft");
+    // All instance types share one verified library and asset cache.
+    let cache = root.join("cache").join("minecraft-shared");
+    let result = async {
+        install_vanilla(&game_dir, &cache, minecraft_version, minecraft_version, progress).await?;
+        let metadata = serde_json::json!({
+            "name": instance_name,
+            "pack_name": format!("Minecraft {minecraft_version}"),
+            "pack_version": minecraft_version,
+            "mc_version": minecraft_version,
+            "loader": "vanilla",
+            "loader_version": "",
+            "version_id": minecraft_version,
+            "game_directory": ".minecraft",
+            "source_provider": "vanilla",
+            "modpack_engine": "ferrum-native",
+            "launch": {
+                "java_path": "",
+                "memory_mb": null,
+                "min_memory_mb": null,
+                "jvm_args": "",
+                "game_args": ""
             }
-            continue;
-        }
-        let target = game_dir.join(&name);
-        if metadata.is_dir() {
-            copy_directory_tree(&entry.path(), &target)?;
-        } else if metadata.is_file() {
-            if let Some(parent) = target.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
-            fs::copy(entry.path(), target).map_err(|e| e.to_string())?;
-        } else {
-            return Err("FME override tree contains an unsupported filesystem entry".into());
-        }
+        });
+        fs::write(staging.join("instance.json"), serde_json::to_vec_pretty(&metadata).map_err(|error| error.to_string())?)
+            .await.map_err(|error| format!("could not write vanilla instance metadata: {error}"))?;
+        fs::rename(&staging, &target).await.map_err(|error| format!("could not publish vanilla instance: {error}"))?;
+        Ok::<(), String>(())
+    }.await;
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging).await;
     }
-    Ok(())
+    result?;
+    Ok(serde_json::json!({
+        "installed": true,
+        "instance": instance_name,
+        "minecraft_version": minecraft_version,
+        "loader": "vanilla",
+        "instance_path": target
+    }))
 }
 
-fn copy_directory_tree(source: &Path, destination: &Path) -> Result<(), String> {
-    use std::fs;
-    let metadata = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err("mod directory must be a real directory".into());
-    }
-    fs::create_dir_all(destination).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        let target = destination.join(entry.file_name());
-        if kind.is_symlink() {
-            return Err("mod directory contains a symbolic link".into());
-        } else if kind.is_dir() {
-            copy_directory_tree(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            fs::copy(entry.path(), target).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
+fn copy_fme_instance_overrides(source: &Path, game_dir: &Path) -> Result<(), String> {
+    crate::pack_overrides::copy_from_project(source, game_dir)
 }
 
 async fn cached_file_matches(
