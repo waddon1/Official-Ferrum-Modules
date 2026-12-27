@@ -39,7 +39,7 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
     ]});
 
     let instance_mods = json!({"id":"instance-content","title":"Manage Content","nodes":[
-        {"type":"text","id":"native-content-intro","text":"Manage mods, resource packs and shaders in Ferrum-native instances. These operations work directly on the selected instance folder and do not start an external mod manager."},
+        {"type":"text","id":"native-content-intro","text":"Manage mods, resource packs and shaders in Ferrum-native instances. All operations are performed directly on the selected instance."},
         input("native-content-instance-name","Instance name","Exact name from the Instances screen"),
         {"type":"group","id":"native-content-mods","label":"Mods","children":[
             {"type":"action","id":"native-content-check-updates","label":"Check for mod updates","action":{"method":"minecraft.instances.native.content.updates.check","params":{"instance_name":{"$input":"native-content-instance-name"}}}},
