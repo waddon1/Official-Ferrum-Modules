@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -20,6 +20,7 @@ const SERVICE: &str = "io.github.waddon1.ferrum.minecraft";
 const REFRESH_TOKEN_KEY: &str = "microsoft-refresh-token";
 const CURSEFORGE_KEY: &str = "curseforge-api-key";
 const LOGIN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static LOGIN_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -155,18 +156,21 @@ pub async fn begin_login() -> Result<Value, String> {
 
     // The RPC returns the device code immediately. Polling continues on this
     // module's long-lived Tokio runtime while the launcher remains responsive.
-    tokio::spawn(async {
-        let outcome = complete_login().await;
-        let state = match outcome {
-            Ok(result) => json!({
-                "state":"complete",
-                "username":result.get("username").cloned().unwrap_or(Value::Null),
-                "message":"Microsoft sign-in completed."
-            }),
-            Err(message) => json!({"state":"failed","message":message}),
-        };
-        if let Err(error) = write_login_state(&state) {
-            eprintln!("Minecraft Microsoft sign-in state could not be saved: {error}");
+    let generation = LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    tokio::spawn(async move {
+        let outcome = complete_login_for_generation(generation).await;
+        if LOGIN_GENERATION.load(Ordering::Acquire) == generation {
+            let state = match outcome {
+                Ok(result) => json!({
+                    "state":"complete",
+                    "username":result.get("username").cloned().unwrap_or(Value::Null),
+                    "message":"Microsoft sign-in completed."
+                }),
+                Err(message) => json!({"state":"failed","message":message}),
+            };
+            if let Err(error) = write_login_state(&state) {
+                eprintln!("Minecraft Microsoft sign-in state could not be saved: {error}");
+            }
         }
         LOGIN_IN_PROGRESS.store(false, Ordering::Release);
     });
@@ -183,7 +187,7 @@ pub async fn begin_login() -> Result<Value, String> {
     }))
 }
 
-async fn xbox_to_minecraft(access: &str) -> Result<(String, String), String> {
+async fn xbox_to_minecraft(access: &str, expected_generation: Option<u64>) -> Result<(String, String), String> {
     let client = reqwest::Client::builder().https_only(true).user_agent("Ferrum-Minecraft-Module/0.1.5").build().map_err(|e| e.to_string())?;
     let xbl = client.post("https://user.auth.xboxlive.com/user/authenticate")
         .header("x-xbl-contract-version","1")
@@ -240,6 +244,11 @@ async fn xbox_to_minecraft(access: &str) -> Result<(String, String), String> {
         username:body["name"].as_str().ok_or("Minecraft profile has no username")?.to_owned(),
         uuid:body["id"].as_str().ok_or("Minecraft profile has no UUID")?.to_owned()
     };
+    if expected_generation.is_some_and(|generation|
+        LOGIN_GENERATION.load(Ordering::Acquire) != generation)
+    {
+        return Err("Microsoft sign-in was cancelled.".into());
+    }
     save_private(&account_path(),&serde_json::to_vec(&account).map_err(|e|e.to_string())?)?;
     Ok((mc_token.to_owned(),account.username))
 }
@@ -252,6 +261,14 @@ fn brief(v:&Value)->String {
 }
 
 pub async fn complete_login() -> Result<Value,String> {
+    complete_login_inner(None).await
+}
+
+async fn complete_login_for_generation(generation: u64) -> Result<Value,String> {
+    complete_login_inner(Some(generation)).await
+}
+
+async fn complete_login_inner(expected_generation: Option<u64>) -> Result<Value,String> {
     let bytes=fs::read(pending_path()).map_err(|_|"No pending Microsoft sign-in. Start sign-in first.".to_owned())?;
     let state:Value=serde_json::from_slice(&bytes).map_err(|e|format!("pending sign-in data is invalid: {e}"))?;
     let device=state["device_code"].as_str().ok_or("pending sign-in has no device code")?.to_owned();
@@ -260,8 +277,13 @@ pub async fn complete_login() -> Result<Value,String> {
     let client=reqwest::Client::builder().https_only(true).user_agent("Ferrum-Minecraft-Module/0.1.32").build().map_err(|e|e.to_string())?;
 
     // Microsoft device-code authentication is a polling protocol. Keep polling at
-    // the server-provided interval until approval, denial, or code expiry.
+    // the server-provided interval until approval, denial, expiry or cancellation.
     loop {
+        if expected_generation.is_some_and(|generation|
+            LOGIN_GENERATION.load(Ordering::Acquire) != generation)
+        {
+            return Err("Microsoft sign-in was cancelled.".into());
+        }
         if now() >= deadline {
             let _=fs::remove_file(pending_path());
             return Err("Microsoft sign-in code expired. Start sign-in again.".into());
@@ -305,8 +327,21 @@ pub async fn complete_login() -> Result<Value,String> {
                 }
                 let access=body.access_token.ok_or("Microsoft did not return an access token")?;
                 let refresh=body.refresh_token.ok_or("Microsoft did not return a refresh token")?;
-                let (mc_token,username)=xbox_to_minecraft(&access).await?;
+                let (mc_token,username)=xbox_to_minecraft(&access, expected_generation).await?;
+                if expected_generation.is_some_and(|generation|
+                    LOGIN_GENERATION.load(Ordering::Acquire) != generation)
+                {
+                    let _ = fs::remove_file(account_path());
+                    return Err("Microsoft sign-in was cancelled.".into());
+                }
                 credential()?.set_password(&refresh).map_err(|e|format!("could not save Microsoft refresh token to the operating-system credential store: {e}"))?;
+                if expected_generation.is_some_and(|generation|
+                    LOGIN_GENERATION.load(Ordering::Acquire) != generation)
+                {
+                    let _ = credential()?.delete_credential();
+                    let _ = fs::remove_file(account_path());
+                    return Err("Microsoft sign-in was cancelled.".into());
+                }
                 let _=fs::remove_file(pending_path());
                 let profile=status()?;
                 return Ok(json!({"signed_in":true,"username":username,"profile":profile,"minecraft_token_valid":!mc_token.is_empty()}));
@@ -326,7 +361,7 @@ pub async fn session_token() -> Result<String,String> {
     if let Some(error)=body.error { return Err(format!("Microsoft session expired ({error}); sign in again.")); }
     if let Some(rotated)=body.refresh_token { credential()?.set_password(&rotated).map_err(|e|format!("could not update Microsoft refresh token: {e}"))?; }
     let access=body.access_token.ok_or("Microsoft did not return an access token")?;
-    let (token,_)=xbox_to_minecraft(&access).await?;
+    let (token,_)=xbox_to_minecraft(&access, None).await?;
     Ok(token)
 }
 
@@ -336,9 +371,9 @@ pub fn logout()->Result<Value,String> {
         Err(e)=>return Err(format!("could not remove Microsoft refresh token: {e}")),
     }
     match fs::remove_file(account_path()) { Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()) }
+    LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel);
     let _=fs::remove_file(pending_path());
     let _=fs::remove_file(login_state_path());
-    LOGIN_IN_PROGRESS.store(false, Ordering::Release);
     Ok(json!({"signed_out":true}))
 }
 
