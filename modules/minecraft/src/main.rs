@@ -2130,6 +2130,25 @@ mod module_ui_rpc_tests {
     use super::*;
 
     #[test]
+    fn native_registry_starts_empty_and_leaves_legacy_runtime_data_untouched() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir()
+            .join(format!("ferrum-native-clean-start-{}-{nonce}", std::process::id()));
+        let legacy_runtime = root.join("modules").join(ID).join("theseus-runtime").join("data");
+        std::fs::create_dir_all(&legacy_runtime).unwrap();
+        let legacy_database = legacy_runtime.join("app.db");
+        std::fs::write(&legacy_database, b"legacy account and instance state").unwrap();
+
+        let listed = instance::list(&root).unwrap();
+        assert_eq!(listed["count"], 0);
+        assert!(listed["instances"].as_array().unwrap().is_empty());
+        assert!(root.join("instances").is_dir());
+        assert!(legacy_database.is_file(), "legacy runtime state must not be deleted during clean start");
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn module_ui_describe_returns_a_valid_contribution() {
         let root = std::env::temp_dir().join(format!("ferrum-module-ui-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
