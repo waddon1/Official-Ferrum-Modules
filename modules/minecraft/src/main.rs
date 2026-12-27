@@ -746,6 +746,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.instances.native.content.list".into(),
                 "minecraft.instances.native.content.toggle".into(),
                 "minecraft.instances.native.content.remove".into(),
+                "minecraft.instances.native.content.search".into(),
+                "minecraft.instances.native.content.install".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
                 "minecraft.skin.library.import_url".into(),
@@ -947,6 +949,25 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 match content::list(&root, instance, kind) {
                     Ok(value) => Outcome::Success(value),
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_list_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.content.search" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let provider = request.params.get("provider").and_then(Value::as_str).unwrap_or("");
+                let query = request.params.get("query").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(content::search(&root, instance, provider, query)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_search_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.content.install" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let provider = request.params.get("provider").and_then(Value::as_str).unwrap_or("");
+                let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
+                let version = request.params.get("version_id").and_then(Value::as_str).unwrap_or("");
+                match runtime.block_on(content::install(&root, instance, provider, project, version)) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_install_failed".into(), message }),
                 }
             },
             "minecraft.instances.native.content.toggle" => {
