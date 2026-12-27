@@ -43,7 +43,7 @@ pub async fn check_modpack_release(
                 version.get("version_type").and_then(Value::as_str) == Some("release")
             );
             let Some(latest) = latest else {
-                return Ok(serde_json::json!({"available":false,"status":"No compatible release found"}));
+                return Ok(serde_json::json!({"available":false,"status":"No published release found"}));
             };
             let version_id = latest.get("id").and_then(Value::as_str)
                 .ok_or_else(|| "Modrinth release is missing its version ID".to_owned())?;
@@ -56,7 +56,9 @@ pub async fn check_modpack_release(
                 "published_at": latest.get("date_published"),
                 "changelog": latest.get("changelog"),
                 "minecraft_versions": latest.get("game_versions"),
-                "loaders": latest.get("loaders")
+                "loaders": latest.get("loaders"),
+                "current_minecraft_version": minecraft_version,
+                "current_loader": loader
             }))
         }
         "curseforge" => {
@@ -79,7 +81,7 @@ pub async fn check_modpack_release(
                 file.get("releaseType").and_then(Value::as_u64) == Some(1)
             );
             let Some(latest) = latest else {
-                return Ok(serde_json::json!({"available":false,"status":"No compatible release found"}));
+                return Ok(serde_json::json!({"available":false,"status":"No published release found"}));
             };
             let version_id = latest.get("id").and_then(Value::as_u64)
                 .map(|id| id.to_string())
@@ -94,7 +96,9 @@ pub async fn check_modpack_release(
                 "published_at": latest.get("fileDate"),
                 "changelog": null,
                 "minecraft_versions": latest.get("gameVersions"),
-                "mod_loader_type": latest.get("modLoader")
+                "mod_loader_type": latest.get("modLoaderType"),
+                "current_minecraft_version": minecraft_version,
+                "current_loader": loader
             }))
         }
         _ => Err(format!("unsupported modpack source provider: {provider}")),
