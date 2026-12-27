@@ -234,10 +234,27 @@ fn collect_tree(source: &Path, relative: &Path, files: &mut Vec<(PathBuf, PathBu
     Ok(())
 }
 
+fn managed_fme_paths(game_dir: &Path) -> Result<HashSet<String>, String> {
+    let path = game_dir.join(crate::fme::LOCK_FILE);
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|error| format!("could not inspect FME lockfile before applying pack overrides: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 16 * 1024 * 1024 {
+        return Err("FME lockfile must be a regular file no larger than 16 MiB before applying pack overrides".into());
+    }
+    let contents = fs::read_to_string(&path)
+        .map_err(|error| format!("could not read FME lockfile before applying pack overrides: {error}"))?;
+    let lock = crate::fme::Lockfile::parse(&contents).map_err(|issues| {
+        format!("FME lockfile is invalid before applying pack overrides: {}", issues.into_iter()
+            .map(|issue| format!("{}: {}", issue.field, issue.message))
+            .collect::<Vec<_>>().join("; "))
+    })?;
+    Ok(lock.entries.into_iter().map(|entry| entry.path).collect())
+}
+
 /// Copy supported client overrides from a normalized imported pack project and
-/// record their integrity. Files under mods/ are copied but deliberately not
-/// included in this config registry; the FME lockfile/provider manager owns
-/// mod JAR replacement semantics.
+/// record their integrity. Provider-managed destinations in the FME lockfile
+/// take precedence; all other bundled files, including local mod JARs, are
+/// tracked so later pack updates can safely replace/remove them.
 pub fn copy_from_project(source: &Path, game_dir: &Path) -> Result<(), String> {
     let source_meta = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
     if source_meta.file_type().is_symlink() || !source_meta.is_dir() {
@@ -275,6 +292,7 @@ pub fn copy_from_project(source: &Path, game_dir: &Path) -> Result<(), String> {
     }
 
     files.sort_by(|left, right| left.1.cmp(&right.1));
+    let managed_paths = managed_fme_paths(game_dir)?;
     let mut seen = HashSet::new();
     let mut registry = OverrideRegistry::default();
     let mut total = 0u64;
@@ -282,6 +300,11 @@ pub fn copy_from_project(source: &Path, game_dir: &Path) -> Result<(), String> {
         let relative_text = relative.to_str().ok_or("pack override path is not valid UTF-8")?.to_owned();
         if !seen.insert(relative_text.clone()) {
             return Err(format!("pack contains duplicate client override path {relative_text}"));
+        }
+        // Provider-managed files have already been installed from the verified
+        // lockfile. Do not let a bundled override overwrite the selected version.
+        if managed_paths.contains(&relative_text) {
+            continue;
         }
         let (source_size, source_hash) = digest_file(&source_file)?;
         total = total.checked_add(source_size).ok_or("pack override size overflow")?;
@@ -303,9 +326,6 @@ pub fn copy_from_project(source: &Path, game_dir: &Path) -> Result<(), String> {
             return Err(format!("installed pack override {} failed integrity verification", relative.display()));
         }
 
-        if relative.components().next().is_some_and(|part| part.as_os_str().to_str().is_some_and(|name| name.eq_ignore_ascii_case("mods"))) {
-            continue;
-        }
         registry.entries.push(OverrideEntry {
             path: relative_text,
             size: source_size,
