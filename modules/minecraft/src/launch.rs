@@ -1,5 +1,5 @@
 //! Native Minecraft launcher and process lifecycle.
-//! This module launches Ferrum-owned instances without starting Theseus.
+//! This module launches Ferrum-owned instances directly through the native Rust process manager.
 
 use serde_json::{json, Map, Value};
 use std::{
