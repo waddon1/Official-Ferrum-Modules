@@ -544,6 +544,55 @@ mod tests {
     }
 
     #[test]
+    fn provider_update_can_take_over_an_unchanged_pack_owned_mod_override() {
+        let (root, instance, stage) = prepare_update_fixture("provider-takeover");
+        let game = instance.join(".minecraft");
+        let stage_game = stage.join(".minecraft");
+        let old_bytes = b"old local override jar";
+        let provider_bytes = b"new provider jar";
+        fs::write(game.join("mods/local.jar"), old_bytes).unwrap();
+        fs::write(stage_game.join("mods/local.jar"), provider_bytes).unwrap();
+
+        use sha2::{Digest, Sha256};
+        let old_hash = Sha256::digest(old_bytes).iter()
+            .map(|byte| format!("{byte:02x}")).collect::<String>();
+        fs::create_dir_all(game.join(".ferrum")).unwrap();
+        fs::write(game.join(".ferrum/pack-overrides.json"), serde_json::to_vec(&json!({
+            "schema":1,
+            "entries":[{"path":"mods/local.jar","size":old_bytes.len(),"sha256":old_hash}]
+        })).unwrap()).unwrap();
+
+        let previous = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "0".repeat(64),
+            entries: Vec::new(),
+        };
+        let next = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "1".repeat(64),
+            entries: vec![lock_entry("mods/local.jar", provider_bytes, "provider-v2")],
+        };
+        fs::write(stage_game.join(crate::fme::LOCK_FILE), next.to_toml().unwrap()).unwrap();
+
+        let summary = publish_update_transaction(
+            &instance,
+            &game,
+            &stage,
+            &stage_game,
+            &previous,
+            &next,
+            b"new manifest",
+            br#"{"name":"Pack","pack_version":"2"}"#,
+        ).unwrap();
+
+        assert_eq!(fs::read(game.join("mods/local.jar")).unwrap(), provider_bytes);
+        assert_eq!(summary["provider_managed_files"], 1);
+        let registry: Value = serde_json::from_slice(&fs::read(game.join(".ferrum/pack-overrides.json")).unwrap()).unwrap();
+        assert!(registry["entries"].as_array().unwrap().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn failed_modpack_update_rolls_back_managed_files_and_preserves_unmanaged_collisions() {
         let (root, instance, stage) = prepare_update_fixture("rollback");
         let game = instance.join(".minecraft");
