@@ -877,6 +877,16 @@ pub fn status(root: &Path, instance_name: Option<&str>) -> Result<Value, String>
     Ok(json!({"running":running,"exited":exited,"count":count}))
 }
 
+
+/// Refuse filesystem mutations while the instance's game process is live.
+pub fn ensure_stopped(root: &Path, instance_name: &str) -> Result<(), String> {
+    let state = status(root, Some(instance_name))?;
+    if state.get("running").and_then(Value::as_array).is_some_and(|items| !items.is_empty()) {
+        return Err("stop Minecraft before changing this instance".into());
+    }
+    Ok(())
+}
+
 pub async fn stop(root: &Path, name: &str) -> Result<Value, String> {
     let child = {
         let mut map = children().lock().map_err(|_| "Minecraft process registry is unavailable")?;
