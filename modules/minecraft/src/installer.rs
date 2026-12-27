@@ -353,7 +353,7 @@ where
         .map_err(|error| format!("could not create CurseForge staging directory: {error}"))?;
 
     let result = async {
-        let imported_project = staging.canonicalize().await
+        let imported_project = staging.canonicalize()
             .map_err(|error| format!("could not resolve staging directory: {error}"))?
             .join(".fme-import");
         progress(serde_json::json!({"stage":"Importing local CurseForge archive","completed_files":0,"total_files":1}));
