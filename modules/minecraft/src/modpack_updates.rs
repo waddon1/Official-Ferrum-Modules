@@ -824,6 +824,53 @@ mod tests {
     }
 
     #[test]
+    fn runtime_migration_rejects_missing_client_jar_before_mutating_instance() {
+        let (root, instance, stage) = prepare_update_fixture("runtime-invalid");
+        let game = instance.join(".minecraft");
+        let stage_game = stage.join(".minecraft");
+        let version = "1.21.1";
+        let version_dir = stage_game.join("versions").join(version);
+        fs::create_dir_all(&version_dir).unwrap();
+        fs::write(version_dir.join(format!("{version}.json")), serde_json::to_vec(&json!({
+            "id":version,
+            "type":"release",
+            "downloads":{"client":{"url":"https://launcher.mojang.com/client.jar","sha1":"0".repeat(40)}}
+        })).unwrap()).unwrap();
+
+        let empty = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "1".repeat(64),
+            entries: Vec::new(),
+        };
+        fs::write(stage_game.join(crate::fme::LOCK_FILE), empty.to_toml().unwrap()).unwrap();
+        let metadata = serde_json::to_vec(&json!({
+            "name":"Pack",
+            "mc_version":version,
+            "loader":"vanilla",
+            "loader_version":null,
+            "version_id":version
+        })).unwrap();
+
+        let error = publish_update_transaction(
+            &instance,
+            &game,
+            &stage,
+            &stage_game,
+            &empty,
+            &empty,
+            b"new manifest",
+            &metadata,
+        ).unwrap_err();
+
+        assert!(error.contains("client JAR"));
+        assert!(!game.join("versions").exists());
+        assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"old manifest");
+        assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), b"old lock");
+        assert_eq!(fs::read(instance.join("instance.json")).unwrap(), br#"{"name":"Pack","pack_version":"1"}"#);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn runtime_migration_rolls_back_new_profiles_when_later_publication_fails() {
         let (root, instance, stage) = prepare_update_fixture("runtime-rollback");
         let game = instance.join(".minecraft");
