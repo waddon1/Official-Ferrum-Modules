@@ -731,7 +731,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.account.status".into(),
                 "minecraft.account.launch_session".into(),
                 "minecraft.account.begin_login".into(),
-                "minecraft.account.complete_login".into(),
                 "minecraft.account.logout".into(),
                 "minecraft.instances.native.list".into(),
                 "minecraft.instances.native.inspect".into(),
@@ -819,10 +818,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "minecraft.account.begin_login" => match runtime.block_on(auth::begin_login()) {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_begin_failed".into(), message }),
-            },
-            "minecraft.account.complete_login" => match runtime.block_on(auth::complete_login()) {
-                Ok(value) => Outcome::Success(value),
-                Err(message) => Outcome::Error(ProtocolError { code: "minecraft_login_finish_failed".into(), message }),
             },
             "minecraft.account.logout" => match auth::logout() {
                 Ok(value) => Outcome::Success(value),
@@ -1680,7 +1675,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     "minecraft.account.status",
                     "minecraft.account.launch_session",
                     "minecraft.account.begin_login",
-                    "minecraft.account.complete_login",
                     "minecraft.account.logout",
                     "minecraft.skin.profile",
                     "minecraft.skin.upload",
