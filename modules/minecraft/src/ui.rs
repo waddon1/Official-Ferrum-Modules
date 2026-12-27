@@ -158,10 +158,10 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
                                 { "type": "text", "id": "account-intro", "text": "Connect your Microsoft account to manage your Minecraft: Java Edition profile and skin." },
                                 { "type": "action", "id": "account-status", "label": "Refresh account status", "action": { "method": "minecraft.account.status", "params": {} } },
                                 { "type": "dialog", "id": "microsoft-sign-in-dialog", "label": "Sign in with Microsoft", "children": [
-                                    { "type": "text", "id": "microsoft-sign-in-intro", "text": "Press Start, then scan the QR code with your phone and approve the sign-in. Ferrum finishes by itself." },
+                                    { "type": "text", "id": "microsoft-sign-in-intro", "text": "Press Start, then scan the QR code with your phone and approve the sign-in. Ferrum continues checking Microsoft approval in the background." },
                                     { "type": "action", "id": "microsoft-sign-in", "label": "Start Microsoft sign-in", "action": { "method": "minecraft.account.begin_login", "params": {} } },
                                     { "type": "status", "id": "account-sign-in-result", "key": "microsoft-sign-in" },
-                                    { "type": "text", "id": "microsoft-sign-in-waiting", "text": "After you approve the QR request, Ferrum automatically completes sign-in and refreshes the account status." }
+                                    { "type": "text", "id": "microsoft-sign-in-waiting", "text": "Ferrum completes sign-in automatically after approval. Press Refresh account status to confirm that your Minecraft account is connected." }
                                 ] },
                                 { "type": "action", "id": "microsoft-sign-out", "label": "Sign out", "action": { "method": "minecraft.account.logout", "params": {} } },
                                 { "type": "status", "id": "account-status-result", "key": "account-status" },
