@@ -42,6 +42,9 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
         {"type":"text","id":"native-content-intro","text":"Manage mods, resource packs and shaders in Ferrum-native instances. These operations work directly on the selected instance folder and do not start an external mod manager."},
         input("native-content-instance-name","Instance name","Exact name from the Instances screen"),
         {"type":"group","id":"native-content-mods","label":"Mods","children":[
+            {"type":"action","id":"native-content-check-updates","label":"Check for mod updates","action":{"method":"minecraft.instances.native.content.updates.check","params":{"instance_name":{"$input":"native-content-instance-name"}}}},
+            {"type":"status","id":"native-content-check-updates-status","key":"native-content-check-updates"},
+            {"type":"data_list","id":"native-content-update-results","key":"native-content-check-updates","collection":"updates","primary_field":"latest_version_name","subtitle_field":"file_path","secondary_fields":["provider","project_id","current_version_id","latest_version_id"]},
             input("native-content-mod-query","Search mods","Sodium, JEI, Create…"),
             {"type":"action","id":"native-content-search-modrinth","label":"Search Modrinth mods","action":{"method":"minecraft.instances.native.content.search","params":{"instance_name":{"$input":"native-content-instance-name"},"provider":"modrinth","query":{"$input":"native-content-mod-query"}}}},
             {"type":"status","id":"native-content-search-modrinth-status","key":"native-content-search-modrinth"},
@@ -240,6 +243,7 @@ mod tests {
             "minecraft.instances.native.content.remove",
             "minecraft.instances.native.content.search",
             "minecraft.instances.native.content.install",
+            "minecraft.instances.native.content.updates.check",
         ] {
             assert!(manager_text.contains(method), "native content manager must expose {method}");
             assert!(permitted.contains(method), "Core must permit {method}");
@@ -247,7 +251,8 @@ mod tests {
         assert!(!manager_text.contains("minecraft.theseus."),
             "native content manager must not call Theseus");
         for node_id in [
-            "native-content-instance-name", "native-content-list-mods",
+            "native-content-instance-name", "native-content-check-updates",
+            "native-content-update-results", "native-content-list-mods",
             "native-content-mod-list", "native-content-search-modrinth",
             "native-content-modrinth-results", "native-content-search-curseforge",
             "native-content-curseforge-results", "native-content-list-resourcepacks",
