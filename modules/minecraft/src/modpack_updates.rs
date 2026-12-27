@@ -216,8 +216,19 @@ fn ensure_safe_parent(root: &Path, relative: &Path) -> Result<(), String> {
 }
 
 fn valid_runtime_version_id(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 128
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    if value.is_empty() || value.len() > 128 || matches!(value, "." | "..")
+        || value.ends_with('.') || value.ends_with(' ')
+        || !value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    {
+        return false;
+    }
+    let stem = value.split('.').next().unwrap_or_default().to_ascii_uppercase();
+    !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                suffix.len() == 1 && matches!(suffix.as_bytes()[0], b'1'..=b'9')
+            })
+        })
 }
 
 fn runtime_profile_specs(metadata: &Value) -> Result<Vec<(String, Option<String>)>, String> {
@@ -767,6 +778,23 @@ mod tests {
         assert!(!fs::read_dir(&instance).unwrap().any(|entry|
             entry.unwrap().file_name().to_string_lossy().starts_with(".ferrum-pack-update-backup-")));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_profile_specs_reject_traversal_and_nonportable_ids() {
+        for id in [".", "..", "CON", "NUL", "COM1", "LPT9", "1.21.1."] {
+            let metadata = json!({
+                "mc_version":"1.21.1",
+                "loader":"vanilla",
+                "version_id":id
+            });
+            assert!(runtime_profile_specs(&metadata).is_err(), "accepted unsafe runtime ID {id}");
+        }
+        assert!(runtime_profile_specs(&json!({
+            "mc_version":"1.21.1",
+            "loader":"vanilla",
+            "version_id":"1.21.1"
+        })).is_ok());
     }
 
     #[test]
