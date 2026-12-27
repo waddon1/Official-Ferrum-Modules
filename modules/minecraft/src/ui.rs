@@ -194,6 +194,7 @@ pub fn refreshed_by(method: &str) -> Option<&'static str> {
         | "minecraft.instances.native.delete" => Some("native-instance-list"),
         "minecraft.instances.native.content.install" | "minecraft.instances.native.content.remove"
         | "minecraft.instances.native.content.toggle" => Some("native-content-list-mods"),
+        "minecraft.instances.native.content.update" => Some("native-content-check-updates"),
         "minecraft.theseus.modpacks.install" | "minecraft.theseus.instances.modpack.apply_update"
         | "minecraft.theseus.instances.rename" | "minecraft.theseus.instances.remove"
         | "minecraft.theseus.instances.duplicate" => Some("refresh-instances"),
