@@ -569,6 +569,15 @@ mod tests {
         }).unwrap()).unwrap();
     }
 
+    fn write_empty_lock(game_dir: &Path) {
+        let lock = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "0".repeat(64),
+            entries: Vec::new(),
+        };
+        fs::write(game_dir.join(crate::fme::LOCK_FILE), lock.to_toml().unwrap()).unwrap();
+    }
+
     #[test]
     fn registry_validation_rejects_reserved_paths_and_duplicates() {
         let duplicate = OverrideRegistry { schema: REGISTRY_SCHEMA, entries: vec![
@@ -659,6 +668,7 @@ mod tests {
         fs::create_dir_all(game.join("config")).unwrap();
         fs::create_dir_all(stage.join("config")).unwrap();
         fs::create_dir_all(&backup).unwrap();
+        write_empty_lock(&stage);
         fs::write(game.join("config/common.toml"), b"old").unwrap();
         fs::write(game.join("config/obsolete.toml"), b"obsolete").unwrap();
         fs::write(stage.join("config/common.toml"), b"new").unwrap();
@@ -731,6 +741,7 @@ mod tests {
         fs::create_dir_all(game.join("config")).unwrap();
         fs::create_dir_all(stage.join("config")).unwrap();
         fs::create_dir_all(&backup).unwrap();
+        write_empty_lock(&stage);
         fs::write(game.join("config/local.toml"), b"user-edited").unwrap();
         fs::write(game.join("config/untracked.toml"), b"user-owned").unwrap();
         fs::write(stage.join("config/local.toml"), b"pack-updated").unwrap();
