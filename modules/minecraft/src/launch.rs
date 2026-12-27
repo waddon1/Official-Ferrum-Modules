@@ -171,34 +171,58 @@ fn process_start_token(_pid: u32) -> Result<Option<u64>, String> {
     Ok(None)
 }
 
+fn canonical_process_path(path: &Path, label: &str) -> Result<Option<PathBuf>, String> {
+    match path.canonicalize() {
+        Ok(path) => Ok(Some(path)),
+        // A process can exit between reading /proc/<pid>/stat and inspecting
+        // its executable or working directory. Treat that race as "not live".
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("could not resolve {label}: {error}")),
+    }
+}
+
 fn process_matches(record: &ProcessRecord) -> Result<bool, String> {
     let Some(current_start) = process_start_token(record.pid)? else { return Ok(false); };
     if current_start != record.process_start_token { return Ok(false); }
 
     #[cfg(target_os = "linux")]
     {
-        let executable = fs::read_link(format!("/proc/{}/exe", record.pid))
-            .map_err(|error| format!("could not inspect Minecraft executable identity: {error}"))?
-            .canonicalize().map_err(|error| format!("could not resolve Minecraft executable identity: {error}"))?;
-        let expected_executable = Path::new(&record.executable).canonicalize()
-            .map_err(|error| format!("recorded Minecraft executable is unavailable: {error}"))?;
+        let executable_link = match fs::read_link(format!("/proc/{}/exe", record.pid)) {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(format!("could not inspect Minecraft executable identity: {error}")),
+        };
+        let Some(executable) = canonical_process_path(&executable_link, "Minecraft executable identity")? else {
+            return Ok(false);
+        };
+        let Some(expected_executable) = canonical_process_path(Path::new(&record.executable), "recorded Minecraft executable")? else {
+            return Ok(false);
+        };
         if executable != expected_executable { return Ok(false); }
 
-        let working_directory = fs::read_link(format!("/proc/{}/cwd", record.pid))
-            .map_err(|error| format!("could not inspect Minecraft working directory: {error}"))?
-            .canonicalize().map_err(|error| format!("could not resolve Minecraft working directory: {error}"))?;
-        let expected_directory = Path::new(&record.game_directory).canonicalize()
-            .map_err(|error| format!("recorded Minecraft game directory is unavailable: {error}"))?;
+        let directory_link = match fs::read_link(format!("/proc/{}/cwd", record.pid)) {
+            Ok(path) => path,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(format!("could not inspect Minecraft working directory: {error}")),
+        };
+        let Some(working_directory) = canonical_process_path(&directory_link, "Minecraft working directory")? else {
+            return Ok(false);
+        };
+        let Some(expected_directory) = canonical_process_path(Path::new(&record.game_directory), "recorded Minecraft game directory")? else {
+            return Ok(false);
+        };
         return Ok(working_directory == expected_directory);
     }
 
     #[cfg(windows)]
     {
         let Some((executable, command_line, _)) = windows_process_details(record.pid)? else { return Ok(false); };
-        let expected_executable = Path::new(&record.executable).canonicalize()
-            .map_err(|error| format!("recorded Java executable is unavailable: {error}"))?;
-        let actual_executable = Path::new(&executable).canonicalize()
-            .map_err(|error| format!("could not resolve running Java executable: {error}"))?;
+        let Some(expected_executable) = canonical_process_path(Path::new(&record.executable), "recorded Java executable")? else {
+            return Ok(false);
+        };
+        let Some(actual_executable) = canonical_process_path(Path::new(&executable), "running Java executable")? else {
+            return Ok(false);
+        };
         return Ok(actual_executable == expected_executable
             && command_line.contains(&record.game_directory));
     }
