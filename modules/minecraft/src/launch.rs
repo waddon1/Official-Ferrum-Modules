@@ -81,6 +81,13 @@ fn merge_version(parent: Value, child: Value) -> Value {
             "minimumLauncherVersion"] {
             if let Some(value) = object.get(key) { merged[key] = value.clone(); }
         }
+        if let Some(child_downloads) = object.get("downloads").and_then(Value::as_object) {
+            let mut downloads = merged.get("downloads").and_then(Value::as_object).cloned().unwrap_or_default();
+            for (key, value) in child_downloads {
+                downloads.insert(key.clone(), value.clone());
+            }
+            merged["downloads"] = Value::Object(downloads);
+        }
     }
     merged
 }
@@ -272,9 +279,10 @@ fn memory_mb(root: &Path, metadata: &Value) -> u32 {
 fn custom_java(metadata: &Value) -> Result<Option<PathBuf>, String> {
     let value = metadata.pointer("/launch/java_path").and_then(Value::as_str).unwrap_or("").trim();
     if value.is_empty() { return Ok(None); }
-    let path = PathBuf::from(value);
-    let meta = fs::symlink_metadata(&path).map_err(|e| format!("configured Java executable is unavailable: {e}"))?;
-    if meta.file_type().is_symlink() || !meta.is_file() { return Err("configured Java path must be a regular executable file".into()); }
+    let path = PathBuf::from(value).canonicalize()
+        .map_err(|e| format!("configured Java executable is unavailable: {e}"))?;
+    let meta = fs::symlink_metadata(&path).map_err(|e| format!("could not inspect configured Java: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() { return Err("configured Java path must resolve to a regular executable file".into()); }
     Ok(Some(path))
 }
 
@@ -387,6 +395,12 @@ fn build_arguments(
         args.push(format!("-Djna.tmpdir={}", vars["natives_directory"]));
         args.extend(["-cp".into(), classpath.clone()]);
     }
+    if !args.iter().any(|arg| arg.starts_with("-Djava.library.path=")) {
+        args.push(format!("-Djava.library.path={}", vars["natives_directory"]));
+    }
+    if !args.iter().any(|arg| arg.starts_with("-Djna.tmpdir=")) {
+        args.push(format!("-Djna.tmpdir={}", vars["natives_directory"]));
+    }
     if !args.iter().any(|arg| arg == "-cp" || arg == "-classpath" || arg.contains(&classpath)) {
         args.extend(["-cp".into(), classpath]);
     }
@@ -495,7 +509,40 @@ mod tests {
         let parent = json!({"libraries":[{"name":"a:b:1"},{"name":"c:d:1"}],
             "arguments":{"jvm":["-Dparent=true"],"game":["--username"]},"assets":"legacy"});
         let child = json!({"libraries":[{"name":"c:d:2"},{"name":"e:f:2"}],
-            "arguments":{"jvm":["-Dchild=true"],"game":[format!("{}{{auth_player_name}}", '$')]},"mainClass":"example.Main"});
+            "arguments":{"jvm":["-Dchild=true"],"game":[format!("{}{{auth_player_name}}", '
+        let merged = merge_version(parent, child);
+        assert_eq!(merged["libraries"].as_array().unwrap().len(), 3);
+        assert_eq!(merged["libraries"][1]["name"], "c:d:2");
+        assert_eq!(merged["arguments"]["jvm"].as_array().unwrap().len(), 2);
+        assert_eq!(merged["arguments"]["game"].as_array().unwrap().len(), 2);
+        assert_eq!(merged["assets"], "legacy");
+        assert_eq!(merged["downloads"]["client"]["url"], "child-client.jar");
+        assert_eq!(merged["mainClass"], "example.Main");
+    }
+
+    #[test]
+    fn legacy_argument_parser_keeps_quoted_paths_together() {
+        let parsed = parse_legacy_arguments("--username Steve --gameDir \"/tmp/My Game\" --demo").unwrap();
+        assert_eq!(parsed, vec!["--username", "Steve", "--gameDir", "/tmp/My Game", "--demo"]);
+        assert!(parse_legacy_arguments("\"unterminated").is_err());
+    }
+
+    #[test]
+    fn maven_paths_reject_traversal() {
+        assert_eq!(maven_path("org.lwjgl:lwjgl:3.3.3:natives-linux").unwrap(),
+            PathBuf::from("org/lwjgl/lwjgl/3.3.3/lwjgl-3.3.3-natives-linux.jar"));
+        assert!(maven_path("../../evil:artifact:1").is_err());
+    }
+
+    #[test]
+    fn relative_paths_and_version_ids_are_validated() {
+        assert!(safe_relative("../outside").is_err());
+        assert!(safe_relative("libraries/a.jar").is_ok());
+        assert!(!valid_id("../escape"));
+    }
+}
+)]},
+            "downloads":{"client":{"url":"child-client.jar"}},"mainClass":"example.Main"});
         let merged = merge_version(parent, child);
         assert_eq!(merged["libraries"].as_array().unwrap().len(), 3);
         assert_eq!(merged["libraries"][1]["name"], "c:d:2");
