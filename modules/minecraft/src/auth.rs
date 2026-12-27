@@ -19,6 +19,8 @@ const SCOPE: &str = "XboxLive.signin offline_access";
 const SERVICE: &str = "io.github.waddon1.ferrum.minecraft";
 const REFRESH_TOKEN_KEY: &str = "microsoft-refresh-token";
 const CURSEFORGE_KEY: &str = "curseforge-api-key";
+const USER_AGENT: &str = concat!("Ferrum-Minecraft-Module/", env!("CARGO_PKG_VERSION"));
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 static LOGIN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static LOGIN_GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -74,6 +76,15 @@ fn login_outcome_state(outcome: Result<Value, String>) -> Value {
         Err(message) => json!({"state":"failed","message":message}),
     }
 }
+fn http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .https_only(true)
+        .user_agent(USER_AGENT)
+        .timeout(HTTP_TIMEOUT)
+        .build()
+        .map_err(|error| format!("could not configure Microsoft authentication client: {error}"))
+}
+
 fn credential() -> Result<Entry, String> {
     Entry::new(SERVICE, REFRESH_TOKEN_KEY).map_err(|e| format!("could not open operating-system credential store: {e}"))
 }
@@ -136,7 +147,7 @@ pub async fn begin_login() -> Result<Value, String> {
     if CLIENT_ID.trim().is_empty() {
         return Err("Microsoft sign-in is not configured in this build. Set FERRUM_MSA_CLIENT_ID to an approved Microsoft application ID and rebuild the Minecraft module.".into());
     }
-    let client = reqwest::Client::builder().https_only(true).user_agent("Ferrum-Minecraft-Module/0.1.5").build().map_err(|e| e.to_string())?;
+    let client = http_client()?;
     let response = client.post(DEVICE_URL).form(&[("client_id", CLIENT_ID), ("scope", SCOPE)]).send().await
         .map_err(|e| format!("could not start Microsoft sign-in: {e}"))?.error_for_status()
         .map_err(|e| format!("Microsoft rejected sign-in: {e}"))?;
@@ -192,7 +203,7 @@ pub async fn begin_login() -> Result<Value, String> {
 }
 
 async fn xbox_to_minecraft(access: &str, expected_generation: Option<u64>) -> Result<(String, String), String> {
-    let client = reqwest::Client::builder().https_only(true).user_agent("Ferrum-Minecraft-Module/0.1.5").build().map_err(|e| e.to_string())?;
+    let client = http_client()?;
     let xbl = client.post("https://user.auth.xboxlive.com/user/authenticate")
         .header("x-xbl-contract-version","1")
         .json(&json!({"Properties":{"AuthMethod":"RPS","SiteName":"user.auth.xboxlive.com","RpsTicket":format!("d={access}")},"RelyingParty":"http://auth.xboxlive.com","TokenType":"JWT"}))
@@ -278,7 +289,7 @@ async fn complete_login_inner(expected_generation: Option<u64>) -> Result<Value,
     let device=state["device_code"].as_str().ok_or("pending sign-in has no device code")?.to_owned();
     let deadline=state["expires_at"].as_u64().ok_or("pending sign-in has no expiry")?;
     let mut interval=state["interval"].as_u64().unwrap_or(5).max(5);
-    let client=reqwest::Client::builder().https_only(true).user_agent("Ferrum-Minecraft-Module/0.1.32").build().map_err(|e|e.to_string())?;
+    let client = http_client()?;
 
     // Microsoft device-code authentication is a polling protocol. Keep polling at
     // the server-provided interval until approval, denial, expiry or cancellation.
@@ -358,7 +369,7 @@ pub async fn session_token() -> Result<String,String> {
     let account=status()?;
     if account["signed_in"]!=true { return Err("Sign in with Microsoft before using Minecraft Services.".into()); }
     let refresh=credential()?.get_password().map_err(|e|format!("Microsoft refresh token is unavailable in the operating-system credential store: {e}"))?;
-    let client=reqwest::Client::builder().https_only(true).user_agent("Ferrum-Minecraft-Module/0.1.5").build().map_err(|e|e.to_string())?;
+    let client = http_client()?;
     let response=client.post(TOKEN_URL).form(&[("grant_type","refresh_token"),("client_id",CLIENT_ID),("refresh_token",refresh.as_str()),("scope",SCOPE)]).send().await
         .map_err(|e|format!("Microsoft session refresh failed: {e}"))?;
     let body:TokenResponse=response.json().await.map_err(|e|format!("invalid Microsoft refresh response: {e}"))?;
