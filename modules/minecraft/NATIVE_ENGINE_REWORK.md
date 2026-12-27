@@ -35,7 +35,7 @@ Provider-specific code must not own instance lifecycle. Modrinth and CurseForge 
 - Verified dependency/cache reuse when existing files match their expected size and hashes.
 - Modpack update preview and explicit apply for supported Modrinth/CurseForge releases.
 - Transactional lockfile reconciliation with tests for successful managed-file replacement, unmanaged-file preservation and rollback after a destination collision.
-- Client-side pack overrides are installed from normalized FME projects and tracked in a SHA-256 registry. Updates replace or remove only unchanged files Ferrum previously installed; locally modified and untracked files remain user-owned. These override changes share the modpack transaction backup/rollback path.
+- Client-side pack overrides, including bundled local mod JARs, are installed after provider-managed FME files and tracked in a SHA-256 registry. Provider lockfile destinations take precedence. Updates replace or remove only unchanged files Ferrum previously installed; locally modified and untracked files remain user-owned. Override changes share the modpack transaction backup/rollback path.
 - Persistent process records capture PID, OS process-start identity, Java executable and game working directory. Status and Stop can recover a process after the module restarts, with identity checks to avoid acting on a recycled PID.
 - Core Modpacks/Library installed cards now come from the native instance registry and use the native Play action.
 
@@ -47,7 +47,7 @@ Provider-specific code must not own instance lifecycle. Modrinth and CurseForge 
 - A destination already owned by an unmanaged file is never overwritten.
 - Modpack updates reconcile FME lockfile-managed provider files and separately reconcile tracked client-side pack overrides. Files that no longer match Ferrum's recorded SHA-256 are treated as user-owned and preserved.
 - Existing untracked files are never adopted or overwritten by a pack update. Pack overrides that collide with existing user files are skipped and remain untracked.
-- Pack override files under `mods/` are left to FME's provider-managed mod-file system and are not added to the config override registry.
+- Bundled local JARs and other client override files are tracked by the override registry. When a destination is also present in the provider lockfile, the provider-managed artifact wins and the override registry relinquishes ownership of that path.
 - In-place modpack updates currently require the same Minecraft version, loader and loader profile. Runtime changes are rejected without changing the installed instance.
 - Legacy account, instance and game data is not deleted during this rework. A new sign-in may be required because the native module uses its own secure credential store.
 
