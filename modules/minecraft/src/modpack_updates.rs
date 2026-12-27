@@ -627,7 +627,7 @@ mod tests {
             br#"{"name":"Pack","pack_version":"2"}"#,
         ).unwrap_err();
 
-        assert!(error.contains("new lock"));
+        assert!(error.contains("could not publish updated"));
         assert_eq!(fs::read(game.join("config/pack.toml")).unwrap(), old_bytes);
         assert_eq!(fs::read(game.join(".ferrum/pack-overrides.json")).unwrap(), old_registry);
         assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"old manifest");
