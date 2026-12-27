@@ -116,7 +116,7 @@ fn dispatch(request: Request) -> Response {
             let backup_root = request.params.get("backup_root").and_then(Value::as_str)
                 .filter(|path| !path.trim().is_empty()).map(Path::new);
             match ferrum_mass_effect_module::install_executor::execute_project_milan_install(
-                Path::new(archive_path), Path::new(game_root), backup_root, &target_root,
+                Path::new(archive_path), Path::new(game_root), backup_root, Path::new(target_root),
             ) {
                 Ok(result) => success(request.id, json!({
                     "status": result.status,
