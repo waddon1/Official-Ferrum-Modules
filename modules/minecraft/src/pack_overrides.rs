@@ -48,6 +48,16 @@ fn registry_path(game_dir: &Path) -> PathBuf {
     game_dir.join(REGISTRY_DIRECTORY).join(REGISTRY_FILENAME)
 }
 
+fn first_component_is(relative: &Path, name: &str) -> bool {
+    relative.components().next()
+        .and_then(|component| component.as_os_str().to_str())
+        .is_some_and(|component| component.eq_ignore_ascii_case(name))
+}
+
+fn is_saved_world_path(relative: &Path) -> bool {
+    first_component_is(relative, "saves")
+}
+
 fn safe_relative(value: &str) -> Result<PathBuf, String> {
     if value.is_empty() || value.len() > 4096 || value.starts_with('/')
         || value.contains('\\') || value.contains(':')
@@ -57,11 +67,13 @@ fn safe_relative(value: &str) -> Result<PathBuf, String> {
     let path = Path::new(value);
     let components: Vec<_> = path.components().collect();
     let first_name = components.first().and_then(|part| part.as_os_str().to_str());
-    let reserved = first_name.is_some_and(|name| name.eq_ignore_ascii_case(REGISTRY_DIRECTORY))
-        || (components.len() == 1 && first_name.is_some_and(|name| {
-            name.eq_ignore_ascii_case(crate::fme::MANIFEST_FILE)
-                || name.eq_ignore_ascii_case(crate::fme::LOCK_FILE)
-        }));
+    let reserved = first_name.is_some_and(|name| {
+        [" .ferrum", "versions", "libraries", "assets", "natives"]
+            .iter().any(|reserved| name.eq_ignore_ascii_case(reserved.trim()))
+    }) || (components.len() == 1 && first_name.is_some_and(|name| {
+        name.eq_ignore_ascii_case(crate::fme::MANIFEST_FILE)
+            || name.eq_ignore_ascii_case(crate::fme::LOCK_FILE)
+    }));
     if components.is_empty()
         || components.iter().any(|part| !matches!(part, Component::Normal(_)))
         || reserved
@@ -328,13 +340,28 @@ pub fn copy_from_project(source: &Path, game_dir: &Path) -> Result<(), String> {
 
         ensure_safe_parent(game_dir, &relative)?;
         let destination = game_dir.join(&relative);
-        match fs::symlink_metadata(&destination) {
+        let destination_exists = match fs::symlink_metadata(&destination) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() =>
                 return Err(format!("pack override destination {} is not a regular file", relative.display())),
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
             Err(error) => return Err(format!("could not inspect pack override destination: {error}")),
+        };
+
+        if is_saved_world_path(&relative) {
+            // Pack-provided example worlds may be copied on first installation,
+            // but saved worlds are always user data and are never update-managed.
+            if !destination_exists {
+                fs::copy(&source_file, &destination)
+                    .map_err(|error| format!("could not install pack world {}: {error}", relative.display()))?;
+                let (installed_size, installed_hash) = digest_file(&destination)?;
+                if installed_size != source_size || installed_hash != source_hash {
+                    return Err(format!("installed pack world {} failed integrity verification", relative.display()));
+                }
+            }
+            continue;
         }
+
         fs::copy(&source_file, &destination)
             .map_err(|error| format!("could not install pack override {}: {error}", relative.display()))?;
         let (installed_size, installed_hash) = digest_file(&destination)?;
@@ -436,6 +463,11 @@ pub fn reconcile_update(
         let old = previous_map.get(&path_text);
         let new = next_map.get(&path_text);
         let destination = game_dir.join(&relative);
+        if is_saved_world_path(&relative) {
+            // Do not replace, delete, or newly adopt a world during pack update.
+            preserved += 1;
+            continue;
+        }
         if next_provider_paths.contains(&normalized_path_key(&path_text)) {
             let provider_file = fs::symlink_metadata(&destination)
                 .map_err(|error| format!("new provider-managed file {path_text} is unavailable after installation: {error}"))?;
@@ -653,6 +685,25 @@ mod tests {
     }
 
     #[test]
+    fn pack_import_copies_bundled_world_once_without_registering_it() {
+        let root = temp("world-import");
+        let project = root.join("project");
+        let game = root.join("game");
+        fs::create_dir_all(project.join("client-overrides/saves/ExampleWorld")).unwrap();
+        fs::create_dir_all(game.join("saves/ExampleWorld")).unwrap();
+        fs::write(project.join("client-overrides/saves/ExampleWorld/level.dat"), b"pack world").unwrap();
+        fs::write(game.join("saves/ExampleWorld/level.dat"), b"existing user world").unwrap();
+        fs::write(project.join(crate::fme::MANIFEST_FILE), b"manifest").unwrap();
+        write_empty_lock(&game);
+
+        copy_from_project(&project, &game).unwrap();
+
+        assert_eq!(fs::read(game.join("saves/ExampleWorld/level.dat")).unwrap(), b"existing user world");
+        assert!(read_registry(&game).unwrap().entries.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn pack_import_rejects_symlinked_client_override_tree() {
         #[cfg(unix)]
         {
@@ -740,6 +791,39 @@ mod tests {
         assert!(read_registry(&game).unwrap().entries.is_empty());
         assert_eq!(summary["provider_managed_files"], 1);
         assert_eq!(summary["preserved_user_files"], 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_never_replaces_or_deletes_saved_worlds() {
+        let root = temp("saved-world-preserve");
+        let game = root.join("game");
+        let stage = root.join("stage");
+        let backup = root.join("backup");
+        fs::create_dir_all(game.join("saves/ExistingWorld")).unwrap();
+        fs::create_dir_all(stage.join("saves/ExistingWorld")).unwrap();
+        fs::create_dir_all(stage.join("saves/NewWorld")).unwrap();
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(game.join("saves/ExistingWorld/level.dat"), b"user world").unwrap();
+        fs::write(stage.join("saves/ExistingWorld/level.dat"), b"pack replacement").unwrap();
+        fs::write(stage.join("saves/NewWorld/level.dat"), b"new example world").unwrap();
+        write_empty_lock(&stage);
+        write_fixture_registry(&game, vec![
+            entry("saves/ExistingWorld/level.dat", b"user world")
+        ]);
+        write_fixture_registry(&stage, vec![
+            entry("saves/ExistingWorld/level.dat", b"pack replacement"),
+            entry("saves/NewWorld/level.dat", b"new example world"),
+        ]);
+
+        let mut backed_up = Vec::new();
+        let mut published = Vec::new();
+        let summary = reconcile_update(&game, &stage, &backup, &mut backed_up, &mut published).unwrap();
+
+        assert_eq!(fs::read(game.join("saves/ExistingWorld/level.dat")).unwrap(), b"user world");
+        assert!(!game.join("saves/NewWorld/level.dat").exists());
+        assert!(read_registry(&game).unwrap().entries.is_empty());
+        assert_eq!(summary["preserved_user_files"], 2);
         fs::remove_dir_all(root).unwrap();
     }
 
