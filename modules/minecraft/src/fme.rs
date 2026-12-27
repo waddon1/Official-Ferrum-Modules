@@ -437,7 +437,9 @@ fn safe_relative_path(value: &str) -> bool {
     }
     let mut components = value.split('/');
     let first = components.next().unwrap_or_default();
-    if first.eq_ignore_ascii_case(".ferrum") {
+    if [
+        ".ferrum", "versions", "libraries", "assets", "natives", "saves",
+    ].iter().any(|reserved| first.eq_ignore_ascii_case(reserved)) {
         return false;
     }
     if components.next().is_none()
@@ -579,6 +581,11 @@ path = "mods/sodium.jar"
             ".ferrum/pack-overrides.json",
             "ferrum-modpack.toml",
             "ferrum-modpack.lock",
+            "versions/1.21.1/client.jar",
+            "libraries/org/example/library.jar",
+            "assets/indexes/1.21.json",
+            "natives/libexample.so",
+            "saves/World/level.dat",
         ] {
             assert!(!safe_relative_path(path), "accepted unsafe path: {path}");
         }
