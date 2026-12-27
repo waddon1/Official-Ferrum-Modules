@@ -453,8 +453,8 @@ pub async fn install(
     let staging = instance_path.join(format!(".ferrum-content-stage-{}-{nonce}", std::process::id()));
     fs::create_dir(&staging).map_err(|error| format!("could not create content staging directory: {error}"))?;
     let result = async {
-        let lock = crate::fme_resolver::download_and_lock(
-            &expanded_manifest, manifest_bytes.as_bytes(), &resolution, &staging
+        let lock = crate::fme_resolver::download_and_lock_reusing(
+            &expanded_manifest, manifest_bytes.as_bytes(), &resolution, &staging, &game_dir
         ).await.map_err(|error| error.to_string())?;
         let mods_dir = game_dir.join("mods");
         ensure_real_directory(&mods_dir, "mods directory")?;
@@ -873,8 +873,8 @@ pub async fn apply_update(
     let staging = instance_path.join(format!(".ferrum-content-update-{}-{nonce}", std::process::id()));
     fs::create_dir(&staging).map_err(|error| format!("could not create mod update staging directory: {error}"))?;
     let result = async {
-        let next_lock = crate::fme_resolver::download_and_lock(
-            &expanded, manifest_bytes.as_bytes(), &resolution, &staging
+        let next_lock = crate::fme_resolver::download_and_lock_reusing(
+            &expanded, manifest_bytes.as_bytes(), &resolution, &staging, &game_dir
         ).await.map_err(|error| error.to_string())?;
         let registry = registry_directory(&game_dir)?;
         let backup_root = staging.join(".previous");
