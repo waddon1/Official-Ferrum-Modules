@@ -672,73 +672,7 @@ where
 }
 
 fn copy_fme_instance_overrides(source: &Path, game_dir: &Path) -> Result<(), String> {
-    use std::fs;
-    let source_meta = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
-    if source_meta.file_type().is_symlink() || !source_meta.is_dir() {
-        return Err("FME import directory must be a real directory".into());
-    }
-    for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let name = entry.file_name();
-        let name_text = name.to_string_lossy();
-        if name_text == crate::fme::MANIFEST_FILE || name_text == "server-overrides" {
-            continue;
-        }
-        let metadata = entry.file_type().map_err(|e| e.to_string())?;
-        if metadata.is_symlink() {
-            return Err("FME override tree contains a symbolic link".into());
-        }
-        if name_text == "client-overrides" {
-            if !metadata.is_dir() { return Err("client-overrides must be a directory".into()); }
-            for client_entry in fs::read_dir(entry.path()).map_err(|e| e.to_string())? {
-                let client_entry = client_entry.map_err(|e| e.to_string())?;
-                let client_type = client_entry.file_type().map_err(|e| e.to_string())?;
-                if client_type.is_symlink() { return Err("client override contains a symbolic link".into()); }
-                let target = game_dir.join(client_entry.file_name());
-                if client_type.is_dir() {
-                    copy_directory_tree(&client_entry.path(), &target)?;
-                } else if client_type.is_file() {
-                    if let Some(parent) = target.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
-                    fs::copy(client_entry.path(), target).map_err(|e| e.to_string())?;
-                } else {
-                    return Err("client override contains an unsupported filesystem entry".into());
-                }
-            }
-            continue;
-        }
-        let target = game_dir.join(&name);
-        if metadata.is_dir() {
-            copy_directory_tree(&entry.path(), &target)?;
-        } else if metadata.is_file() {
-            if let Some(parent) = target.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
-            fs::copy(entry.path(), target).map_err(|e| e.to_string())?;
-        } else {
-            return Err("FME override tree contains an unsupported filesystem entry".into());
-        }
-    }
-    Ok(())
-}
-
-fn copy_directory_tree(source: &Path, destination: &Path) -> Result<(), String> {
-    use std::fs;
-    let metadata = fs::symlink_metadata(source).map_err(|e| e.to_string())?;
-    if metadata.file_type().is_symlink() || !metadata.is_dir() {
-        return Err("mod directory must be a real directory".into());
-    }
-    fs::create_dir_all(destination).map_err(|e| e.to_string())?;
-    for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        let target = destination.join(entry.file_name());
-        if kind.is_symlink() {
-            return Err("mod directory contains a symbolic link".into());
-        } else if kind.is_dir() {
-            copy_directory_tree(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            fs::copy(entry.path(), target).map_err(|e| e.to_string())?;
-        }
-    }
-    Ok(())
+    crate::pack_overrides::copy_from_project(source, game_dir)
 }
 
 async fn cached_file_matches(
