@@ -655,6 +655,364 @@ pub async fn check_updates(root: &Path, instance_name: &str) -> Result<Value, St
         "checked_managed_mods":checked_managed_mods}))
 }
 
+fn sha256_file(path: &Path) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let meta = fs::symlink_metadata(path).map_err(|e| format!("could not inspect managed mod: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("managed mod must be a regular file, not a symbolic link".into());
+    }
+    let mut file = fs::File::open(path).map_err(|e| format!("could not open managed mod: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|e| format!("could not hash managed mod: {e}"))?;
+        if count == 0 { break; }
+        hasher.update(&buffer[..count]);
+    }
+    Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn verify_registry_file(game_dir: &Path, record: &Value) -> Result<PathBuf, String> {
+    let relative = record.get("file_path").and_then(Value::as_str)
+        .ok_or_else(|| "native content registry record is missing file_path".to_owned())?;
+    validate_mod_destination(relative)?;
+    let path = game_dir.join(relative);
+    let meta = fs::symlink_metadata(&path)
+        .map_err(|e| format!("managed mod {} is missing or inaccessible: {e}", relative))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!("managed mod {} is not a regular file", relative));
+    }
+    if record.get("size").and_then(Value::as_u64) != Some(meta.len()) {
+        return Err(format!("managed mod {} was modified outside Ferrum; refusing to replace it", relative));
+    }
+    let expected = record.get("sha256").and_then(Value::as_str)
+        .ok_or_else(|| "native content registry record is missing SHA-256".to_owned())?;
+    if !sha256_file(&path)?.eq_ignore_ascii_case(expected) {
+        return Err(format!("managed mod {} failed its recorded SHA-256 check", relative));
+    }
+    Ok(path)
+}
+
+fn registry_record_path(game_dir: &Path, provider: &str, project_id: &str) -> Result<PathBuf, String> {
+    let registry = registry_directory(game_dir)?;
+    if !matches!(provider, "modrinth" | "curseforge" | "direct") {
+        return Err("unsupported managed content provider".into());
+    }
+    if project_id.is_empty() || project_id.len() > 128
+        || !project_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return Err("invalid managed content project ID".into());
+    }
+    Ok(registry.join(format!("{provider}-{project_id}.json")))
+}
+
+fn provider_for(entry: &crate::fme::LockEntry) -> &'static str {
+    match &entry.provider {
+        crate::fme::Provider::Modrinth => "modrinth",
+        crate::fme::Provider::CurseForge => "curseforge",
+        crate::fme::Provider::Direct => "direct",
+    }
+}
+
+fn registry_value(entry: &crate::fme::LockEntry) -> Value {
+    json!({
+        "provider":provider_for(entry),
+        "project_id":entry.project_id,
+        "version_id":entry.version_id,
+        "file_path":entry.path,
+        "filename":entry.filename,
+        "size":entry.size,
+        "sha256":entry.sha256,
+        "pinned":false
+    })
+}
+
+/// Apply one explicitly selected provider version. Existing user files are never
+/// overwritten; previously managed files are backed up and restored on failure.
+pub async fn apply_update(
+    root: &Path,
+    instance_name: &str,
+    provider: &str,
+    project_id: &str,
+    version_id: &str,
+) -> Result<Value, String> {
+    if provider != "modrinth" && provider != "curseforge" {
+        return Err("provider must be modrinth or curseforge".into());
+    }
+    if project_id.is_empty() || project_id.len() > 128
+        || !project_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return Err("invalid provider project ID".into());
+    }
+    if version_id.is_empty() || version_id.len() > 128
+        || !version_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
+        return Err("invalid provider version ID".into());
+    }
+
+    let (instance_path, game_dir, metadata) = instance_context(root, instance_name)?;
+    let target = target_manifest(&metadata, Vec::new())?;
+    if target.minecraft.loader == crate::fme::Loader::Vanilla {
+        return Err("Mods require a Fabric, Quilt, Forge or NeoForge instance.".into());
+    }
+    let records = read_managed_records(&game_dir)?;
+    let old_record = records.iter().find(|record|
+        record.get("provider").and_then(Value::as_str) == Some(provider)
+            && record.get("project_id").and_then(Value::as_str) == Some(project_id)
+    ).cloned().ok_or_else(|| "this project is not installed as Ferrum-managed content".to_owned())?;
+    if old_record.get("pinned").and_then(Value::as_bool) == Some(true) {
+        return Err("this mod is pinned; unpin it before applying an update".into());
+    }
+    let old_file = verify_registry_file(&game_dir, &old_record)?;
+    let old_version = old_record.get("version_id").and_then(Value::as_str).unwrap_or("");
+    if old_version == version_id {
+        return Err("the selected version is already installed".into());
+    }
+
+    let (install_path, version_label) = match provider {
+        "modrinth" => {
+            let versions = crate::fme_resolver::list_modrinth_project_versions(project_id, &target, 100).await
+                .map_err(|error| error.to_string())?;
+            let selected = versions.iter().find(|item|
+                item.get("version_id").and_then(Value::as_str) == Some(version_id)
+            ).ok_or_else(|| "selected Modrinth update is not compatible with this Minecraft instance".to_owned())?;
+            (
+                selected.get("install_path").and_then(Value::as_str).unwrap_or("").to_owned(),
+                selected.get("version_number").and_then(Value::as_str).unwrap_or(version_id).to_owned()
+            )
+        }
+        "curseforge" => {
+            let key = crate::auth::curseforge_api_key()?;
+            let versions = crate::fme_resolver::list_curseforge_project_versions(project_id, &target, &key, 100).await
+                .map_err(|error| error.to_string())?;
+            let selected = versions.iter().find(|item|
+                item.get("version_id").and_then(Value::as_str) == Some(version_id)
+            ).ok_or_else(|| "selected CurseForge update is not compatible with this Minecraft instance".to_owned())?;
+            (
+                selected.get("install_path").and_then(Value::as_str).unwrap_or("").to_owned(),
+                selected.get("name").and_then(Value::as_str).unwrap_or(version_id).to_owned()
+            )
+        }
+        _ => unreachable!(),
+    };
+    validate_mod_destination(&install_path)?;
+
+    let provider_kind = if provider == "modrinth" {
+        crate::fme::Provider::Modrinth
+    } else {
+        crate::fme::Provider::CurseForge
+    };
+    let mut dependencies = Vec::with_capacity(records.len() + 1);
+    for record in &records {
+        let record_provider = record.get("provider").and_then(Value::as_str).unwrap_or("");
+        let record_project = record.get("project_id").and_then(Value::as_str).unwrap_or("");
+        let record_version = record.get("version_id").and_then(Value::as_str).unwrap_or("");
+        let record_path = record.get("file_path").and_then(Value::as_str).unwrap_or("");
+        if record_provider == "direct" {
+            return Err("this instance contains a direct-download managed mod; update its manifest manually before using provider mod updates".into());
+        }
+        let (kind, selected_version, selected_path, pinned) =
+            if record_provider == provider && record_project == project_id {
+                (provider_kind.clone(), version_id.to_owned(), install_path.clone(), false)
+            } else {
+                let kind = match record_provider {
+                    "modrinth" => crate::fme::Provider::Modrinth,
+                    "curseforge" => crate::fme::Provider::CurseForge,
+                    _ => return Err(format!("unsupported managed provider: {record_provider}")),
+                };
+                (kind, record_version.to_owned(), record_path.to_owned(), true)
+            };
+        dependencies.push(crate::fme::ModDependency {
+            enabled: true,
+            provider: kind,
+            project_id: record_project.to_owned(),
+            version_id: selected_version,
+            path: selected_path,
+            direct_url: None,
+            expected_size: None,
+            expected_hashes: Default::default(),
+            side: crate::fme::ModSide::Both,
+            required: true,
+            pinned,
+        });
+    }
+    let mut found_target = false;
+    for dependency in &dependencies {
+        if dependency.provider == provider_kind && dependency.project_id == project_id {
+            found_target = true;
+            break;
+        }
+    }
+    if !found_target {
+        return Err("updated mod was not included in the native dependency plan".into());
+    }
+    let manifest = target_manifest(&metadata, dependencies)?;
+    let api_key = if records.iter().any(|record|
+        record.get("provider").and_then(Value::as_str) == Some("curseforge")) || provider == "curseforge" {
+        Some(crate::auth::curseforge_api_key()?)
+    } else { None };
+    let (expanded, resolution) = crate::fme_resolver::resolve_manifest_with_dependencies_and_key(
+        &manifest, api_key.as_deref()
+    ).await.map_err(|error| error.to_string())?;
+    let manifest_bytes = toml::to_string_pretty(&expanded)
+        .map_err(|error| format!("could not serialize updated mod manifest: {error}"))?;
+    let nonce = INSTALL_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let staging = instance_path.join(format!(".ferrum-content-update-{}-{nonce}", std::process::id()));
+    fs::create_dir(&staging).map_err(|error| format!("could not create mod update staging directory: {error}"))?;
+    let result = async {
+        let next_lock = crate::fme_resolver::download_and_lock(
+            &expanded, manifest_bytes.as_bytes(), &resolution, &staging
+        ).await.map_err(|error| error.to_string())?;
+        let registry = registry_directory(&game_dir)?;
+        let backup_root = staging.join(".previous");
+        fs::create_dir(&backup_root).map_err(|error| error.to_string())?;
+
+        let existing_by_identity: HashMap<String, Value> = records.iter().map(|record| {
+            let identity = format!("{}:{}", record["provider"].as_str().unwrap_or(""), record["project_id"].as_str().unwrap_or(""));
+            (identity, record.clone())
+        }).collect();
+        let mut next_files = Vec::<(PathBuf, PathBuf, Option<PathBuf>)>::new();
+        let mut next_records = Vec::<(PathBuf, PathBuf)>::new();
+        let mut reused = HashSet::<String>::new();
+
+        for entry in &next_lock.entries {
+            let destination_relative = PathBuf::from(&entry.path);
+            if destination_relative.is_absolute()
+                || destination_relative.components().any(|part| !matches!(part, Component::Normal(_)))
+                || entry.path.contains('\\') {
+                return Err(format!("unsafe update destination: {}", entry.path));
+            }
+            validate_mod_destination(&entry.path)?;
+            let identity = format!("{}:{}", provider_for(entry), entry.project_id);
+            if let Some(existing) = existing_by_identity.get(&identity) {
+                let existing_version = existing.get("version_id").and_then(Value::as_str).unwrap_or("");
+                if existing_version == entry.version_id
+                    && existing.get("file_path").and_then(Value::as_str) == Some(entry.path.as_str()) {
+                    let current_path = verify_registry_file(&game_dir, existing)?;
+                    reused.insert(identity);
+                    let _ = current_path;
+                    continue;
+                }
+                if identity != format!("{provider}:{project_id}") {
+                    return Err(format!("required dependency {} needs a different version from the one already installed; update that dependency explicitly first", entry.project_id));
+                }
+            }
+
+            let source = staging.join(&destination_relative);
+            let source_meta = fs::symlink_metadata(&source)
+                .map_err(|error| format!("staged mod {} is missing: {error}", entry.path))?;
+            if source_meta.file_type().is_symlink() || !source_meta.is_file() || source_meta.len() != entry.size {
+                return Err(format!("staged mod {} failed file validation", entry.path));
+            }
+            if sha256_file(&source)?.eq_ignore_ascii_case(&entry.sha256) == false {
+                return Err(format!("staged mod {} failed SHA-256 validation", entry.path));
+            }
+            let destination = game_dir.join(&destination_relative);
+            let backup = match fs::symlink_metadata(&destination) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() || !meta.is_file() {
+                        return Err(format!("update destination {} is not a regular file", entry.path));
+                    }
+                    let is_old_target = entry.project_id == project_id
+                        && provider_for(entry) == provider
+                        && old_record.get("file_path").and_then(Value::as_str) == Some(entry.path.as_str());
+                    if !is_old_target {
+                        return Err(format!("refusing to overwrite unmanaged or separately managed file {}", entry.path));
+                    }
+                    let backup = backup_root.join(&destination_relative);
+                    if let Some(parent) = backup.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+                    Some(backup)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(format!("could not inspect update destination {}: {error}", entry.path)),
+            };
+            next_files.push((source, destination, backup));
+        }
+
+        // The target's old filename may no longer appear in the new version.
+        let old_relative = old_record.get("file_path").and_then(Value::as_str)
+            .ok_or_else(|| "old managed mod record is missing file_path".to_owned())?;
+        if !next_lock.entries.iter().any(|entry| entry.path == old_relative) {
+            let obsolete = game_dir.join(old_relative);
+            let obsolete_backup = backup_root.join(old_relative);
+            if let Some(parent) = obsolete_backup.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+            next_files.push((PathBuf::new(), obsolete, Some(obsolete_backup)));
+        }
+
+        // Pre-compute all registry records and detect project-ID conflicts before publishing.
+        for entry in &next_lock.entries {
+            let identity = format!("{}:{}", provider_for(entry), entry.project_id);
+            if reused.contains(&identity) { continue; }
+            let registry_path = registry.join(format!("{}-{}.json", provider_for(entry), entry.project_id));
+            let record_temp = staging.join(format!(".registry-{}-{}.tmp", provider_for(entry), entry.project_id));
+            let bytes = serde_json::to_vec_pretty(&registry_value(entry)).map_err(|e| e.to_string())?;
+            fs::write(&record_temp, bytes).map_err(|e| format!("could not stage content registry record: {e}"))?;
+            next_records.push((record_temp, registry_path));
+        }
+
+        let mut backed_up = Vec::<(PathBuf, PathBuf)>::new();
+        let mut published_files = Vec::<PathBuf>::new();
+        let mut published_registry = Vec::<PathBuf>::new();
+        let operation = (|| -> Result<(), String> {
+            for (source, destination, backup) in &next_files {
+                if let Some(backup) = backup {
+                    if fs::symlink_metadata(destination).is_ok() {
+                        fs::rename(destination, backup)
+                            .map_err(|e| format!("could not back up managed mod {}: {e}", destination.display()))?;
+                        backed_up.push((backup.clone(), destination.clone()));
+                    }
+                }
+                if source.as_os_str().is_empty() { continue; }
+                if let Some(parent) = destination.parent() {
+                    ensure_real_directory(parent, "mods directory")?;
+                }
+                fs::rename(source, destination)
+                    .map_err(|e| format!("could not publish updated mod {}: {e}", destination.display()))?;
+                published_files.push(destination.clone());
+            }
+            let target_record_path = registry_record_path(&game_dir, provider, project_id)?;
+            if fs::symlink_metadata(&target_record_path).is_ok() {
+                let backup = backup_root.join("registry").join(target_record_path.file_name().unwrap_or_default());
+                if let Some(parent) = backup.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+                fs::rename(&target_record_path, &backup)
+                    .map_err(|e| format!("could not back up previous managed mod record: {e}"))?;
+                backed_up.push((backup, target_record_path));
+            }
+            for (source, destination) in &next_records {
+                if fs::symlink_metadata(destination).is_ok() {
+                    return Err(format!("managed dependency record already exists: {}", destination.display()));
+                }
+                fs::hard_link(source, destination)
+                    .map_err(|e| format!("could not publish managed mod record: {e}"))?;
+                published_registry.push(destination.clone());
+            }
+            Ok(())
+        })();
+
+        if let Err(error) = operation {
+            for path in published_registry.iter().rev() { let _ = fs::remove_file(path); }
+            for path in published_files.iter().rev() { let _ = fs::remove_file(path); }
+            for (backup, original) in backed_up.iter().rev() {
+                if let Some(parent) = original.parent() { let _ = fs::create_dir_all(parent); }
+                let _ = fs::rename(backup, original);
+            }
+            return Err(error);
+        }
+        Ok::<Value, String>(json!({
+            "updated":true,
+            "instance":instance_name,
+            "provider":provider,
+            "project_id":project_id,
+            "previous_version_id":old_version,
+            "version_id":version_id,
+            "version":version_label,
+            "updated_files":next_files.iter().filter(|(source,_,_)| !source.as_os_str().is_empty()).count(),
+            "verified_file_count":next_lock.entries.len(),
+            "dependencies_reused":reused.len()
+        }))
+    }.await;
+    let _ = fs::remove_dir_all(&staging);
+    result
+}
+
 fn update_managed_path(game_dir: &Path, old_path: &str, new_path: Option<&str>) -> Result<(), String> {
     let ferrum_dir = game_dir.join(".ferrum");
     match fs::symlink_metadata(&ferrum_dir) {
