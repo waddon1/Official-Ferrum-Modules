@@ -328,11 +328,15 @@ mod launch_settings_tests {
     }
 
     #[test]
+    #[test]
     fn rejects_invalid_custom_argument_strings() {
+        let game_args = format!("--gameDir {}{}{}", '"', "/tmp/My Game", '"');
         assert!(validate_custom_arguments(&json!({"jvm_args":"-Ddemo=true"}), "jvm_args").is_ok());
-        assert!(validate_custom_arguments(&json!({"game_args":"--gameDir \\"/tmp/My Game\\""}), "game_args").is_ok());
-        assert!(validate_custom_arguments(&json!({"jvm_args":"\\"unterminated"}), "jvm_args").is_err());
-        assert!(validate_custom_arguments(&json!({"game_args":"bad\\narg"}), "game_args").is_err());
+        assert!(validate_custom_arguments(&json!({"game_args":game_args}), "game_args").is_ok());
+        let unterminated = String::from('"') + "unterminated";
+        assert!(validate_custom_arguments(&json!({"jvm_args":unterminated}), "jvm_args").is_err());
+        let control_character = String::from("bad") + "\n" + "arg";
+        assert!(validate_custom_arguments(&json!({"game_args":control_character}), "game_args").is_err());
     }
 }
 
