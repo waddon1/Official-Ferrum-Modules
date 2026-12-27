@@ -941,14 +941,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             },
             "minecraft.instances.native.stop" => {
                 let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
-                match runtime.block_on(launch::stop(name)) {
+                match runtime.block_on(launch::stop(&root, name)) {
                     Ok(value) => Outcome::Success(value),
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_stop_failed".into(), message }),
                 }
             },
             "minecraft.instances.native.status" => {
                 let name = request.params.get("instance_name").and_then(Value::as_str);
-                match launch::status(name) {
+                match launch::status(&root, name) {
                     Ok(value) => Outcome::Success(value),
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_status_failed".into(), message }),
                 }
