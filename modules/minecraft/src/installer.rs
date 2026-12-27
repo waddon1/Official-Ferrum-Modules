@@ -475,13 +475,16 @@ where
     let instance_name = normalize_modpack_instance_name(instance_name, minecraft_version)?;
     let instances = crate::instances_directory(root)?;
     let target = instances.join(&instance_name);
-    if target.exists() {
-        return Err(format!("An instance named '{instance_name}' already exists"));
+    match fs::symlink_metadata(&target).await {
+        Ok(_) => return Err(format!("An instance named '{instance_name}' already exists")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("could not inspect vanilla instance destination: {error}")),
     }
     let staging = instances.join(format!(".staging-vanilla-{}-{}", std::process::id(), DOWNLOAD_TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     fs::create_dir(&staging).await.map_err(|error| format!("could not create vanilla instance staging directory: {error}"))?;
     let game_dir = staging.join(".minecraft");
-    let cache = root.join("cache").join("minecraft");
+    // All instance types share one verified library and asset cache.
+    let cache = root.join("cache").join("minecraft-shared");
     let result = async {
         install_vanilla(&game_dir, &cache, minecraft_version, minecraft_version, progress).await?;
         let metadata = serde_json::json!({
