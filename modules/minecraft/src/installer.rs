@@ -314,6 +314,153 @@ where F: FnMut(Value) {
     result
 }
 
+/// Install a local CurseForge manifest ZIP as a Ferrum-native Minecraft instance.
+pub async fn install_curseforge_archive<F>(
+    root: &Path,
+    archive_path: &Path,
+    instance_name: &str,
+    progress: &mut F,
+) -> Result<Value, String>
+where
+    F: FnMut(Value),
+{
+    if instance_name.trim().is_empty() || instance_name.len() > 100
+        || instance_name != instance_name.trim()
+        || instance_name.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return Err("invalid instance name".into());
+    }
+    if archive_path.extension().and_then(|value| value.to_str())
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("zip")) {
+        return Err("selected CurseForge archive must be a .zip file".into());
+    }
+    let api_key = crate::auth::curseforge_api_key()?;
+    let instances = crate::instances_directory(root)?;
+    fs::create_dir_all(&instances).await
+        .map_err(|error| format!("could not create instances directory: {error}"))?;
+    let target = instances.join(instance_name);
+    match fs::symlink_metadata(&target).await {
+        Ok(_) => return Err("an instance with that name already exists".into()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("could not inspect instance destination: {error}")),
+    }
+    let staging = instances.join(format!(
+        ".install-curseforge-local-{}-{}",
+        std::process::id(),
+        DOWNLOAD_TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    fs::create_dir(&staging).await
+        .map_err(|error| format!("could not create CurseForge staging directory: {error}"))?;
+
+    let result = async {
+        let imported_project = staging.canonicalize().await
+            .map_err(|error| format!("could not resolve staging directory: {error}"))?
+            .join(".fme-import");
+        progress(serde_json::json!({"stage":"Importing local CurseForge archive","completed_files":0,"total_files":1}));
+        crate::fme_archive::import_curseforge(archive_path, &imported_project, Some(&api_key)).await?;
+        let manifest_path = imported_project.join(crate::fme::MANIFEST_FILE);
+        let manifest_bytes = fs::read(&manifest_path).await
+            .map_err(|error| format!("could not read imported FME manifest: {error}"))?;
+        let manifest_text = std::str::from_utf8(&manifest_bytes)
+            .map_err(|_| "imported FME manifest is not UTF-8".to_owned())?;
+        let mut manifest = crate::fme::Manifest::parse(manifest_text).map_err(|issues|
+            issues.into_iter().map(|issue| format!("{}: {}", issue.field, issue.message))
+                .collect::<Vec<_>>().join("; ")
+        )?;
+        manifest.mods.retain(|dependency|
+            !matches!(&dependency.side, crate::fme::ModSide::Server)
+        );
+        let loader = match &manifest.minecraft.loader {
+            crate::fme::Loader::Vanilla => "vanilla",
+            crate::fme::Loader::NeoForge => "neoforge",
+            crate::fme::Loader::Fabric => "fabric",
+            crate::fme::Loader::Quilt => "quilt",
+            crate::fme::Loader::Forge => "forge",
+        }.to_owned();
+        let loader_version = manifest.minecraft.loader_version.clone();
+        let game_dir = staging.join(".minecraft");
+        progress(serde_json::json!({"stage":"Installing Minecraft runtime","completed_files":0,"total_files":1}));
+        crate::installer::install_vanilla(
+            &game_dir,
+            &root.join("cache").join("minecraft-shared"),
+            &manifest.minecraft.version,
+            &manifest.minecraft.version,
+            progress,
+        ).await?;
+        progress(serde_json::json!({"stage":"Installing Minecraft runtime","completed_files":1,"total_files":1}));
+        progress(serde_json::json!({"stage":format!("Installing {loader} mod loader"),"completed_files":0,"total_files":1}));
+        let version_id = crate::loaders::install_loader(
+            &game_dir, &loader, loader_version.as_deref(), &manifest.minecraft.version
+        ).await?;
+        progress(serde_json::json!({"stage":format!("Installing {loader} mod loader"),"completed_files":1,"total_files":1}));
+        copy_fme_instance_overrides(&imported_project, &game_dir)
+            .map_err(|error| format!("could not apply CurseForge overrides: {error}"))?;
+        let fme_manifest_path = game_dir.join(crate::fme::MANIFEST_FILE);
+        let imported_text = toml::to_string_pretty(&manifest)
+            .map_err(|error| format!("could not serialize imported FME manifest: {error}"))?;
+        fs::write(&fme_manifest_path, imported_text.as_bytes()).await
+            .map_err(|error| format!("could not publish instance FME manifest: {error}"))?;
+
+        progress(serde_json::json!({"stage":"Resolving CurseForge dependencies","completed_files":0,"total_files":1}));
+        let (expanded_manifest, resolution) =
+            crate::fme_resolver::resolve_manifest_with_dependencies_and_key(&manifest, Some(&api_key)).await
+                .map_err(|error| format!("FME dependency resolution failed: {error}"))?;
+        let expanded_text = toml::to_string_pretty(&expanded_manifest)
+            .map_err(|error| format!("could not serialize resolved FME manifest: {error}"))?;
+        fs::write(&fme_manifest_path, expanded_text.as_bytes()).await
+            .map_err(|error| format!("could not write resolved FME manifest: {error}"))?;
+        let resolved_bytes = fs::read(&fme_manifest_path).await
+            .map_err(|error| format!("could not read resolved FME manifest: {error}"))?;
+
+        progress(serde_json::json!({"stage":"Downloading and verifying CurseForge mods","completed_files":0,"total_files":expanded_manifest.mods.len()}));
+        let lock = crate::fme_resolver::download_and_lock(
+            &expanded_manifest, &resolved_bytes, &resolution, &game_dir
+        ).await.map_err(|error| format!("FME mod installation failed: {error}"))?;
+        progress(serde_json::json!({"stage":"CurseForge mod installation complete","completed_files":lock.entries.len(),"total_files":lock.entries.len()}));
+        fs::remove_dir_all(&imported_project).await
+            .map_err(|error| format!("could not clean temporary import project: {error}"))?;
+
+        let metadata = serde_json::json!({
+            "name":instance_name,
+            "pack_name":manifest.pack.name,
+            "pack_version":manifest.pack.version,
+            "mc_version":manifest.minecraft.version,
+            "loader":loader,
+            "loader_version":loader_version,
+            "version_id":version_id,
+            "game_directory":".minecraft",
+            "project":null,
+            "source_version":null,
+            "source_provider":"curseforge-archive",
+            "icon_url":null,
+            "modpack_engine":"fme",
+            "launch":{"java_path":"","memory_mb":null,"min_memory_mb":null,"jvm_args":"","game_args":""},
+            "pack_files":[]
+        });
+        fs::write(staging.join("instance.json"), serde_json::to_vec_pretty(&metadata).map_err(|e| e.to_string())?)
+            .await.map_err(|error| format!("could not write instance metadata: {error}"))?;
+        fs::rename(&staging, &target).await
+            .map_err(|error| format!("could not publish CurseForge instance: {error}"))?;
+        Ok::<Value, String>(serde_json::json!({
+            "instance":instance_name,
+            "modpack":manifest.pack.name,
+            "minecraft_version":manifest.minecraft.version,
+            "loader":loader,
+            "loader_version":loader_version,
+            "version_id":version_id,
+            "modpack_engine":"fme",
+            "managed_mod_count":expanded_manifest.mods.len(),
+            "verified_file_count":lock.entries.len(),
+            "installed":true
+        }))
+    }.await;
+
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging).await;
+    }
+    result
+}
+
 fn normalize_modpack_instance_name(title: &str, slug: &str) -> Result<String, String> {
     let mut normalized = String::with_capacity(title.len().min(100));
     let mut pending_separator = false;
