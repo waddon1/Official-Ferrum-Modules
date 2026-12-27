@@ -1,22 +1,265 @@
 //! Native Minecraft launcher and process lifecycle.
 //! This module launches Ferrum-owned instances directly through the native Rust process manager.
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, Write},
     path::{Component, Path, PathBuf},
-    process::Stdio,
+    process::{Command as StdCommand, Stdio},
     sync::{Mutex, OnceLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::process::{Child, Command};
 
 static RUNNING: OnceLock<Mutex<HashMap<String, Child>>> = OnceLock::new();
 const MAX_VERSION_JSON: u64 = 8 * 1024 * 1024;
+const MAX_PROCESS_REGISTRY_BYTES: u64 = 1024 * 1024;
+static PROCESS_REGISTRY_COUNTER: OnceLock<Mutex<u64>> = OnceLock::new();
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ProcessRecord {
+    instance: String,
+    pid: u32,
+    executable: String,
+    game_directory: String,
+    process_start_token: u64,
+    launched_at_unix: u64,
+}
 
 fn children() -> &'static Mutex<HashMap<String, Child>> {
     RUNNING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn next_process_registry_nonce() -> u64 {
+    let counter = PROCESS_REGISTRY_COUNTER.get_or_init(|| Mutex::new(0));
+    let Ok(mut value) = counter.lock() else { return 0; };
+    *value = value.wrapping_add(1);
+    *value
+}
+
+fn ensure_real_directory(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+            Err(format!("process registry path {} must be a real directory", path.display())),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound =>
+            fs::create_dir(path).map_err(|error| format!("could not create {}: {error}", path.display())),
+        Err(error) => Err(format!("could not inspect {}: {error}", path.display())),
+    }
+}
+
+fn process_registry_path(root: &Path) -> Result<PathBuf, String> {
+    ensure_real_directory(root)?;
+    let modules = root.join("modules");
+    ensure_real_directory(&modules)?;
+    let module_data = modules.join(crate::ID);
+    ensure_real_directory(&module_data)?;
+    Ok(module_data.join("running-processes.json"))
+}
+
+fn read_process_records(root: &Path) -> Result<Vec<ProcessRecord>, String> {
+    let path = process_registry_path(root)?;
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("could not inspect Minecraft process registry: {error}")),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file()
+        || metadata.len() > MAX_PROCESS_REGISTRY_BYTES
+    {
+        return Err("Minecraft process registry must be a regular JSON file no larger than 1 MiB".into());
+    }
+    let bytes = fs::read(&path).map_err(|error| format!("could not read Minecraft process registry: {error}"))?;
+    let records: Vec<ProcessRecord> = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("invalid Minecraft process registry: {error}"))?;
+    if records.len() > 64 {
+        return Err("Minecraft process registry contains more than 64 entries".into());
+    }
+    let mut names = HashSet::new();
+    for record in &records {
+        if record.instance.is_empty() || record.instance.len() > 100
+            || record.instance.starts_with('.')
+            || record.instance.contains('/') || record.instance.contains('\\')
+            || record.pid == 0 || record.process_start_token == 0
+            || !Path::new(&record.executable).is_absolute()
+            || !Path::new(&record.game_directory).is_absolute()
+        {
+            return Err("Minecraft process registry contains an invalid process record".into());
+        }
+        if !names.insert(record.instance.clone()) {
+            return Err("Minecraft process registry contains duplicate instance entries".into());
+        }
+    }
+    Ok(records)
+}
+
+fn write_process_records(root: &Path, records: &[ProcessRecord]) -> Result<(), String> {
+    let path = process_registry_path(root)?;
+    let nonce = next_process_registry_nonce();
+    let temporary = path.with_file_name(format!(".running-processes-{}-{nonce}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(records)
+        .map_err(|error| format!("could not serialize Minecraft process registry: {error}"))?;
+    if bytes.len() as u64 > MAX_PROCESS_REGISTRY_BYTES {
+        return Err("Minecraft process registry exceeds 1 MiB".into());
+    }
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .map_err(|error| format!("could not create temporary process registry: {error}"))?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("could not write temporary process registry: {error}"));
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temporary, &path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("could not atomically publish process registry: {error}"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn process_start_token(pid: u32) -> Result<Option<u64>, String> {
+    let path = PathBuf::from(format!("/proc/{pid}/stat"));
+    let stat = match fs::read_to_string(path) {
+        Ok(stat) => stat,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("could not read process identity for PID {pid}: {error}")),
+    };
+    let close = stat.rfind(')').ok_or_else(|| "invalid Linux process stat record".to_owned())?;
+    let fields: Vec<&str> = stat[close + 1..].split_whitespace().collect();
+    let start_time = fields.get(19)
+        .ok_or_else(|| "Linux process stat record has no start-time field".to_owned())?
+        .parse::<u64>()
+        .map_err(|error| format!("invalid Linux process start time: {error}"))?;
+    Ok(Some(start_time))
+}
+
+#[cfg(windows)]
+fn windows_process_details(pid: u32) -> Result<Option<(String, String, u64)>, String> {
+    let script = format!(
+        "$p=Get-CimInstance Win32_Process -Filter 'ProcessId = {pid}'; if ($p) {{ Write-Output $p.ExecutablePath; Write-Output $p.CommandLine; Write-Output $p.CreationDate.ToFileTimeUtc() }}"
+    );
+    let output = StdCommand::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|error| format!("could not query Minecraft process identity: {error}"))?;
+    if !output.status.success() {
+        return Err("Windows process identity query failed".into());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut lines = text.lines();
+    let Some(executable) = lines.next() else { return Ok(None); };
+    let Some(command_line) = lines.next() else { return Ok(None); };
+    let Some(start) = lines.next() else { return Ok(None); };
+    let start = start.trim().parse::<u64>()
+        .map_err(|error| format!("invalid Windows process start token: {error}"))?;
+    Ok(Some((executable.trim().to_owned(), command_line.to_owned(), start)))
+}
+
+#[cfg(windows)]
+fn process_start_token(pid: u32) -> Result<Option<u64>, String> {
+    Ok(windows_process_details(pid)?.map(|(_, _, start)| start))
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+fn process_start_token(_pid: u32) -> Result<Option<u64>, String> {
+    Ok(None)
+}
+
+fn process_matches(record: &ProcessRecord) -> Result<bool, String> {
+    let Some(current_start) = process_start_token(record.pid)? else { return Ok(false); };
+    if current_start != record.process_start_token { return Ok(false); }
+
+    #[cfg(target_os = "linux")]
+    {
+        let executable = fs::read_link(format!("/proc/{}/exe", record.pid))
+            .map_err(|error| format!("could not inspect Minecraft executable identity: {error}"))?
+            .canonicalize().map_err(|error| format!("could not resolve Minecraft executable identity: {error}"))?;
+        let expected_executable = Path::new(&record.executable).canonicalize()
+            .map_err(|error| format!("recorded Minecraft executable is unavailable: {error}"))?;
+        if executable != expected_executable { return Ok(false); }
+
+        let working_directory = fs::read_link(format!("/proc/{}/cwd", record.pid))
+            .map_err(|error| format!("could not inspect Minecraft working directory: {error}"))?
+            .canonicalize().map_err(|error| format!("could not resolve Minecraft working directory: {error}"))?;
+        let expected_directory = Path::new(&record.game_directory).canonicalize()
+            .map_err(|error| format!("recorded Minecraft game directory is unavailable: {error}"))?;
+        return Ok(working_directory == expected_directory);
+    }
+
+    #[cfg(windows)]
+    {
+        let Some((executable, command_line, _)) = windows_process_details(record.pid)? else { return Ok(false); };
+        let expected_executable = Path::new(&record.executable).canonicalize()
+            .map_err(|error| format!("recorded Java executable is unavailable: {error}"))?;
+        let actual_executable = Path::new(&executable).canonicalize()
+            .map_err(|error| format!("could not resolve running Java executable: {error}"))?;
+        return Ok(actual_executable == expected_executable
+            && command_line.contains(&record.game_directory));
+    }
+
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        Ok(false)
+    }
+}
+
+#[cfg(unix)]
+fn send_process_signal(pid: u32, signal: i32) -> Result<(), String> {
+    let result = unsafe { libc::kill(pid as libc::pid_t, signal) };
+    if result == 0 { Ok(()) }
+    else { Err(format!("could not signal Minecraft process {pid}: {}", io::Error::last_os_error())) }
+}
+
+#[cfg(windows)]
+fn terminate_recovered_process(pid: u32) -> Result<(), String> {
+    let output = StdCommand::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .output().map_err(|error| format!("could not stop Minecraft process: {error}"))?;
+    if output.status.success() { Ok(()) }
+    else { Err(format!("taskkill could not stop Minecraft process {pid}: {}", String::from_utf8_lossy(&output.stderr).trim())) }
+}
+
+#[cfg(target_os = "linux")]
+async fn stop_recovered_process(record: &ProcessRecord) -> Result<(), String> {
+    if !process_matches(record)? {
+        return Err("the saved Minecraft PID no longer identifies this instance".into());
+    }
+    send_process_signal(record.pid, libc::SIGTERM)?;
+    for _ in 0..50 {
+        if !process_matches(record)? { return Ok(()); }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    send_process_signal(record.pid, libc::SIGKILL)?;
+    for _ in 0..20 {
+        if !process_matches(record)? { return Ok(()); }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("Minecraft process did not exit after SIGKILL".into())
+}
+
+#[cfg(windows)]
+async fn stop_recovered_process(record: &ProcessRecord) -> Result<(), String> {
+    if !process_matches(record)? {
+        return Err("the saved Minecraft PID no longer identifies this instance".into());
+    }
+    terminate_recovered_process(record.pid)?;
+    for _ in 0..50 {
+        if !process_matches(record)? { return Ok(()); }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("Minecraft process did not exit after taskkill".into())
+}
+
+#[cfg(not(any(target_os = "linux", windows)))]
+async fn stop_recovered_process(_record: &ProcessRecord) -> Result<(), String> {
+    Err("process recovery is not supported on this platform yet".into())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_secs()).unwrap_or(0)
 }
 
 fn valid_id(value: &str) -> bool {
