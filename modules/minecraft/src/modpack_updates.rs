@@ -558,7 +558,7 @@ pub async fn apply(
     }
     let (instance_path, game_dir, mut metadata) = load_instance_context(root, instance_name)?;
     let (provider, project_id, current_version, minecraft_version, loader) = source_details(&metadata)?;
-    let (_previous_manifest_bytes, previous_manifest, previous_lock) = read_valid_fme_state(&game_dir)?;
+    let (_previous_manifest_bytes, _previous_manifest, previous_lock) = read_valid_fme_state(&game_dir)?;
     let candidate = crate::installer::check_modpack_release(
         &provider, &project_id, &current_version, &minecraft_version, &loader
     ).await?;
