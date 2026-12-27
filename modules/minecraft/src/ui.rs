@@ -31,6 +31,13 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
         {"type":"text","id":"native-content-intro","text":"Manage mods, resource packs and shaders in Ferrum-native instances. These operations work directly on the selected instance folder and do not start an external mod manager."},
         input("native-content-instance-name","Instance name","Exact name from the Instances screen"),
         {"type":"group","id":"native-content-mods","label":"Mods","children":[
+            input("native-content-mod-query","Search mods","Sodium, JEI, Create…"),
+            {"type":"action","id":"native-content-search-modrinth","label":"Search Modrinth mods","action":{"method":"minecraft.instances.native.content.search","params":{"instance_name":{"$input":"native-content-instance-name"},"provider":"modrinth","query":{"$input":"native-content-mod-query"}}}},
+            {"type":"status","id":"native-content-search-modrinth-status","key":"native-content-search-modrinth"},
+            {"type":"data_list","id":"native-content-modrinth-results","key":"native-content-search-modrinth","collection":"results","primary_field":"title","subtitle_field":"description","secondary_fields":["downloads","project_url"],"versions_field":"versions","default_version_field":"default_version","row_action_label":"Install mod","row_action":{"method":"minecraft.instances.native.content.install","params":{"instance_name":{"$input":"native-content-instance-name"},"provider":"modrinth","project_id":{"$item":"project_id"},"version_id":{"$selected_version":true}}}},
+            {"type":"action","id":"native-content-search-curseforge","label":"Search CurseForge mods","action":{"method":"minecraft.instances.native.content.search","params":{"instance_name":{"$input":"native-content-instance-name"},"provider":"curseforge","query":{"$input":"native-content-mod-query"}}}},
+            {"type":"status","id":"native-content-search-curseforge-status","key":"native-content-search-curseforge"},
+            {"type":"data_list","id":"native-content-curseforge-results","key":"native-content-search-curseforge","collection":"results","primary_field":"title","subtitle_field":"description","secondary_fields":["downloads","project_url"],"versions_field":"versions","default_version_field":"default_version","row_action_label":"Install mod","row_action":{"method":"minecraft.instances.native.content.install","params":{"instance_name":{"$input":"native-content-instance-name"},"provider":"curseforge","project_id":{"$item":"project_id"},"version_id":{"$selected_version":true}}}},
             {"type":"action","id":"native-content-list-mods","label":"Refresh mods","action":{"method":"minecraft.instances.native.content.list","params":{"instance_name":{"$input":"native-content-instance-name"},"content_type":"mods"}}},
             {"type":"status","id":"native-content-list-mods-status","key":"native-content-list-mods"},
             {"type":"data_list","id":"native-content-mod-list","key":"native-content-list-mods","collection":"items","primary_field":"file_name","secondary_fields":["enabled","size","file_path"],"row_actions":[
@@ -218,6 +225,8 @@ mod tests {
             "minecraft.instances.native.content.list",
             "minecraft.instances.native.content.toggle",
             "minecraft.instances.native.content.remove",
+            "minecraft.instances.native.content.search",
+            "minecraft.instances.native.content.install",
         ] {
             assert!(manager_text.contains(method), "native content manager must expose {method}");
             assert!(permitted.contains(method), "Core must permit {method}");
@@ -226,7 +235,9 @@ mod tests {
             "native content manager must not call Theseus");
         for node_id in [
             "native-content-instance-name", "native-content-list-mods",
-            "native-content-mod-list", "native-content-list-resourcepacks",
+            "native-content-mod-list", "native-content-search-modrinth",
+            "native-content-modrinth-results", "native-content-search-curseforge",
+            "native-content-curseforge-results", "native-content-list-resourcepacks",
             "native-content-resourcepack-list", "native-content-list-shaderpacks",
             "native-content-shaderpack-list",
         ] {
