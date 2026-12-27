@@ -199,8 +199,8 @@ mod tests {
         let screens = ui["screens"].as_array().expect("module screens");
         assert!(!screens.iter().any(|screen| screen["id"] == "instances"),
             "installed modpack inventory belongs to Ferrum Core's Modpacks page");
-        assert!(screens.iter().any(|screen| screen["id"] == "instance-mods"),
-            "Minecraft-specific content management remains available");
+        assert!(screens.iter().any(|screen| screen["id"] == "instance-content"),
+            "Minecraft-specific native content management remains available");
         assert!(screens.iter().any(|screen| screen["id"] == "settings"));
         assert!(screens.iter().any(|screen| screen["id"] == "account"));
 
