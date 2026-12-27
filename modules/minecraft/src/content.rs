@@ -3,7 +3,7 @@
 
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
@@ -761,7 +761,7 @@ pub async fn apply_update(
     if old_record.get("pinned").and_then(Value::as_bool) == Some(true) {
         return Err("this mod is pinned; unpin it before applying an update".into());
     }
-    let old_file = verify_registry_file(&game_dir, &old_record)?;
+    let _old_file = verify_registry_file(&game_dir, &old_record)?;
     let old_version = old_record.get("version_id").and_then(Value::as_str).unwrap_or("");
     if old_version == version_id {
         return Err("the selected version is already installed".into());
@@ -807,7 +807,7 @@ pub async fn apply_update(
         let record_version = record.get("version_id").and_then(Value::as_str).unwrap_or("");
         let record_path = record.get("file_path").and_then(Value::as_str).unwrap_or("");
         if record_provider == "direct" {
-            return Err("this instance contains a direct-download managed mod; update its manifest manually before using provider mod updates".into());
+            continue;
         }
         let (kind, selected_version, selected_path, pinned) =
             if record_provider == provider && record_project == project_id {
