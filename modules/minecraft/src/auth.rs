@@ -275,10 +275,6 @@ fn brief(v:&Value)->String {
     v.to_string().chars().take(240).collect()
 }
 
-pub async fn complete_login() -> Result<Value,String> {
-    complete_login_inner(None).await
-}
-
 async fn complete_login_for_generation(generation: u64) -> Result<Value,String> {
     complete_login_inner(Some(generation)).await
 }
