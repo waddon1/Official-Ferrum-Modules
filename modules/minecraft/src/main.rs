@@ -981,7 +981,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_list_failed".into(), message }),
                 }
             },
-                                                "minecraft.instances.native.modpack.update.check" => {
+            "minecraft.instances.native.modpack.update.check" => {
                 let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
                 match runtime.block_on(modpack_updates::check(&root, instance)) {
                     Ok(value) => Outcome::Success(value),
@@ -996,7 +996,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_modpack_update_apply_failed".into(), message }),
                 }
             },
-"minecraft.instances.native.content.pin" => {
+            "minecraft.instances.native.content.pin" => {
                 let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
                 let provider = request.params.get("provider").and_then(Value::as_str).unwrap_or("");
                 let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
@@ -1009,7 +1009,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     None => Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "pinned must be true or false".into() }),
                 }
             },
-"minecraft.instances.native.content.update" => {
+            "minecraft.instances.native.content.update" => {
                 let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
                 let provider = request.params.get("provider").and_then(Value::as_str).unwrap_or("");
                 let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
@@ -1019,7 +1019,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_update_failed".into(), message }),
                 }
             },
-"minecraft.instances.native.content.updates.check" => {
+            "minecraft.instances.native.content.updates.check" => {
                 let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
                 match runtime.block_on(content::check_updates(&root, instance)) {
                     Ok(value) => Outcome::Success(value),
