@@ -395,6 +395,12 @@ fn publish_update_transaction(
     let old_paths: BTreeSet<String> = previous_lock.entries.iter().map(|entry| entry.path.clone()).collect();
     let new_paths: BTreeSet<String> = next_lock.entries.iter().map(|entry| entry.path.clone()).collect();
     let unchanged_override_paths = crate::pack_overrides::unchanged_override_paths(game_dir, &new_paths)?;
+    let next_metadata_value: Value = serde_json::from_slice(next_metadata)
+        .map_err(|error| format!("updated instance metadata is invalid JSON: {error}"))?;
+    let runtime_specs = runtime_profile_specs(&next_metadata_value)?;
+    for (version_id, parent) in &runtime_specs {
+        validate_runtime_profile(staging_game_dir, version_id, parent.as_deref())?;
+    }
     let nonce = UPDATE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let backup_root = instance_path.join(format!(".ferrum-pack-update-backup-{}-{nonce}", std::process::id()));
     fs::create_dir(&backup_root).map_err(|error| format!("could not create modpack update backup: {error}"))?;
@@ -403,6 +409,15 @@ fn publish_update_transaction(
     let mut override_summary = Value::Null;
 
     let operation = (|| -> Result<(), String> {
+        publish_runtime_profiles(
+            game_dir,
+            staging_game_dir,
+            &backup_root,
+            &runtime_specs,
+            &mut backed_up,
+            &mut published,
+        )?;
+
         for entry in &next_lock.entries {
             let relative = Path::new(&entry.path);
             ensure_safe_parent(game_dir, relative)?;
@@ -514,7 +529,7 @@ fn publish_update_transaction(
     })();
 
     if let Err(error) = operation {
-        for path in published.iter().rev() { let _ = fs::remove_file(path); }
+        for path in published.iter().rev() { remove_published_entry(path); }
         for (saved, original) in backed_up.iter().rev() {
             if let Some(parent) = original.parent() { let _ = fs::create_dir_all(parent); }
             let _ = fs::rename(saved, original);
