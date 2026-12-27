@@ -752,6 +752,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.instances.native.content.install".into(),
                 "minecraft.instances.native.content.updates.check".into(),
                 "minecraft.instances.native.content.update".into(),
+                "minecraft.instances.native.content.pin".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
                 "minecraft.skin.library.import_url".into(),
@@ -977,7 +978,20 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_list_failed".into(), message }),
                 }
             },
-                        "minecraft.instances.native.content.update" => {
+                                    "minecraft.instances.native.content.pin" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let provider = request.params.get("provider").and_then(Value::as_str).unwrap_or("");
+                let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
+                let pinned = request.params.get("pinned").and_then(Value::as_bool);
+                match pinned {
+                    Some(pinned) => match content::set_pinned(&root, instance, provider, project, pinned) {
+                        Ok(value) => Outcome::Success(value),
+                        Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_pin_failed".into(), message }),
+                    },
+                    None => Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "pinned must be true or false".into() }),
+                }
+            },
+"minecraft.instances.native.content.update" => {
                 let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
                 let provider = request.params.get("provider").and_then(Value::as_str).unwrap_or("");
                 let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
