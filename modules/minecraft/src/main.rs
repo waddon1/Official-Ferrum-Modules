@@ -17,6 +17,7 @@ mod skin;
 mod ui;
 mod installer;
 mod instance;
+mod content;
 mod loaders;
 mod launch;
 mod server;
@@ -742,6 +743,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.instances.native.launch".into(),
                 "minecraft.instances.native.stop".into(),
                 "minecraft.instances.native.status".into(),
+                "minecraft.instances.native.content.list".into(),
+                "minecraft.instances.native.content.toggle".into(),
+                "minecraft.instances.native.content.remove".into(),
                 "minecraft.skin.profile".into(),
                 "minecraft.skin.library.list".into(),
                 "minecraft.skin.library.import_url".into(),
@@ -935,6 +939,36 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 match launch::status(name) {
                     Ok(value) => Outcome::Success(value),
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_native_status_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.content.list" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let kind = request.params.get("content_type").and_then(Value::as_str).unwrap_or("");
+                match content::list(&root, instance, kind) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_list_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.content.toggle" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let kind = request.params.get("content_type").and_then(Value::as_str).unwrap_or("");
+                let path = request.params.get("file_path").and_then(Value::as_str).unwrap_or("");
+                let enabled = request.params.get("enabled").and_then(Value::as_bool);
+                match enabled {
+                    Some(enabled) => match content::toggle(&root, instance, kind, path, enabled) {
+                        Ok(value) => Outcome::Success(value),
+                        Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_toggle_failed".into(), message }),
+                    },
+                    None => Outcome::Error(ProtocolError { code: "invalid_argument".into(), message: "enabled must be true or false".into() }),
+                }
+            },
+            "minecraft.instances.native.content.remove" => {
+                let instance = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
+                let kind = request.params.get("content_type").and_then(Value::as_str).unwrap_or("");
+                let path = request.params.get("file_path").and_then(Value::as_str).unwrap_or("");
+                match content::remove(&root, instance, kind, path) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_content_remove_failed".into(), message }),
                 }
             },
             "minecraft.theseus.health" => match runtime.block_on(theseus_bridge::request(&root, "runtime.health", json!({}))) {
