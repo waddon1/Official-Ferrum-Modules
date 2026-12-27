@@ -613,6 +613,7 @@ pub async fn check_updates(root: &Path, instance_name: &str) -> Result<Value, St
             "message":"A mod loader is required before managed mods can be updated."}));
     }
     let records = read_managed_records(&game_dir)?;
+    let checked_managed_mods = records.len();
     let curseforge_key = if records.iter().any(|record|
         record.get("provider").and_then(Value::as_str) == Some("curseforge")) {
         Some(crate::auth::curseforge_api_key()?)
@@ -651,7 +652,7 @@ pub async fn check_updates(root: &Path, instance_name: &str) -> Result<Value, St
     }
     let count = updates.len();
     Ok(json!({"instance":instance_name,"updates":updates,"count":count,
-        "checked_managed_mods":records.len()}))
+        "checked_managed_mods":checked_managed_mods}))
 }
 
 fn update_managed_path(game_dir: &Path, old_path: &str, new_path: Option<&str>) -> Result<(), String> {
