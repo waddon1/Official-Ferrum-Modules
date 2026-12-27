@@ -550,6 +550,110 @@ fn managed_paths(game_dir: &Path) -> HashSet<String> {
     }).collect()
 }
 
+fn read_managed_records(game_dir: &Path) -> Result<Vec<Value>, String> {
+    let ferrum_dir = game_dir.join(".ferrum");
+    match fs::symlink_metadata(&ferrum_dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("could not inspect Ferrum metadata directory: {error}")),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() =>
+            return Err("Ferrum metadata directory must be a real directory".into()),
+        Ok(_) => {}
+    }
+    let registry = ferrum_dir.join("native-content");
+    match fs::symlink_metadata(&registry) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("could not inspect native content registry: {error}")),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_dir() =>
+            return Err("native content registry must be a real directory".into()),
+        Ok(_) => {}
+    }
+    let mut records = Vec::new();
+    for entry in fs::read_dir(&registry).map_err(|e| format!("could not read native content registry: {e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() > 1024 * 1024 {
+            return Err("native content registry contains an unsafe entry".into());
+        }
+        if path.extension().and_then(|value| value.to_str()) != Some("json") {
+            continue;
+        }
+        let record: Value = serde_json::from_slice(&fs::read(&path).map_err(|e| e.to_string())?)
+            .map_err(|e| format!("invalid native content registry record {}: {e}", path.display()))?;
+        let provider = record.get("provider").and_then(Value::as_str)
+            .ok_or_else(|| "native content registry record is missing provider".to_owned())?;
+        if !matches!(provider, "modrinth" | "curseforge" | "direct") {
+            return Err("native content registry record has an unsupported provider".into());
+        }
+        let project_id = record.get("project_id").and_then(Value::as_str)
+            .filter(|value| !value.is_empty() && value.len() <= 128)
+            .ok_or_else(|| "native content registry record has an invalid project ID".to_owned())?;
+        let version_id = record.get("version_id").and_then(Value::as_str)
+            .filter(|value| !value.is_empty() && value.len() <= 128)
+            .ok_or_else(|| "native content registry record has an invalid version ID".to_owned())?;
+        let file_path = record.get("file_path").and_then(Value::as_str)
+            .ok_or_else(|| "native content registry record is missing file_path".to_owned())?;
+        validate_mod_destination(file_path)?;
+        if record.get("filename").and_then(Value::as_str) != Path::new(file_path).file_name().and_then(|name| name.to_str()) {
+            return Err("native content registry filename does not match its managed path".into());
+        }
+        records.push(record);
+        if records.len() > 2000 {
+            return Err("native content registry exceeds the 2,000 file safety limit".into());
+        }
+    }
+    Ok(records)
+}
+
+pub async fn check_updates(root: &Path, instance_name: &str) -> Result<Value, String> {
+    let (_, game_dir, metadata) = instance_context(root, instance_name)?;
+    let manifest = target_manifest(&metadata, Vec::new())?;
+    if manifest.minecraft.loader == crate::fme::Loader::Vanilla {
+        return Ok(json!({"instance":instance_name,"updates":[],"count":0,
+            "message":"A mod loader is required before managed mods can be updated."}));
+    }
+    let records = read_managed_records(&game_dir)?;
+    let curseforge_key = if records.iter().any(|record|
+        record.get("provider").and_then(Value::as_str) == Some("curseforge")) {
+        Some(crate::auth::curseforge_api_key()?)
+    } else {
+        None
+    };
+    let mut updates = Vec::new();
+    for record in records {
+        let provider = record.get("provider").and_then(Value::as_str).unwrap_or("");
+        if provider == "direct" { continue; }
+        let project_id = record.get("project_id").and_then(Value::as_str).unwrap_or("");
+        let current_version = record.get("version_id").and_then(Value::as_str).unwrap_or("");
+        let versions = match provider {
+            "modrinth" => crate::fme_resolver::list_modrinth_project_versions(project_id, &manifest, 1).await,
+            "curseforge" => {
+                let key = curseforge_key.as_deref().ok_or("CurseForge API key is unavailable")?;
+                crate::fme_resolver::list_curseforge_project_versions(project_id, &manifest, key, 1).await
+            }
+            _ => continue,
+        }.map_err(|error| format!("{provider} update check failed for {project_id}: {error}"))?;
+        let Some(latest) = versions.first() else { continue; };
+        let latest_version = latest.get("version_id").and_then(Value::as_str).unwrap_or("");
+        if latest_version.is_empty() || latest_version == current_version { continue; }
+        updates.push(json!({
+            "provider":provider,
+            "project_id":project_id,
+            "current_version_id":current_version,
+            "latest_version_id":latest_version,
+            "latest_version_name":latest.get("version_number").and_then(Value::as_str)
+                .or_else(|| latest.get("name").and_then(Value::as_str))
+                .or_else(|| latest.get("file_name").and_then(Value::as_str))
+                .unwrap_or(latest_version),
+            "file_path":record.get("file_path"),
+            "current_sha256":record.get("sha256")
+        }));
+    }
+    let count = updates.len();
+    Ok(json!({"instance":instance_name,"updates":updates,"count":count,
+        "checked_managed_mods":records.len()}))
+}
+
 fn update_managed_path(game_dir: &Path, old_path: &str, new_path: Option<&str>) -> Result<(), String> {
     let ferrum_dir = game_dir.join(".ferrum");
     match fs::symlink_metadata(&ferrum_dir) {
