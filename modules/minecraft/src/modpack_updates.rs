@@ -579,6 +579,65 @@ mod tests {
     }
 
     #[test]
+    fn failed_transaction_rolls_back_pack_override_files_and_registry() {
+        let (root, instance, stage) = prepare_update_fixture("override-rollback");
+        let game = instance.join(".minecraft");
+        let stage_game = stage.join(".minecraft");
+        fs::create_dir_all(game.join("config")).unwrap();
+        fs::create_dir_all(stage_game.join("config")).unwrap();
+        fs::create_dir_all(game.join(".ferrum")).unwrap();
+        fs::create_dir_all(stage_game.join(".ferrum")).unwrap();
+
+        let old_bytes = b"old pack configuration";
+        let next_bytes = b"new pack configuration";
+        fs::write(game.join("config/pack.toml"), old_bytes).unwrap();
+        fs::write(stage_game.join("config/pack.toml"), next_bytes).unwrap();
+
+        fn registry_bytes(path: &str, bytes: &[u8]) -> Vec<u8> {
+            use sha2::{Digest, Sha256};
+            let sha256 = Sha256::digest(bytes).iter()
+                .map(|byte| format!("{byte:02x}")).collect::<String>();
+            serde_json::to_vec(&json!({
+                "schema":1,
+                "entries":[{"path":path,"size":bytes.len(),"sha256":sha256}]
+            })).unwrap()
+        }
+        let old_registry = registry_bytes("config/pack.toml", old_bytes);
+        let next_registry = registry_bytes("config/pack.toml", next_bytes);
+        fs::write(game.join(".ferrum/pack-overrides.json"), &old_registry).unwrap();
+        fs::write(stage_game.join(".ferrum/pack-overrides.json"), next_registry).unwrap();
+
+        // Force a failure after the override reconciliation and manifest
+        // publication have both happened: the transaction must restore every
+        // original file and the original registry.
+        fs::remove_file(stage_game.join(crate::fme::LOCK_FILE)).unwrap();
+        let empty = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "0".repeat(64),
+            entries: Vec::new(),
+        };
+        let error = publish_update_transaction(
+            &instance,
+            &game,
+            &stage,
+            &stage_game,
+            &empty,
+            &empty,
+            b"new manifest",
+            br#"{"name":"Pack","pack_version":"2"}"#,
+        ).unwrap_err();
+
+        assert!(error.contains("new lock"));
+        assert_eq!(fs::read(game.join("config/pack.toml")).unwrap(), old_bytes);
+        assert_eq!(fs::read(game.join(".ferrum/pack-overrides.json")).unwrap(), old_registry);
+        assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"old manifest");
+        assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), b"old lock");
+        assert!(!fs::read_dir(&instance).unwrap().any(|entry|
+            entry.unwrap().file_name().to_string_lossy().starts_with(".ferrum-pack-update-backup-")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn modpack_source_requires_provider_project_and_version() {
         let invalid = json!({"source_provider":"vanilla"});
         assert!(source_details(&invalid).is_err());
