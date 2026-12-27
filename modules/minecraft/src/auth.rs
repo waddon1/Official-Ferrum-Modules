@@ -455,13 +455,16 @@ pub async fn session_token() -> Result<String,String> {
 }
 
 pub fn logout()->Result<Value,String> {
+    // Invalidate a background poller before touching the credential store.
+    // This closes the race where a nearly completed login could save a
+    // refresh token after sign-out had already deleted the previous token.
+    LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel);
+    LOGIN_IN_PROGRESS.store(false, Ordering::Release);
     match credential()?.delete_credential() {
         Ok(())|Err(keyring::Error::NoEntry)=>{},
         Err(e)=>return Err(format!("could not remove Microsoft refresh token: {e}")),
     }
     match fs::remove_file(account_path()) { Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()) }
-    LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel);
-    LOGIN_IN_PROGRESS.store(false, Ordering::Release);
     let _=fs::remove_file(pending_path());
     let _=fs::remove_file(login_state_path());
     Ok(json!({"signed_out":true}))
