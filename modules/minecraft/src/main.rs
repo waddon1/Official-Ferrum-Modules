@@ -735,6 +735,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 "minecraft.account.logout".into(),
                 "minecraft.instances.native.list".into(),
                 "minecraft.instances.native.inspect".into(),
+                "minecraft.instances.native.settings.get".into(),
+                "minecraft.instances.native.settings.update".into(),
                 "minecraft.instances.native.rename".into(),
                 "minecraft.instances.native.duplicate".into(),
                 "minecraft.instances.native.delete".into(),
@@ -922,7 +924,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Ok(value) => Outcome::Success(value),
                 Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_list_failed".into(), message }),
             },
-            "minecraft.instances.native.inspect" => {
+                        "minecraft.instances.native.settings.get" => {
+                let name = request.params.get("name").and_then(Value::as_str).unwrap_or("");
+                match instance::settings(&root, name) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_settings_get_failed".into(), message }),
+                }
+            },
+            "minecraft.instances.native.settings.update" => {
+                let name = request.params.get("name").and_then(Value::as_str).unwrap_or("");
+                match instance::update_settings(&root, name, &request.params) {
+                    Ok(value) => Outcome::Success(value),
+                    Err(message) => Outcome::Error(ProtocolError { code: "minecraft_instance_settings_update_failed".into(), message }),
+                }
+            },
+"minecraft.instances.native.inspect" => {
                 let name = request.params.get("name").and_then(Value::as_str).unwrap_or("");
                 match instance::inspect(&root, name) {
                     Ok(value) => Outcome::Success(value),
