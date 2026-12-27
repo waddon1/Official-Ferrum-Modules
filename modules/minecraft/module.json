@@ -873,6 +873,14 @@
         "network_access",
         "use_stored_credentials"
       ]
+    },
+    {
+      "method": "minecraft.instances.native.content.updates.check",
+      "permissions": [
+        "read_module_data",
+        "network_access",
+        "use_stored_credentials"
+      ]
     }
   ]
 }
