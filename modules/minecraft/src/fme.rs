@@ -427,11 +427,32 @@ fn valid_id(value: &str) -> bool {
         && value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
+fn safe_portable_component(value: &str) -> bool {
+    if value.is_empty() || value.ends_with('.') || value.ends_with(' ')
+        || value.chars().any(char::is_control)
+    {
+        return false;
+    }
+    let stem = value.split('.').next().unwrap_or_default()
+        .trim_end_matches(|character| character == ' ' || character == '.')
+        .to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return false;
+    }
+    !["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix).is_some_and(|suffix| {
+            suffix.len() == 1 && matches!(suffix.as_bytes()[0], b'1'..=b'9')
+        })
+    })
+}
+
 fn safe_relative_path(value: &str) -> bool {
     if value.is_empty() || value.len() > 512
         || value.contains('\\') || value.contains('\0') || value.contains(':')
         || value.starts_with('/') || value.ends_with('/')
-        || value.split('/').any(|component| component.is_empty() || component == "." || component == "..")
+        || value.split('/').any(|component| {
+            component == "." || component == ".." || !safe_portable_component(component)
+        })
     {
         return false;
     }
@@ -586,6 +607,10 @@ path = "mods/sodium.jar"
             "assets/indexes/1.21.json",
             "natives/libexample.so",
             "saves/World/level.dat",
+            "mods//duplicate.jar",
+            "mods/NUL.jar",
+            "mods/COM1.jar",
+            "mods/trailing.",
         ] {
             assert!(!safe_relative_path(path), "accepted unsafe path: {path}");
         }
