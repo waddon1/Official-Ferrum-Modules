@@ -961,6 +961,27 @@ mod tests {
         assert_eq!(minimum_memory_mb(&json!({}), 4096), 512);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn live_persisted_instance_is_protected_from_filesystem_mutations() {
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("ferrum-live-process-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let record = ProcessRecord {
+            instance: "Pack".into(),
+            pid: std::process::id(),
+            executable: std::env::current_exe().unwrap().canonicalize().unwrap().to_string_lossy().into_owned(),
+            game_directory: std::env::current_dir().unwrap().canonicalize().unwrap().to_string_lossy().into_owned(),
+            process_start_token: process_start_token(std::process::id()).unwrap().unwrap(),
+            launched_at_unix: unix_now(),
+        };
+        write_process_records(&root, &[record]).unwrap();
+        assert!(ensure_stopped(&root, "Pack").is_err());
+        remove_process_record(&root, "Pack").unwrap();
+        assert!(ensure_stopped(&root, "Pack").is_ok());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn process_registry_round_trips_and_validates_instance_identity() {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
