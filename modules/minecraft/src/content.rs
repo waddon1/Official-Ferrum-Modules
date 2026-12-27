@@ -378,6 +378,7 @@ pub async fn install(
     project_id: &str,
     version_id: &str,
 ) -> Result<Value, String> {
+    crate::launch::ensure_stopped(root, instance_name)?;
     if project_id.is_empty() || project_id.len() > 128
         || !project_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
         return Err("invalid provider project ID".into());
