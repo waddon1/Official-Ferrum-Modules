@@ -718,6 +718,21 @@ mod tests {
         (root, instance, stage)
     }
 
+    fn write_runtime_profile(game_dir: &Path, id: &str, parent: Option<&str>) {
+        let directory = game_dir.join("versions").join(id);
+        fs::create_dir_all(&directory).unwrap();
+        let mut profile = json!({"id":id,"type":"release"});
+        if let Some(parent) = parent {
+            profile["inheritsFrom"] = json!(parent);
+        } else {
+            profile["downloads"] = json!({
+                "client":{"url":"https://launcher.mojang.com/client.jar","sha1":"0".repeat(40)}
+            });
+            fs::write(directory.join(format!("{id}.jar")), b"minecraft-client-jar").unwrap();
+        }
+        fs::write(directory.join(format!("{id}.json")), serde_json::to_vec(&profile).unwrap()).unwrap();
+    }
+
     #[test]
     fn successful_modpack_update_replaces_only_locked_files_and_metadata() {
         let (root, instance, stage) = prepare_update_fixture("success");
@@ -751,6 +766,105 @@ mod tests {
         assert_eq!(fs::read(instance.join("instance.json")).unwrap(), metadata);
         assert!(!fs::read_dir(&instance).unwrap().any(|entry|
             entry.unwrap().file_name().to_string_lossy().starts_with(".ferrum-pack-update-backup-")));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_migration_publishes_new_profiles_and_preserves_previous_versions() {
+        let (root, instance, stage) = prepare_update_fixture("runtime-migration");
+        let game = instance.join(".minecraft");
+        let stage_game = stage.join(".minecraft");
+        let old_base = "1.20.1";
+        let old_profile = "fabric-loader-0.15.0-1.20.1";
+        let next_base = "1.21.1";
+        let next_profile = "fabric-loader-0.16.0-1.21.1";
+        write_runtime_profile(&game, old_base, None);
+        write_runtime_profile(&game, old_profile, Some(old_base));
+        write_runtime_profile(&stage_game, next_base, None);
+        write_runtime_profile(&stage_game, next_profile, Some(next_base));
+
+        let empty = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "1".repeat(64),
+            entries: Vec::new(),
+        };
+        let lock_bytes = empty.to_toml().unwrap();
+        fs::write(stage_game.join(crate::fme::LOCK_FILE), &lock_bytes).unwrap();
+        let metadata = serde_json::to_vec(&json!({
+            "name":"Pack",
+            "pack_name":"Pack",
+            "pack_version":"2",
+            "mc_version":next_base,
+            "loader":"fabric",
+            "loader_version":"0.16.0",
+            "version_id":next_profile,
+            "game_directory":".minecraft"
+        })).unwrap();
+
+        publish_update_transaction(
+            &instance,
+            &game,
+            &stage,
+            &stage_game,
+            &empty,
+            &empty,
+            b"new manifest",
+            &metadata,
+        ).unwrap();
+
+        assert!(game.join("versions").join(next_base).join(format!("{next_base}.json")).is_file());
+        assert!(game.join("versions").join(next_profile).join(format!("{next_profile}.json")).is_file());
+        assert!(game.join("versions").join(old_base).join(format!("{old_base}.json")).is_file());
+        assert!(game.join("versions").join(old_profile).join(format!("{old_profile}.json")).is_file());
+        let installed_metadata: Value = serde_json::from_slice(&fs::read(instance.join("instance.json")).unwrap()).unwrap();
+        assert_eq!(installed_metadata["mc_version"], next_base);
+        assert_eq!(installed_metadata["loader"], "fabric");
+        assert_eq!(installed_metadata["version_id"], next_profile);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn runtime_migration_rolls_back_new_profiles_when_later_publication_fails() {
+        let (root, instance, stage) = prepare_update_fixture("runtime-rollback");
+        let game = instance.join(".minecraft");
+        let stage_game = stage.join(".minecraft");
+        let next_base = "1.21.1";
+        let next_profile = "fabric-loader-0.16.0-1.21.1";
+        write_runtime_profile(&stage_game, next_base, None);
+        write_runtime_profile(&stage_game, next_profile, Some(next_base));
+        let empty = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "1".repeat(64),
+            entries: Vec::new(),
+        };
+        fs::write(stage_game.join(crate::fme::LOCK_FILE), empty.to_toml().unwrap()).unwrap();
+        let metadata = serde_json::to_vec(&json!({
+            "name":"Pack",
+            "mc_version":next_base,
+            "loader":"fabric",
+            "loader_version":"0.16.0",
+            "version_id":next_profile
+        })).unwrap();
+
+        fs::remove_file(instance.join("instance.json")).unwrap();
+        fs::create_dir(instance.join("instance.json")).unwrap();
+        let error = publish_update_transaction(
+            &instance,
+            &game,
+            &stage,
+            &stage_game,
+            &empty,
+            &empty,
+            b"new manifest",
+            &metadata,
+        ).unwrap_err();
+
+        assert!(error.contains("existing instance metadata must be a regular file"));
+        assert!(!game.join("versions").join(next_base).exists());
+        assert!(!game.join("versions").join(next_profile).exists());
+        assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"old manifest");
+        assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), b"old lock");
+        assert!(instance.join("instance.json").is_dir());
         fs::remove_dir_all(root).unwrap();
     }
 
