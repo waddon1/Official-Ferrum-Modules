@@ -543,7 +543,7 @@ mod tests {
         assert!(!game.join("mods/old.jar").exists());
         assert_eq!(fs::read(game.join("options.txt")).unwrap(), b"user options");
         assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"new manifest");
-        assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), next_lock_bytes);
+        assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), next_lock_bytes.as_bytes());
         assert_eq!(fs::read(instance.join("instance.json")).unwrap(), metadata);
         assert!(!fs::read_dir(&instance).unwrap().any(|entry|
             entry.unwrap().file_name().to_string_lossy().starts_with(".ferrum-pack-update-backup-")));
