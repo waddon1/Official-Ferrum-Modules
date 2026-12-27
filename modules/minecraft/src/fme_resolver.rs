@@ -1016,6 +1016,7 @@ async fn download_and_lock_internal(
     let downloads = stream::iter(resolution.artifacts.iter().cloned().enumerate().map(|(index, artifact)| {
         let client = client.clone();
         let curseforge_key = curseforge_key.clone();
+        let reuse_root = reuse_root.clone();
         let stage_path = staging.join(format!("{index}.artifact"));
         async move {
             let result = async {
