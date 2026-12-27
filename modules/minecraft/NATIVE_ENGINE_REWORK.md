@@ -50,7 +50,7 @@ Provider-specific code must not own instance lifecycle. Modrinth and CurseForge 
 - Bundled local JARs and other client override files are tracked by the override registry. When a destination is also present in the provider lockfile, the provider-managed artifact wins and the override registry relinquishes ownership of that path.
 - Modpack updates can migrate Minecraft and loader profiles transactionally. The selected release is staged, the base and child version JSON/inheritance IDs are checked, and required client JARs must exist before commit. New runtime profiles are published in the same rollback-capable transaction as the lockfile, managed mods, overrides and instance metadata. Previous profiles remain available when IDs differ. Runtime profile IDs reject traversal, Windows device names and non-portable trailing characters.
 - Device-code sign-in starts background polling on the module's long-lived Tokio runtime, so the UI RPC returns the QR/code without waiting for user approval. Sign-out increments a generation token to cancel a pending login and prevent late approval from recreating credentials.
-- Legacy account, instance and game data is not deleted during this rework. A new sign-in may be required because the native module uses its own secure credential store.
+- This is a clean break from the previous Theseus-backed implementation: old Theseus instances are not imported or migrated, and the native instance registry starts empty. The old instance data may be deleted as part of the transition; account credentials and unrelated game/user data are not part of that cleanup. A fresh Microsoft sign-in may be required because the native module uses its own secure credential store.
 
 ## Verification status
 
@@ -66,7 +66,7 @@ These are Linux CI results, not end-to-end game testing. Real Modrinth and Curse
 - Test Modrinth and CurseForge modpack install, local MRPack and CurseForge ZIP import, launch, mod updates and pack updates on Bazzite Flatpak.
 - Test runtime-changing updates on Bazzite, including vanilla, Fabric, Quilt, Forge and NeoForge profiles, Java runtime selection, assets and native-library edge cases.
 - Verify Ferrum Core's Library/Modpacks controls against the native instance and update APIs.
-- Safely migrate any legacy installed instance data into the native registry without deleting the original data.
+- Confirm the clean-start transition leaves the native registry empty and safely removes only the previous implementation's instance data; preserve account credentials and unrelated game/user files.
 - Build and validate the Windows module target.
 
 Keep the pull request in draft and do not publish a module version until these release gates have been met.
