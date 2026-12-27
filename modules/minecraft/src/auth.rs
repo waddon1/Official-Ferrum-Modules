@@ -2,7 +2,12 @@
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{fs, path::{Path, PathBuf}, time::{Duration, SystemTime, UNIX_EPOCH}};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 const CLIENT_ID: &str = match option_env!("FERRUM_MSA_CLIENT_ID") {
     Some(value) if !value.is_empty() => value,
@@ -14,6 +19,7 @@ const SCOPE: &str = "XboxLive.signin offline_access";
 const SERVICE: &str = "io.github.waddon1.ferrum.minecraft";
 const REFRESH_TOKEN_KEY: &str = "microsoft-refresh-token";
 const CURSEFORGE_KEY: &str = "curseforge-api-key";
+const LOGIN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Account {
@@ -45,6 +51,17 @@ struct TokenResponse {
 fn root() -> PathBuf { crate::module_root() }
 fn account_path() -> PathBuf { root().join("microsoft-account.json") }
 fn pending_path() -> PathBuf { root().join(".microsoft-device-session.json") }
+fn login_state_path() -> PathBuf { root().join("microsoft-login-state.json") }
+
+fn write_login_state(value: &Value) -> Result<(), String> {
+    let bytes = serde_json::to_vec(value).map_err(|error| format!("could not serialize Microsoft sign-in state: {error}"))?;
+    save_private(&login_state_path(), &bytes)
+}
+
+fn read_login_state() -> Option<Value> {
+    let bytes = fs::read(login_state_path()).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
 fn credential() -> Result<Entry, String> {
     Entry::new(SERVICE, REFRESH_TOKEN_KEY).map_err(|e| format!("could not open operating-system credential store: {e}"))
 }
@@ -68,14 +85,39 @@ fn save_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn status() -> Result<Value, String> {
-    if !account_path().is_file() { return Ok(json!({"signed_in":false})); }
-    let bytes = fs::read(account_path()).map_err(|e| format!("could not read account profile: {e}"))?;
-    let account: Account = serde_json::from_slice(&bytes).map_err(|e| format!("account profile is invalid: {e}"))?;
-    match credential()?.get_password() {
-        Ok(_) => Ok(json!({"signed_in":true,"username":account.username,"uuid":account.uuid})),
-        Err(keyring::Error::NoEntry) => Ok(json!({"signed_in":false,"message":"Microsoft refresh token is missing; sign in again."})),
-        Err(error) => Err(format!("could not check Microsoft credentials in the operating-system credential store: {error}")),
+    let signed_in = if account_path().is_file() {
+        let bytes = fs::read(account_path()).map_err(|e| format!("could not read account profile: {e}"))?;
+        let account: Account = serde_json::from_slice(&bytes).map_err(|e| format!("account profile is invalid: {e}"))?;
+        match credential()?.get_password() {
+            Ok(_) => return Ok(json!({
+                "signed_in":true,
+                "username":account.username,
+                "uuid":account.uuid,
+                "login_state":"complete"
+            })),
+            Err(keyring::Error::NoEntry) => false,
+            Err(error) => return Err(format!("could not check Microsoft credentials in the operating-system credential store: {error}")),
+        }
+    } else {
+        false
+    };
+
+    let mut result = json!({"signed_in":signed_in});
+    if let Some(state) = read_login_state() {
+        if let Some(state_name) = state.get("state").and_then(Value::as_str) {
+            result["login_state"] = json!(state_name);
+        }
+        if let Some(message) = state.get("message").and_then(Value::as_str) {
+            result["message"] = json!(message);
+        }
+        if let Some(expires_at) = state.get("expires_at").and_then(Value::as_u64) {
+            result["expires_at"] = json!(expires_at);
+        }
     }
+    if !signed_in && result.get("message").is_none() && account_path().exists() {
+        result["message"] = json!("Microsoft refresh token is missing; sign in again.");
+    }
+    Ok(result)
 }
 
 pub async fn begin_login() -> Result<Value, String> {
@@ -87,9 +129,58 @@ pub async fn begin_login() -> Result<Value, String> {
         .map_err(|e| format!("could not start Microsoft sign-in: {e}"))?.error_for_status()
         .map_err(|e| format!("Microsoft rejected sign-in: {e}"))?;
     let device: DeviceCode = response.json().await.map_err(|e| format!("invalid Microsoft device-code response: {e}"))?;
-    let state = json!({"device_code":device.device_code,"expires_at":now()+device.expires_in,"interval":device.interval.max(5)});
-    save_private(&pending_path(), &serde_json::to_vec(&state).map_err(|e| e.to_string())?)?;
-    Ok(json!({"verification_uri":device.verification_uri,"verification_uri_complete":device.verification_uri_complete,"qr_url":device.verification_uri_complete.as_deref().unwrap_or(&device.verification_uri),"user_code":device.user_code,"expires_in":device.expires_in,"interval":device.interval.max(5),"instructions":"Scan the QR code or open the verification link, enter the code if requested, and leave Ferrum open. Sign-in will finish automatically after Microsoft approves it."}))
+    if device.device_code.trim().is_empty() || device.user_code.trim().is_empty()
+        || device.verification_uri.trim().is_empty() || device.expires_in == 0
+    {
+        return Err("Microsoft returned an incomplete or expired device-code response.".into());
+    }
+    if LOGIN_IN_PROGRESS.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return Err("A Microsoft sign-in is already in progress. Finish it or sign out before starting another.".into());
+    }
+    let expires_at = now().saturating_add(device.expires_in);
+    let state = json!({"device_code":device.device_code,"expires_at":expires_at,"interval":device.interval.max(5)});
+    if let Err(error) = save_private(&pending_path(), &serde_json::to_vec(&state).map_err(|e| e.to_string())?) {
+        LOGIN_IN_PROGRESS.store(false, Ordering::Release);
+        return Err(error);
+    }
+    if let Err(error) = write_login_state(&json!({
+        "state":"pending",
+        "expires_at":expires_at,
+        "message":"Waiting for Microsoft approval. Ferrum is polling automatically."
+    })) {
+        LOGIN_IN_PROGRESS.store(false, Ordering::Release);
+        let _ = fs::remove_file(pending_path());
+        return Err(error);
+    }
+
+    // The RPC returns the device code immediately. Polling continues on this
+    // module's long-lived Tokio runtime while the launcher remains responsive.
+    tokio::spawn(async {
+        let outcome = complete_login().await;
+        let state = match outcome {
+            Ok(result) => json!({
+                "state":"complete",
+                "username":result.get("username").cloned().unwrap_or(Value::Null),
+                "message":"Microsoft sign-in completed."
+            }),
+            Err(message) => json!({"state":"failed","message":message}),
+        };
+        if let Err(error) = write_login_state(&state) {
+            eprintln!("Minecraft Microsoft sign-in state could not be saved: {error}");
+        }
+        LOGIN_IN_PROGRESS.store(false, Ordering::Release);
+    });
+
+    Ok(json!({
+        "verification_uri":device.verification_uri,
+        "verification_uri_complete":device.verification_uri_complete,
+        "qr_url":device.verification_uri_complete.as_deref().unwrap_or(&device.verification_uri),
+        "user_code":device.user_code,
+        "expires_in":device.expires_in,
+        "interval":device.interval.max(5),
+        "polling":true,
+        "instructions":"Scan the QR code or open the verification link and approve the request. Ferrum will complete sign-in automatically; refresh account status to see the result."
+    }))
 }
 
 async fn xbox_to_minecraft(access: &str) -> Result<(String, String), String> {
@@ -246,6 +337,8 @@ pub fn logout()->Result<Value,String> {
     }
     match fs::remove_file(account_path()) { Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string()) }
     let _=fs::remove_file(pending_path());
+    let _=fs::remove_file(login_state_path());
+    LOGIN_IN_PROGRESS.store(false, Ordering::Release);
     Ok(json!({"signed_out":true}))
 }
 
