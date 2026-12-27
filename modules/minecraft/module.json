@@ -890,6 +890,13 @@
         "network_access",
         "use_stored_credentials"
       ]
+    },
+    {
+      "method": "minecraft.instances.native.content.pin",
+      "permissions": [
+        "read_module_data",
+        "write_module_data"
+      ]
     }
   ]
 }
