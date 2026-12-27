@@ -700,6 +700,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let stdout = io::stdout();
     let mut output = stdout.lock();
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    if let Err(error) = runtime.block_on(auth::resume_pending_login()) {
+        eprintln!("Minecraft Microsoft sign-in recovery was skipped: {error}");
+    }
     write_line(
         &mut output,
         &InitializeResponse {
