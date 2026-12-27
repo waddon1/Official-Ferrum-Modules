@@ -48,7 +48,7 @@ Provider-specific code must not own instance lifecycle. Modrinth and CurseForge 
 - Modpack updates reconcile FME lockfile-managed provider files and separately reconcile tracked client-side pack overrides. Files that no longer match Ferrum's recorded SHA-256 are treated as user-owned and preserved.
 - Existing untracked files are never adopted or overwritten by a pack update. Pack overrides that collide with existing user files are skipped and remain untracked.
 - Bundled local JARs and other client override files are tracked by the override registry. When a destination is also present in the provider lockfile, the provider-managed artifact wins and the override registry relinquishes ownership of that path.
-- In-place modpack updates currently require the same Minecraft version, loader and loader profile. Runtime changes are rejected without changing the installed instance.
+- Modpack updates can migrate Minecraft and loader profiles transactionally. The new base/loader version JSON and client JAR are validated and published with the lockfile, managed mods, overrides and metadata; prior version profiles remain in the instance when their IDs differ.
 - Legacy account, instance and game data is not deleted during this rework. A new sign-in may be required because the native module uses its own secure credential store.
 
 ## Verification status
