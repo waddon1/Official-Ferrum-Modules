@@ -1921,7 +1921,7 @@ async fn installed_modpack_nodes(root: &Path) -> Vec<Value> {
         } else {
             format!("{loader} {loader_version}")
         };
-        let mut badges = vec![format!("Minecraft {game_version}"), loader_badge];
+        let mut badges = vec![format!("Minecraft {game_version}"), loader_badge.clone()];
         if !pack_version.is_empty() {
             badges.push(format!("Pack {pack_version}"));
         }
