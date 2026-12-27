@@ -76,6 +76,32 @@ fn login_outcome_state(outcome: Result<Value, String>) -> Value {
         Err(message) => json!({"state":"failed","message":message}),
     }
 }
+
+fn pending_login_details(state: &Value) -> Result<(String, u64, u64), String> {
+    let device_code = state.get("device_code").and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty() && value.len() <= 4096
+            && !value.chars().any(char::is_control))
+        .ok_or_else(|| "pending Microsoft sign-in has an invalid device code".to_owned())?
+        .to_owned();
+    let expires_at = state.get("expires_at").and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+        .ok_or_else(|| "pending Microsoft sign-in has an invalid expiry".to_owned())?;
+    let interval = state.get("interval").and_then(Value::as_u64).unwrap_or(5).clamp(5, 300);
+    Ok((device_code, expires_at, interval))
+}
+
+fn spawn_login_poll(generation: u64) {
+    tokio::spawn(async move {
+        let outcome = complete_login_for_generation(generation).await;
+        if LOGIN_GENERATION.load(Ordering::Acquire) == generation {
+            let state = login_outcome_state(outcome);
+            if let Err(error) = write_login_state(&state) {
+                eprintln!("Minecraft Microsoft sign-in state could not be saved: {error}");
+            }
+        }
+        LOGIN_IN_PROGRESS.store(false, Ordering::Release);
+    });
+}
 fn http_client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .https_only(true)
@@ -179,16 +205,7 @@ pub async fn begin_login() -> Result<Value, String> {
     // The RPC returns the device code immediately. Polling continues on this
     // module's long-lived Tokio runtime while the launcher remains responsive.
     let generation = LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-    tokio::spawn(async move {
-        let outcome = complete_login_for_generation(generation).await;
-        if LOGIN_GENERATION.load(Ordering::Acquire) == generation {
-            let state = login_outcome_state(outcome);
-            if let Err(error) = write_login_state(&state) {
-                eprintln!("Minecraft Microsoft sign-in state could not be saved: {error}");
-            }
-        }
-        LOGIN_IN_PROGRESS.store(false, Ordering::Release);
-    });
+    spawn_login_poll(generation);
 
     Ok(json!({
         "verification_uri":device.verification_uri,
@@ -200,6 +217,70 @@ pub async fn begin_login() -> Result<Value, String> {
         "polling":true,
         "instructions":"Scan the QR code or open the verification link and approve the request. Ferrum will complete sign-in automatically; refresh account status to see the result."
     }))
+}
+
+/// Resume a persisted device-code flow after the module process restarts.
+/// The raw device code stays inside the module's private data directory.
+pub async fn resume_pending_login() -> Result<Value, String> {
+    if status()?.get("signed_in").and_then(Value::as_bool) == Some(true) {
+        match fs::remove_file(pending_path()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("could not clear stale pending Microsoft sign-in: {error}")),
+        }
+        return Ok(json!({"resumed":false,"signed_in":true}));
+    }
+
+    let path = pending_path();
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if read_login_state().and_then(|state| state.get("state").and_then(Value::as_str).map(str::to_owned))
+                .as_deref() == Some("pending")
+            {
+                write_login_state(&json!({
+                    "state":"failed",
+                    "message":"The previous Microsoft sign-in request could not be resumed. Start sign-in again."
+                }))?;
+            }
+            return Ok(json!({"resumed":false}));
+        }
+        Err(error) => return Err(format!("could not inspect pending Microsoft sign-in: {error}")),
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 65536 {
+        return Err("pending Microsoft sign-in must be a regular file no larger than 64 KiB".into());
+    }
+
+    let bytes = fs::read(&path)
+        .map_err(|error| format!("could not read pending Microsoft sign-in: {error}"))?;
+    let state: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("pending Microsoft sign-in is invalid JSON: {error}"))?;
+    let (_device_code, expires_at, interval) = pending_login_details(&state)?;
+    if expires_at <= now() {
+        let _ = fs::remove_file(&path);
+        write_login_state(&json!({
+            "state":"failed",
+            "expires_at":expires_at,
+            "message":"The previous Microsoft sign-in request expired while Ferrum was closed. Start sign-in again."
+        }))?;
+        return Ok(json!({"resumed":false,"expired":true}));
+    }
+
+    if LOGIN_IN_PROGRESS.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+        return Ok(json!({"resumed":false,"already_running":true}));
+    }
+    let generation = LOGIN_GENERATION.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
+    if let Err(error) = write_login_state(&json!({
+        "state":"pending",
+        "expires_at":expires_at,
+        "message":"Resuming Microsoft sign-in and waiting for approval."
+    })) {
+        LOGIN_IN_PROGRESS.store(false, Ordering::Release);
+        return Err(error);
+    }
+    let _ = interval; // The polling loop reads the authoritative interval from the private pending file.
+    spawn_login_poll(generation);
+    Ok(json!({"resumed":true,"expires_at":expires_at}))
 }
 
 async fn xbox_to_minecraft(access: &str, expected_generation: Option<u64>) -> Result<(String, String), String> {
@@ -282,9 +363,7 @@ async fn complete_login_for_generation(generation: u64) -> Result<Value,String> 
 async fn complete_login_inner(expected_generation: Option<u64>) -> Result<Value,String> {
     let bytes=fs::read(pending_path()).map_err(|_|"No pending Microsoft sign-in. Start sign-in first.".to_owned())?;
     let state:Value=serde_json::from_slice(&bytes).map_err(|e|format!("pending sign-in data is invalid: {e}"))?;
-    let device=state["device_code"].as_str().ok_or("pending sign-in has no device code")?.to_owned();
-    let deadline=state["expires_at"].as_u64().ok_or("pending sign-in has no expiry")?;
-    let mut interval=state["interval"].as_u64().unwrap_or(5).max(5);
+    let (device, deadline, mut interval)=pending_login_details(&state)?;
     let client = http_client()?;
 
     // Microsoft device-code authentication is a polling protocol. Keep polling at
@@ -313,7 +392,7 @@ async fn complete_login_inner(expected_generation: Option<u64>) -> Result<Value,
         match body.error.as_deref() {
             Some("authorization_pending") => continue,
             Some("slow_down") => {
-                interval=interval.saturating_add(5);
+                interval=interval.saturating_add(5).min(300);
                 continue;
             }
             Some("authorization_declined") => {
