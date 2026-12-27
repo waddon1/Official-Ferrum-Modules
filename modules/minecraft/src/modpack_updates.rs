@@ -227,6 +227,7 @@ fn publish_update_transaction(
     fs::create_dir(&backup_root).map_err(|error| format!("could not create modpack update backup: {error}"))?;
     let old_paths: BTreeSet<String> = previous_lock.entries.iter().map(|entry| entry.path.clone()).collect();
     let new_paths: BTreeSet<String> = next_lock.entries.iter().map(|entry| entry.path.clone()).collect();
+    let unchanged_override_paths = crate::pack_overrides::unchanged_override_paths(game_dir, &new_paths)?;
     let mut backed_up = Vec::<(PathBuf, PathBuf)>::new();
     let mut published = Vec::<PathBuf>::new();
     let mut override_summary = Value::Null;
@@ -256,8 +257,9 @@ fn publish_update_transaction(
                     if metadata.file_type().is_symlink() || !metadata.is_file() {
                         return Err(format!("modpack update destination {} is not a regular file", entry.path));
                     }
-                    if !old_paths.contains(&entry.path) {
-                        return Err(format!("refusing to overwrite unmanaged file {}", entry.path));
+                    let path_key = crate::pack_overrides::normalized_path_key(&entry.path);
+                    if !old_paths.contains(&entry.path) && !unchanged_override_paths.contains(&path_key) {
+                        return Err(format!("refusing to overwrite unmanaged or locally modified file {}", entry.path));
                     }
                     let backup = backup_root.join("files").join(relative);
                     if let Some(parent) = backup.parent() {
