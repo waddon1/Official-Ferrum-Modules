@@ -556,6 +556,43 @@ pub async fn install(
     result
 }
 
+fn read_valid_fme_lock(game_dir: &Path) -> Result<Option<crate::fme::Lockfile>, String> {
+    let lock_path = game_dir.join(crate::fme::LOCK_FILE);
+    let lock_meta = match fs::symlink_metadata(&lock_path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("could not inspect existing FME lockfile: {error}")),
+    };
+    if lock_meta.file_type().is_symlink() || !lock_meta.is_file() || lock_meta.len() > 16 * 1024 * 1024 {
+        return Err("existing FME lockfile is not a safe regular file".into());
+    }
+    let manifest_path = game_dir.join(crate::fme::MANIFEST_FILE);
+    let manifest_meta = fs::symlink_metadata(&manifest_path)
+        .map_err(|error| format!("FME lockfile exists without a readable manifest: {error}"))?;
+    if manifest_meta.file_type().is_symlink() || !manifest_meta.is_file() || manifest_meta.len() > 16 * 1024 * 1024 {
+        return Err("existing FME manifest is not a safe regular file".into());
+    }
+    let manifest_bytes = fs::read(&manifest_path).map_err(|e| format!("could not read FME manifest: {e}"))?;
+    let manifest_text = std::str::from_utf8(&manifest_bytes)
+        .map_err(|_| "existing FME manifest is not valid UTF-8".to_owned())?;
+    let manifest = crate::fme::Manifest::parse(manifest_text).map_err(|issues|
+        issues.into_iter().map(|issue| format!("{}: {}", issue.field, issue.message))
+            .collect::<Vec<_>>().join("; ")
+    )?;
+    let lock_text = fs::read_to_string(&lock_path).map_err(|e| format!("could not read FME lockfile: {e}"))?;
+    let lock = crate::fme::Lockfile::parse(&lock_text).map_err(|issues|
+        issues.into_iter().map(|issue| format!("{}: {}", issue.field, issue.message))
+            .collect::<Vec<_>>().join("; ")
+    )?;
+    let mut issues = lock.validate_against(&manifest, &manifest_bytes);
+    if issues.is_empty() { issues.extend(lock.verify_files(game_dir)); }
+    if !issues.is_empty() {
+        return Err(format!("existing FME lockfile cannot be trusted: {}", issues.into_iter()
+            .map(|issue| format!("{}: {}", issue.field, issue.message)).collect::<Vec<_>>().join("; ")));
+    }
+    Ok(Some(lock))
+}
+
 fn read_managed_records(game_dir: &Path) -> Result<Vec<Value>, String> {
     let ferrum_dir = game_dir.join(".ferrum");
     match fs::symlink_metadata(&ferrum_dir) {
