@@ -502,6 +502,9 @@ pub async fn install(
                         && locked.sha256.eq_ignore_ascii_case(&entry.sha256)
                 )
             );
+            if reused_fme_file && identity == requested_identity {
+                return Err("this mod is already part of the installed modpack".into());
+            }
             let source_to_publish = if reused_fme_file {
                 let meta = fs::symlink_metadata(&destination)
                     .map_err(|error| format!("FME-locked dependency {} is missing: {error}", entry.path))?;
