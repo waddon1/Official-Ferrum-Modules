@@ -155,7 +155,10 @@ fn candidate_details(
         "loader":loader,
         "managed_file_count":count,
         "published_at":release.get("published_at"),
-        "changelog":release.get("changelog")
+        "changelog":release.get("changelog"),
+        "latest_minecraft_versions":release.get("minecraft_versions"),
+        "latest_loaders":release.get("loaders"),
+        "latest_mod_loader_type":release.get("mod_loader_type")
     }))
 }
 
