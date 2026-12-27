@@ -532,7 +532,10 @@ pub async fn install(
 }
 
 fn managed_paths(game_dir: &Path) -> HashSet<String> {
-    let registry = game_dir.join(".ferrum").join("native-content");
+    let ferrum_dir = game_dir.join(".ferrum");
+    let Ok(ferrum_meta) = fs::symlink_metadata(&ferrum_dir) else { return HashSet::new(); };
+    if ferrum_meta.file_type().is_symlink() || !ferrum_meta.is_dir() { return HashSet::new(); }
+    let registry = ferrum_dir.join("native-content");
     let Ok(metadata) = fs::symlink_metadata(&registry) else { return HashSet::new(); };
     if metadata.file_type().is_symlink() || !metadata.is_dir() { return HashSet::new(); }
     let Ok(entries) = fs::read_dir(registry) else { return HashSet::new(); };
@@ -548,15 +551,22 @@ fn managed_paths(game_dir: &Path) -> HashSet<String> {
 }
 
 fn update_managed_path(game_dir: &Path, old_path: &str, new_path: Option<&str>) -> Result<(), String> {
-    let registry = game_dir.join(".ferrum").join("native-content");
-    let registry_meta = match fs::symlink_metadata(&registry) {
+    let ferrum_dir = game_dir.join(".ferrum");
+    match fs::symlink_metadata(&ferrum_dir) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+            return Err("Ferrum metadata directory must be a real directory".into()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("could not inspect Ferrum metadata directory: {error}")),
+    }
+    let registry = ferrum_dir.join("native-content");
+    match fs::symlink_metadata(&registry) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
             return Err("native content registry must be a real directory".into()),
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("could not inspect native content registry: {error}")),
-    };
-    let _ = registry_meta;
+    }
     let entries = fs::read_dir(&registry)
         .map_err(|error| format!("could not inspect native content registry: {error}"))?;
     for entry in entries {
