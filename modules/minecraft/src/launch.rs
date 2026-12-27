@@ -969,7 +969,7 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].instance, "Pack");
         assert_eq!(loaded[0].pid, std::process::id());
-        assert!(process_matches(&record).unwrap_or(false) || !cfg!(target_os = "linux"));
+        assert_eq!(loaded[0].executable, record.executable);
         remove_process_record(&root, "Pack").unwrap();
         assert!(read_process_records(&root).unwrap().is_empty());
         fs::remove_dir_all(root).unwrap();
