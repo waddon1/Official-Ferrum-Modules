@@ -589,6 +589,7 @@ pub async fn apply(
         let next_loader = new_metadata.get("loader").and_then(Value::as_str).unwrap_or("vanilla");
         let next_loader_version = new_metadata.get("loader_version").and_then(Value::as_str).unwrap_or("");
         let next_version_id = new_metadata.get("version_id").and_then(Value::as_str).unwrap_or("");
+        let previous_version_profile = metadata.get("version_id").and_then(Value::as_str).unwrap_or("").to_owned();
         if next_minecraft.is_empty() || next_version_id.is_empty() {
             return Err("staged modpack metadata is missing its Minecraft runtime profile".into());
         }
@@ -643,7 +644,7 @@ pub async fn apply(
             "minecraft_version":next_minecraft,
             "previous_loader":loader,
             "loader":next_loader,
-            "previous_version_profile":metadata["version_id"],
+            "previous_version_profile":previous_version_profile,
             "version_profile":next_version_id,
             "preserved_unmanaged_files":true,
             "pack_overrides":override_summary
