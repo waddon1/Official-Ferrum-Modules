@@ -505,7 +505,12 @@ mod tests {
         fs::write(game.join("options.txt"), b"user options").unwrap();
         fs::write(stage.join("instance.json"), br#"{"name":"PackUpdate"}"#).unwrap();
         fs::write(stage_game.join(crate::fme::MANIFEST_FILE), b"new manifest").unwrap();
-        fs::write(stage_game.join(crate::fme::LOCK_FILE), b"new lock").unwrap();
+        let empty_lock = crate::fme::Lockfile {
+            schema: crate::fme::LOCK_SCHEMA,
+            manifest_sha256: "0".repeat(64),
+            entries: Vec::new(),
+        };
+        fs::write(stage_game.join(crate::fme::LOCK_FILE), empty_lock.to_toml().unwrap()).unwrap();
         (root, instance, stage)
     }
 
@@ -526,6 +531,8 @@ mod tests {
             manifest_sha256: "1".repeat(64),
             entries: vec![lock_entry("mods/new.jar", b"new managed mod", "v2")],
         };
+        let next_lock_bytes = next.to_toml().unwrap();
+        fs::write(stage_game.join(crate::fme::LOCK_FILE), &next_lock_bytes).unwrap();
         let metadata = br#"{"name":"Pack","pack_version":"2"}"#;
         publish_update_transaction(
             &instance, &game, &stage, &stage_game, &previous, &next,
@@ -536,7 +543,7 @@ mod tests {
         assert!(!game.join("mods/old.jar").exists());
         assert_eq!(fs::read(game.join("options.txt")).unwrap(), b"user options");
         assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"new manifest");
-        assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), b"new lock");
+        assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), next_lock_bytes);
         assert_eq!(fs::read(instance.join("instance.json")).unwrap(), metadata);
         assert!(!fs::read_dir(&instance).unwrap().any(|entry|
             entry.unwrap().file_name().to_string_lossy().starts_with(".ferrum-pack-update-backup-")));
@@ -625,7 +632,7 @@ mod tests {
         assert_eq!(fs::read(game.join("mods/user.jar")).unwrap(), b"user-owned mod");
         assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"old manifest");
         assert_eq!(fs::read(game.join(crate::fme::LOCK_FILE)).unwrap(), b"old lock");
-        assert_eq!(fs::read(instance.join("instance.json")).unwrap(), original_metadata);
+        assert!(instance.join("instance.json").is_dir());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -658,10 +665,10 @@ mod tests {
         fs::write(game.join(".ferrum/pack-overrides.json"), &old_registry).unwrap();
         fs::write(stage_game.join(".ferrum/pack-overrides.json"), next_registry).unwrap();
 
-        // Force a failure after the override reconciliation and manifest
-        // publication have both happened: the transaction must restore every
-        // original file and the original registry.
-        fs::remove_file(stage_game.join(crate::fme::LOCK_FILE)).unwrap();
+        // Force a failure after override, manifest and lock publication:
+        // the transaction must restore every original file and the registry.
+        fs::remove_file(instance.join("instance.json")).unwrap();
+        fs::create_dir(instance.join("instance.json")).unwrap();
         let empty = crate::fme::Lockfile {
             schema: crate::fme::LOCK_SCHEMA,
             manifest_sha256: "0".repeat(64),
@@ -678,7 +685,7 @@ mod tests {
             br#"{"name":"Pack","pack_version":"2"}"#,
         ).unwrap_err();
 
-        assert!(error.contains("could not publish updated"));
+        assert!(error.contains("existing instance metadata must be a regular file"));
         assert_eq!(fs::read(game.join("config/pack.toml")).unwrap(), old_bytes);
         assert_eq!(fs::read(game.join(".ferrum/pack-overrides.json")).unwrap(), old_registry);
         assert_eq!(fs::read(game.join(crate::fme::MANIFEST_FILE)).unwrap(), b"old manifest");
