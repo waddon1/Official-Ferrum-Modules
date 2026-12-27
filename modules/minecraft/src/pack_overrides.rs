@@ -1,0 +1,567 @@
+//! Safe installation and update reconciliation for client-side modpack overrides.
+//!
+//! The registry records hashes of files Ferrum installed from pack overrides.
+//! On later updates only unchanged files still owned by that registry are
+//! replaced or removed. User-edited files and pre-existing files are preserved.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fs::{self, File, OpenOptions},
+    io::{Read, Write},
+    path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+const REGISTRY_DIRECTORY: &str = ".ferrum";
+const REGISTRY_FILENAME: &str = "pack-overrides.json";
+const REGISTRY_SCHEMA: u32 = 1;
+const MAX_REGISTRY_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_ENTRIES: usize = 10_000;
+const MAX_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 1024 * 1024 * 1024;
+static WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OverrideRegistry {
+    schema: u32,
+    entries: Vec<OverrideEntry>,
+}
+
+impl Default for OverrideRegistry {
+    fn default() -> Self {
+        Self { schema: REGISTRY_SCHEMA, entries: Vec::new() }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OverrideEntry {
+    path: String,
+    size: u64,
+    sha256: String,
+}
+
+fn registry_path(game_dir: &Path) -> PathBuf {
+    game_dir.join(REGISTRY_DIRECTORY).join(REGISTRY_FILENAME)
+}
+
+fn safe_relative(value: &str) -> Result<PathBuf, String> {
+    if value.is_empty() || value.len() > 4096 || value.starts_with('/')
+        || value.contains('\\') || value.contains(':')
+    {
+        return Err("pack override contains an unsafe relative path".into());
+    }
+    let path = Path::new(value);
+    let components: Vec<_> = path.components().collect();
+    if components.is_empty()
+        || components.iter().any(|part| !matches!(part, Component::Normal(_)))
+        || components.first().is_some_and(|part| part.as_os_str() == REGISTRY_DIRECTORY)
+    {
+        return Err("pack override contains a reserved or unsafe path".into());
+    }
+    Ok(path.to_path_buf())
+}
+
+fn ensure_real_directory(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+            Err(format!("pack override directory {} must be a real directory", path.display())),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+            fs::create_dir(path).map_err(|error| format!("could not create {}: {error}", path.display())),
+        Err(error) => Err(format!("could not inspect {}: {error}", path.display())),
+    }
+}
+
+fn ensure_safe_parent(root: &Path, relative: &Path) -> Result<(), String> {
+    let components: Vec<_> = relative.components().collect();
+    if relative.is_absolute() || components.is_empty()
+        || components.iter().any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(format!("unsafe pack override path: {}", relative.display()));
+    }
+    let mut current = root.to_path_buf();
+    for component in &components[..components.len() - 1] {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+                return Err(format!("pack override parent {} is not a real directory", current.display())),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound =>
+                fs::create_dir(&current).map_err(|error| format!("could not create pack override directory: {error}"))?,
+            Err(error) => return Err(format!("could not inspect pack override directory: {error}")),
+        }
+    }
+    Ok(())
+}
+
+fn digest_file(path: &Path) -> Result<(u64, String), String> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| format!("could not inspect pack override file {}: {error}", path.display()))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > MAX_FILE_BYTES {
+        return Err(format!("pack override {} must be a regular file no larger than {} bytes", path.display(), MAX_FILE_BYTES));
+    }
+    let mut file = File::open(path).map_err(|error| format!("could not open pack override {}: {error}", path.display()))?;
+    let mut hash = Sha256::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer).map_err(|error| format!("could not read pack override {}: {error}", path.display()))?;
+        if read == 0 { break; }
+        total = total.checked_add(read as u64).ok_or("pack override size overflow")?;
+        if total > MAX_FILE_BYTES {
+            return Err(format!("pack override {} exceeds the {} byte limit", path.display(), MAX_FILE_BYTES));
+        }
+        hash.update(&buffer[..read]);
+    }
+    let sha256 = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok((total, sha256))
+}
+
+fn validate_registry(registry: &OverrideRegistry) -> Result<(), String> {
+    if registry.schema != REGISTRY_SCHEMA {
+        return Err("unsupported pack override registry schema".into());
+    }
+    if registry.entries.len() > MAX_ENTRIES {
+        return Err(format!("pack override registry exceeds the {MAX_ENTRIES} file limit"));
+    }
+    let mut paths = HashSet::new();
+    let mut total = 0u64;
+    for entry in &registry.entries {
+        safe_relative(&entry.path)?;
+        if !paths.insert(entry.path.as_str()) {
+            return Err(format!("pack override registry contains duplicate path {}", entry.path));
+        }
+        if entry.size > MAX_FILE_BYTES || entry.sha256.len() != 64
+            || !entry.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(format!("pack override registry has invalid integrity metadata for {}", entry.path));
+        }
+        total = total.checked_add(entry.size).ok_or("pack override registry size overflow")?;
+        if total > MAX_TOTAL_BYTES {
+            return Err("pack override registry exceeds the 1 GiB total file limit".into());
+        }
+    }
+    Ok(())
+}
+
+fn read_registry(game_dir: &Path) -> Result<OverrideRegistry, String> {
+    let directory = game_dir.join(REGISTRY_DIRECTORY);
+    match fs::symlink_metadata(&directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(OverrideRegistry::default()),
+        Err(error) => return Err(format!("could not inspect pack override registry directory: {error}")),
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() =>
+            return Err("pack override registry directory must be a real directory".into()),
+        Ok(_) => {}
+    }
+    let path = registry_path(game_dir);
+    let metadata = match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(OverrideRegistry::default()),
+        Err(error) => return Err(format!("could not inspect pack override registry: {error}")),
+        Ok(metadata) => metadata,
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > MAX_REGISTRY_BYTES {
+        return Err("pack override registry must be a regular file no larger than 8 MiB".into());
+    }
+    let registry: OverrideRegistry = serde_json::from_slice(&fs::read(&path).map_err(|error| error.to_string())?)
+        .map_err(|error| format!("invalid pack override registry: {error}"))?;
+    validate_registry(&registry)?;
+    Ok(registry)
+}
+
+fn write_registry(game_dir: &Path, registry: &OverrideRegistry) -> Result<(), String> {
+    validate_registry(registry)?;
+    let directory = game_dir.join(REGISTRY_DIRECTORY);
+    ensure_real_directory(&directory)?;
+    let path = registry_path(game_dir);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() =>
+            return Err("pack override registry destination must be a regular file".into()),
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("could not inspect pack override registry destination: {error}")),
+    }
+    let nonce = WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = directory.join(format!(".pack-overrides-{}-{nonce}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(registry)
+        .map_err(|error| format!("could not serialize pack override registry: {error}"))?;
+    if bytes.len() as u64 > MAX_REGISTRY_BYTES {
+        return Err("pack override registry exceeds 8 MiB".into());
+    }
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .map_err(|error| format!("could not create temporary pack override registry: {error}"))?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("could not write temporary pack override registry: {error}"));
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temporary, &path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("could not publish pack override registry: {error}"));
+    }
+    Ok(())
+}
+
+fn collect_tree(source: &Path, relative: &Path, files: &mut Vec<(PathBuf, PathBuf)>) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(source)
+        .map_err(|error| format!("could not inspect pack override source {}: {error}", source.display()))?;
+    if metadata.file_type().is_symlink() {
+        return Err("pack override tree contains a symbolic link".into());
+    }
+    if metadata.is_file() {
+        let relative_text = relative.to_str().ok_or("pack override path is not valid UTF-8")?;
+        safe_relative(relative_text)?;
+        files.push((source.to_path_buf(), relative.to_path_buf()));
+        if files.len() > MAX_ENTRIES {
+            return Err(format!("pack contains more than {MAX_ENTRIES} client override files"));
+        }
+        return Ok(());
+    }
+    if !metadata.is_dir() {
+        return Err("pack override tree contains an unsupported filesystem entry".into());
+    }
+    for entry in fs::read_dir(source).map_err(|error| format!("could not list pack override directory: {error}"))? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_str().ok_or("pack override path is not valid UTF-8")?;
+        let child_relative = relative.join(name);
+        safe_relative(child_relative.to_str().ok_or("pack override path is not valid UTF-8")?)?;
+        collect_tree(&entry.path(), &child_relative, files)?;
+    }
+    Ok(())
+}
+
+/// Copy supported client overrides from a normalized imported pack project and
+/// record their integrity. Files under mods/ are copied but deliberately not
+/// included in this config registry; the FME lockfile/provider manager owns
+/// mod JAR replacement semantics.
+pub fn copy_from_project(source: &Path, game_dir: &Path) -> Result<(), String> {
+    let source_meta = fs::symlink_metadata(source).map_err(|error| error.to_string())?;
+    if source_meta.file_type().is_symlink() || !source_meta.is_dir() {
+        return Err("FME import directory must be a real directory".into());
+    }
+    ensure_real_directory(game_dir)?;
+
+    let mut files = Vec::new();
+    for entry in fs::read_dir(source).map_err(|error| error.to_string())? {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let name = entry.file_name();
+        let name_text = name.to_str().ok_or("FME override path is not valid UTF-8")?;
+        if name_text == crate::fme::MANIFEST_FILE || name_text == "server-overrides" {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&entry.path()).map_err(|error| error.to_string())?;
+        if metadata.file_type().is_symlink() {
+            return Err("FME override tree contains a symbolic link".into());
+        }
+        if name_text == "client-overrides" {
+            if !metadata.is_dir() { return Err("client-overrides must be a directory".into()); }
+            for client_entry in fs::read_dir(entry.path()).map_err(|error| error.to_string())? {
+                let client_entry = client_entry.map_err(|error| error.to_string())?;
+                let client_name = client_entry.file_name();
+                let client_name = client_name.to_str().ok_or("client override path is not valid UTF-8")?;
+                let relative = PathBuf::from(client_name);
+                safe_relative(client_name)?;
+                collect_tree(&client_entry.path(), &relative, &mut files)?;
+            }
+        } else {
+            let relative = PathBuf::from(name_text);
+            safe_relative(name_text)?;
+            collect_tree(&entry.path(), &relative, &mut files)?;
+        }
+    }
+
+    files.sort_by(|left, right| left.1.cmp(&right.1));
+    let mut seen = HashSet::new();
+    let mut registry = OverrideRegistry::default();
+    let mut total = 0u64;
+    for (source_file, relative) in files {
+        let relative_text = relative.to_str().ok_or("pack override path is not valid UTF-8")?.to_owned();
+        if !seen.insert(relative_text.clone()) {
+            return Err(format!("pack contains duplicate client override path {relative_text}"));
+        }
+        let (source_size, source_hash) = digest_file(&source_file)?;
+        total = total.checked_add(source_size).ok_or("pack override size overflow")?;
+        if total > MAX_TOTAL_BYTES { return Err("pack client overrides exceed the 1 GiB total file limit".into()); }
+
+        ensure_safe_parent(game_dir, &relative)?;
+        let destination = game_dir.join(&relative);
+        match fs::symlink_metadata(&destination) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() =>
+                return Err(format!("pack override destination {} is not a regular file", relative.display())),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("could not inspect pack override destination: {error}")),
+        }
+        fs::copy(&source_file, &destination)
+            .map_err(|error| format!("could not install pack override {}: {error}", relative.display()))?;
+        let (installed_size, installed_hash) = digest_file(&destination)?;
+        if installed_size != source_size || installed_hash != source_hash {
+            return Err(format!("installed pack override {} failed integrity verification", relative.display()));
+        }
+
+        if relative.components().next().is_some_and(|part| part.as_os_str() == "mods") {
+            continue;
+        }
+        registry.entries.push(OverrideEntry {
+            path: relative_text,
+            size: source_size,
+            sha256: source_hash,
+        });
+    }
+    write_registry(game_dir, &registry)
+}
+
+fn verify_staged_entry(staging_game_dir: &Path, entry: &OverrideEntry) -> Result<PathBuf, String> {
+    let relative = safe_relative(&entry.path)?;
+    let source = staging_game_dir.join(&relative);
+    let (size, sha256) = digest_file(&source)?;
+    if size != entry.size || !sha256.eq_ignore_ascii_case(&entry.sha256) {
+        return Err(format!("staged pack override {} failed integrity verification", entry.path));
+    }
+    Ok(source)
+}
+
+fn backup_path(backup_root: &Path, relative: &Path) -> Result<PathBuf, String> {
+    let destination = backup_root.join("overrides").join(relative);
+    if !destination.starts_with(backup_root) {
+        return Err("pack override backup path escapes the transaction directory".into());
+    }
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("could not create override backup directory: {error}"))?;
+    }
+    Ok(destination)
+}
+
+/// Reconcile pack config/override files as part of the surrounding update
+/// transaction. Only files whose current bytes still match Ferrum's previous
+/// registry are replaced or deleted. Existing untracked or locally modified
+/// files are retained and are not re-adopted by the new pack.
+pub fn reconcile_update(
+    game_dir: &Path,
+    staging_game_dir: &Path,
+    backup_root: &Path,
+    backed_up: &mut Vec<(PathBuf, PathBuf)>,
+    published: &mut Vec<PathBuf>,
+) -> Result<serde_json::Value, String> {
+    let previous = read_registry(game_dir)?;
+    let next = read_registry(staging_game_dir)?;
+    let previous_map: BTreeMap<String, OverrideEntry> = previous.entries.into_iter()
+        .map(|entry| (entry.path.clone(), entry)).collect();
+    let next_map: BTreeMap<String, OverrideEntry> = next.entries.into_iter()
+        .map(|entry| (entry.path.clone(), entry)).collect();
+    let paths: BTreeSet<String> = previous_map.keys().chain(next_map.keys()).cloned().collect();
+
+    let mut installed = 0usize;
+    let mut replaced = 0usize;
+    let mut removed = 0usize;
+    let mut preserved = 0usize;
+    let mut managed = Vec::new();
+
+    for path_text in paths {
+        let relative = safe_relative(&path_text)?;
+        let old = previous_map.get(&path_text);
+        let new = next_map.get(&path_text);
+        let destination = game_dir.join(&relative);
+        let destination_metadata = match fs::symlink_metadata(&destination) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() || !metadata.is_file() {
+                    return Err(format!("pack override destination {} is not a regular file", path_text));
+                }
+                Some(metadata)
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("could not inspect pack override destination {path_text}: {error}")),
+        };
+
+        let previous_matches = if let (Some(old), Some(metadata)) = (old, destination_metadata.as_ref()) {
+            let (size, digest) = digest_file(&destination)?;
+            size == old.size && digest.eq_ignore_ascii_case(&old.sha256)
+        } else {
+            old.is_some() && destination_metadata.is_none()
+        };
+
+        match (old, new, destination_metadata) {
+            (Some(_), Some(new_entry), Some(_)) if !previous_matches => {
+                // The user edited a file Ferrum previously installed. Keep it
+                // as user-owned even though the new pack still ships a version.
+                preserved += 1;
+            }
+            (Some(_), Some(new_entry), existing) => {
+                let source = verify_staged_entry(staging_game_dir, new_entry)?;
+                ensure_safe_parent(game_dir, &relative)?;
+                if existing.is_some() {
+                    let backup = backup_path(backup_root, &relative)?;
+                    fs::rename(&destination, &backup)
+                        .map_err(|error| format!("could not back up previous pack override {path_text}: {error}"))?;
+                    backed_up.push((backup, destination.clone()));
+                    replaced += 1;
+                } else {
+                    installed += 1;
+                }
+                fs::rename(&source, &destination)
+                    .map_err(|error| format!("could not publish updated pack override {path_text}: {error}"))?;
+                published.push(destination.clone());
+                managed.push(new_entry.clone());
+            }
+            (Some(_), None, Some(_)) if previous_matches => {
+                let backup = backup_path(backup_root, &relative)?;
+                fs::rename(&destination, &backup)
+                    .map_err(|error| format!("could not remove obsolete pack override {path_text}: {error}"))?;
+                backed_up.push((backup, destination));
+                removed += 1;
+            }
+            (Some(_), None, Some(_)) => {
+                preserved += 1;
+            }
+            (Some(_), None, None) => {}
+            (None, Some(new_entry), None) => {
+                let source = verify_staged_entry(staging_game_dir, new_entry)?;
+                ensure_safe_parent(game_dir, &relative)?;
+                fs::rename(&source, &destination)
+                    .map_err(|error| format!("could not install new pack override {path_text}: {error}"))?;
+                published.push(destination.clone());
+                managed.push(new_entry.clone());
+                installed += 1;
+            }
+            (None, Some(_), Some(_)) => {
+                // An untracked destination is user data. Do not overwrite or
+                // silently adopt it as pack-managed.
+                preserved += 1;
+            }
+            (None, None, _) => {}
+        }
+    }
+
+    let registry = OverrideRegistry { schema: REGISTRY_SCHEMA, entries: managed };
+    validate_registry(&registry)?;
+    let destination = registry_path(game_dir);
+    let registry_directory = destination.parent().expect("registry path has a parent");
+    ensure_real_directory(registry_directory)?;
+    match fs::symlink_metadata(&destination) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() =>
+            return Err("existing pack override registry must be a regular file".into()),
+        Ok(_) => {
+            let backup = backup_root.join("pack-overrides-registry.json");
+            fs::rename(&destination, &backup)
+                .map_err(|error| format!("could not back up pack override registry: {error}"))?;
+            backed_up.push((backup, destination.clone()));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("could not inspect pack override registry: {error}")),
+    }
+    let temporary = backup_root.join("next-pack-overrides-registry.json");
+    let bytes = serde_json::to_vec_pretty(&registry)
+        .map_err(|error| format!("could not serialize reconciled pack override registry: {error}"))?;
+    let mut file = OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .map_err(|error| format!("could not stage reconciled pack override registry: {error}"))?;
+    file.write_all(&bytes).and_then(|_| file.sync_all())
+        .map_err(|error| format!("could not write reconciled pack override registry: {error}"))?;
+    drop(file);
+    fs::rename(&temporary, &destination)
+        .map_err(|error| format!("could not publish reconciled pack override registry: {error}"))?;
+    published.push(destination);
+
+    Ok(serde_json::json!({
+        "installed": installed,
+        "replaced": replaced,
+        "removed": removed,
+        "preserved_user_files": preserved
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(label: &str) -> PathBuf {
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .unwrap().as_nanos();
+        std::env::temp_dir().join(format!("ferrum-pack-overrides-{label}-{}-{nonce}", std::process::id()))
+    }
+
+    fn entry(path: &str, bytes: &[u8]) -> OverrideEntry {
+        let sha256 = Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+        OverrideEntry { path: path.into(), size: bytes.len() as u64, sha256 }
+    }
+
+    fn write_fixture_registry(game_dir: &Path, entries: Vec<OverrideEntry>) {
+        let directory = game_dir.join(REGISTRY_DIRECTORY);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(registry_path(game_dir), serde_json::to_vec(&OverrideRegistry {
+            schema: REGISTRY_SCHEMA, entries
+        }).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn registry_validation_rejects_reserved_paths_and_duplicates() {
+        let duplicate = OverrideRegistry { schema: REGISTRY_SCHEMA, entries: vec![
+            entry("config/a.toml", b"a"), entry("config/a.toml", b"b")
+        ] };
+        assert!(validate_registry(&duplicate).is_err());
+        assert!(safe_relative("../outside").is_err());
+        assert!(safe_relative(".ferrum/pack-overrides.json").is_err());
+        assert!(safe_relative("config/options.txt").is_ok());
+    }
+
+    #[test]
+    fn update_replaces_unchanged_files_and_removes_obsolete_overrides() {
+        let root = temp("replace");
+        let game = root.join("game");
+        let stage = root.join("stage");
+        let backup = root.join("backup");
+        fs::create_dir_all(game.join("config")).unwrap();
+        fs::create_dir_all(stage.join("config")).unwrap();
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(game.join("config/common.toml"), b"old").unwrap();
+        fs::write(game.join("config/obsolete.toml"), b"obsolete").unwrap();
+        fs::write(stage.join("config/common.toml"), b"new").unwrap();
+        write_fixture_registry(&game, vec![
+            entry("config/common.toml", b"old"),
+            entry("config/obsolete.toml", b"obsolete")
+        ]);
+        write_fixture_registry(&stage, vec![entry("config/common.toml", b"new")]);
+
+        let mut backed_up = Vec::new();
+        let mut published = Vec::new();
+        let summary = reconcile_update(&game, &stage, &backup, &mut backed_up, &mut published).unwrap();
+        assert_eq!(fs::read(game.join("config/common.toml")).unwrap(), b"new");
+        assert!(!game.join("config/obsolete.toml").exists());
+        assert_eq!(summary["replaced"], 1);
+        assert_eq!(summary["removed"], 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn update_preserves_locally_modified_and_untracked_config_files() {
+        let root = temp("preserve");
+        let game = root.join("game");
+        let stage = root.join("stage");
+        let backup = root.join("backup");
+        fs::create_dir_all(game.join("config")).unwrap();
+        fs::create_dir_all(stage.join("config")).unwrap();
+        fs::create_dir_all(&backup).unwrap();
+        fs::write(game.join("config/local.toml"), b"user-edited").unwrap();
+        fs::write(game.join("config/untracked.toml"), b"user-owned").unwrap();
+        fs::write(stage.join("config/local.toml"), b"pack-updated").unwrap();
+        fs::write(stage.join("config/untracked.toml"), b"pack-new").unwrap();
+        write_fixture_registry(&game, vec![entry("config/local.toml", b"old-pack")]);
+        write_fixture_registry(&stage, vec![
+            entry("config/local.toml", b"pack-updated"),
+            entry("config/untracked.toml", b"pack-new")
+        ]);
+
+        let mut backed_up = Vec::new();
+        let mut published = Vec::new();
+        let summary = reconcile_update(&game, &stage, &backup, &mut backed_up, &mut published).unwrap();
+        assert_eq!(fs::read(game.join("config/local.toml")).unwrap(), b"user-edited");
+        assert_eq!(fs::read(game.join("config/untracked.toml")).unwrap(), b"user-owned");
+        assert_eq!(summary["preserved_user_files"], 2);
+        let current = read_registry(&game).unwrap();
+        assert!(current.entries.is_empty(), "preserved files must no longer be considered pack-managed");
+        fs::remove_dir_all(root).unwrap();
+    }
+}
