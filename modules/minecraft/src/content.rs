@@ -284,12 +284,13 @@ pub async fn search(
 
     for result in &mut results {
         let project_id = result.get("project_id").and_then(Value::as_str)
+            .map(str::to_owned)
             .ok_or_else(|| "provider search result is missing project_id".to_owned())?;
         let versions = match provider {
-            "modrinth" => crate::fme_resolver::list_modrinth_project_versions(project_id, &target, 40).await,
+            "modrinth" => crate::fme_resolver::list_modrinth_project_versions(&project_id, &target, 40).await,
             "curseforge" => {
                 let key = crate::auth::curseforge_api_key()?;
-                crate::fme_resolver::list_curseforge_project_versions(project_id, &target, &key, 40).await
+                crate::fme_resolver::list_curseforge_project_versions(&project_id, &target, &key, 40).await
             }
             _ => unreachable!(),
         }.map_err(|error| error.to_string())?;
@@ -311,7 +312,7 @@ pub async fn search(
         result["default_version"] = json!(version_ids.first());
         let title = result.get("name").cloned().unwrap_or(Value::String("Unnamed mod".into()));
         let description = result.get("summary").cloned().unwrap_or(Value::String(String::new()));
-        let slug = result.get("slug").and_then(Value::as_str).unwrap_or(project_id).to_owned();
+        let slug = result.get("slug").and_then(Value::as_str).unwrap_or(&project_id).to_owned();
         result["title"] = title;
         result["description"] = description;
         result["project_url"] = if provider == "modrinth" {
