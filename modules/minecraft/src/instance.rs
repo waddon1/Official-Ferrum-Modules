@@ -7,8 +7,12 @@
 use serde_json::{json, Value};
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
+
+static SETTINGS_WRITE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn valid_name(name: &str) -> Result<(), String> {
     let trimmed = name.trim();
@@ -107,6 +111,194 @@ pub fn inspect(root: &Path, name: &str) -> Result<Value, String> {
         object.insert("game_directory_exists".into(), json!(game_path.is_dir()));
     }
     Ok(metadata)
+}
+
+
+fn default_memory_mb(root: &Path) -> u32 {
+    let path = root.join("modules/io.github.waddon1.minecraft/preferences.json");
+    fs::read(path).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .and_then(|value| value.get("memory_gb").and_then(Value::as_u64))
+        .unwrap_or(4).clamp(1, 32) as u32 * 1024
+}
+
+fn read_launch_settings(metadata: &Value, root: &Path) -> Value {
+    let launch = metadata.get("launch").and_then(Value::as_object);
+    json!({
+        "memory_mb": launch.and_then(|value| value.get("memory_mb")).and_then(Value::as_u64)
+            .filter(|value| (512..=32768).contains(value)).unwrap_or(default_memory_mb(root)),
+        "min_memory_mb": launch.and_then(|value| value.get("min_memory_mb")).and_then(Value::as_u64)
+            .filter(|value| (512..=32768).contains(value)).unwrap_or(512),
+        "java_path": launch.and_then(|value| value.get("java_path")).and_then(Value::as_str).unwrap_or(""),
+        "jvm_args": launch.and_then(|value| value.get("jvm_args")).and_then(Value::as_str).unwrap_or(""),
+        "game_args": launch.and_then(|value| value.get("game_args")).and_then(Value::as_str).unwrap_or("")
+    })
+}
+
+fn parse_optional_mb(params: &Value, key: &str) -> Result<Option<u32>, String> {
+    let Some(value) = params.get(key) else { return Ok(None); };
+    let parsed = match value {
+        Value::Null => return Ok(None),
+        Value::Number(number) => number.as_u64().and_then(|value| u32::try_from(value).ok()),
+        Value::String(text) if text.trim().is_empty() => return Ok(None),
+        Value::String(text) => text.trim().parse::<u32>().ok(),
+        _ => None,
+    }.ok_or_else(|| format!("{key} must be a whole number of megabytes"))?;
+    if !(512..=32768).contains(&parsed) {
+        return Err(format!("{key} must be between 512 and 32768 MB"));
+    }
+    Ok(Some(parsed))
+}
+
+fn validate_custom_java(value: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() { return Ok(String::new()); }
+    if value.len() > 4096 || value.chars().any(char::is_control) {
+        return Err("Java executable path is too long or contains control characters".into());
+    }
+    let requested = PathBuf::from(value);
+    let path = requested.canonicalize()
+        .map_err(|error| format!("configured Java executable is unavailable: {error}"))?;
+    let metadata = fs::symlink_metadata(&path)
+        .map_err(|error| format!("could not inspect configured Java executable: {error}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err("Java override must resolve to a regular executable file".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o111 == 0 {
+            return Err("configured Java file is not executable".into());
+        }
+    }
+    #[cfg(windows)]
+    {
+        if !path.extension().and_then(|value| value.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe")) {
+            return Err("configured Java executable must be a .exe file".into());
+        }
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+fn validate_custom_arguments(params: &Value, key: &str) -> Result<Option<String>, String> {
+    let Some(value) = params.get(key) else { return Ok(None); };
+    let text = match value {
+        Value::Null => return Ok(Some(String::new())),
+        Value::String(text) => text,
+        _ => return Err(format!("{key} must be a string")),
+    };
+    if text.len() > 8192 || text.chars().any(char::is_control) {
+        return Err(format!("{key} must be at most 8192 characters without control characters"));
+    }
+    let mut quote = None;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if escaped { escaped = false; continue; }
+        if ch == '\\' && quote != Some('\'') { escaped = true; continue; }
+        if let Some(active) = quote {
+            if ch == active { quote = None; }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        }
+    }
+    if quote.is_some() {
+        return Err(format!("{key} contains an unterminated quote"));
+    }
+    Ok(Some(text.to_owned()))
+}
+
+fn write_metadata_atomic(path: &Path, metadata: &Value) -> Result<(), String> {
+    let destination = path.join("instance.json");
+    let nonce = SETTINGS_WRITE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = path.join(format!(".instance-settings-{}-{nonce}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(metadata)
+        .map_err(|error| format!("could not serialize instance settings: {error}"))?;
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
+        .map_err(|error| format!("could not create temporary instance settings: {error}"))?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("could not write temporary instance settings: {error}"));
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temporary, &destination) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("could not atomically publish instance settings: {error}"));
+    }
+    Ok(())
+}
+
+/// Return validated per-instance memory and Java launch settings.
+pub fn settings(root: &Path, name: &str) -> Result<Value, String> {
+    let path = instance_path(root, name)?;
+    ensure_instance_dir(&path)?;
+    let metadata = read_metadata(&path)?;
+    let mut settings = read_launch_settings(&metadata, root);
+    settings["instance_name"] = json!(name);
+    settings["directory_name"] = json!(name);
+    Ok(settings)
+}
+
+/// Update only the explicitly supplied launch settings on one native instance.
+pub fn update_settings(root: &Path, name: &str, params: &Value) -> Result<Value, String> {
+    let path = instance_path(root, name)?;
+    ensure_instance_dir(&path)?;
+    let mut metadata = read_metadata(&path)?;
+    let mut launch = metadata.get("launch").and_then(Value::as_object)
+        .cloned().unwrap_or_default();
+
+    let max_memory = parse_optional_mb(params, "memory_mb")?;
+    let min_memory = parse_optional_mb(params, "min_memory_mb")?;
+    let existing_max = launch.get("memory_mb").and_then(Value::as_u64)
+        .filter(|value| (512..=32768).contains(value))
+        .unwrap_or(default_memory_mb(root) as u64) as u32;
+    let next_max = max_memory.unwrap_or(existing_max);
+    let existing_min = launch.get("min_memory_mb").and_then(Value::as_u64)
+        .filter(|value| (512..=32768).contains(value)).unwrap_or(512) as u32;
+    let next_min = min_memory.unwrap_or(existing_min);
+    if next_min > next_max {
+        return Err("minimum memory must not exceed maximum memory".into());
+    }
+    if params.get("memory_mb").is_some() { launch.insert("memory_mb".into(), json!(next_max)); }
+    if params.get("min_memory_mb").is_some() { launch.insert("min_memory_mb".into(), json!(next_min)); }
+
+    if let Some(value) = params.get("java_path") {
+        let path = value.as_str().ok_or("java_path must be a string")?;
+        let validated = validate_custom_java(path)?;
+        launch.insert("java_path".into(), json!(validated));
+    }
+    for key in ["jvm_args", "game_args"] {
+        if let Some(value) = validate_custom_arguments(params, key)? {
+            launch.insert(key.into(), json!(value));
+        }
+    }
+    metadata["launch"] = Value::Object(launch);
+    write_metadata_atomic(&path, &metadata)?;
+    let mut result = read_launch_settings(&metadata, root);
+    result["updated"] = json!(true);
+    result["instance_name"] = json!(name);
+    Ok(result)
+}
+
+#[cfg(test)]
+mod launch_settings_tests {
+    use super::*;
+
+    #[test]
+    fn validates_per_instance_memory_ranges() {
+        let params = json!({"memory_mb":"8192","min_memory_mb":"1024"});
+        assert_eq!(parse_optional_mb(&params, "memory_mb").unwrap(), Some(8192));
+        assert_eq!(parse_optional_mb(&params, "min_memory_mb").unwrap(), Some(1024));
+        assert!(parse_optional_mb(&json!({"memory_mb":"128"}), "memory_mb").is_err());
+        assert!(parse_optional_mb(&json!({"memory_mb":"many"}), "memory_mb").is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_custom_argument_strings() {
+        assert!(validate_custom_arguments(&json!({"jvm_args":"-Ddemo=true"}), "jvm_args").is_ok());
+        assert!(validate_custom_arguments(&json!({"game_args":"--gameDir \\"/tmp/My Game\\""}), "game_args").is_ok());
+        assert!(validate_custom_arguments(&json!({"jvm_args":"\\"unterminated"}), "jvm_args").is_err());
+        assert!(validate_custom_arguments(&json!({"game_args":"bad\\narg"}), "game_args").is_err());
+    }
 }
 
 pub fn rename(root: &Path, old_name: &str, new_name: &str) -> Result<Value, String> {
