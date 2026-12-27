@@ -517,7 +517,7 @@ mod tests {
         fs::create_dir_all(&game).unwrap();
         fs::write(project.join("client-overrides/config/options.txt"), b"pack options").unwrap();
         fs::write(project.join("server-overrides/server.properties"), b"server only").unwrap();
-        fs::write(project.join("pack.toml"), b"manifest").unwrap();
+        fs::write(project.join(crate::fme::MANIFEST_FILE), b"manifest").unwrap();
 
         copy_from_project(&project, &game).unwrap();
 
