@@ -35,6 +35,8 @@ Provider-specific code must not own instance lifecycle. Modrinth and CurseForge 
 - Verified dependency/cache reuse when existing files match their expected size and hashes.
 - Modpack update preview and explicit apply for supported Modrinth/CurseForge releases.
 - Transactional lockfile reconciliation with tests for successful managed-file replacement, unmanaged-file preservation and rollback after a destination collision.
+- Client-side pack overrides are installed from normalized FME projects and tracked in a SHA-256 registry. Updates replace or remove only unchanged files Ferrum previously installed; locally modified and untracked files remain user-owned. These override changes share the modpack transaction backup/rollback path.
+- Persistent process records capture PID, OS process-start identity, Java executable and game working directory. Status and Stop can recover a process after the module restarts, with identity checks to avoid acting on a recycled PID.
 - Core Modpacks/Library installed cards now come from the native instance registry and use the native Play action.
 
 ## Update safety rules
@@ -43,18 +45,17 @@ Provider-specific code must not own instance lifecycle. Modrinth and CurseForge 
 - Pinned mods are excluded from update checks and cannot be updated until unpinned.
 - Managed files are rechecked against their recorded hashes before replacement.
 - A destination already owned by an unmanaged file is never overwritten.
-- Modpack updates reconcile only files recorded by the FME lockfile. Worlds, options, user configurations and other unmanaged files are preserved.
+- Modpack updates reconcile FME lockfile-managed provider files and separately reconcile tracked client-side pack overrides. Files that no longer match Ferrum's recorded SHA-256 are treated as user-owned and preserved.
+- Existing untracked files are never adopted or overwritten by a pack update. Pack overrides that collide with existing user files are skipped and remain untracked.
+- Pack override files under `mods/` are left to FME's provider-managed mod-file system and are not added to the config override registry.
 - In-place modpack updates currently require the same Minecraft version, loader and loader profile. Runtime changes are rejected without changing the installed instance.
-- Pack override/config reconciliation is not yet part of in-place updates; this is a separate managed-file migration task.
 - Legacy account, instance and game data is not deleted during this rework. A new sign-in may be required because the native module uses its own secure credential store.
 
 ## Verification status
 
-GitHub Actions run [#139](https://github.com/waddon1/Official-Ferrum-Modules/actions/runs/52107344821) passed the native Minecraft module/FME tests, all Minecraft binary builds and artifact upload after per-instance launch settings were added.
+GitHub Actions run [#165](https://github.com/waddon1/Official-Ferrum-Modules/actions/runs/52115501179) passed the Linux module/FME tests, all Minecraft binary builds and artifact upload. This includes the recovered-process status/stop integration test.
 
-Earlier successful run [#130](https://github.com/waddon1/Official-Ferrum-Modules/actions/runs/52106042077) passed the native modpack update transaction tests and binary builds.
-
-These CI results establish Linux compile/test success for those commits. They do not replace real Modrinth and CurseForge installation, launch and update testing on Bazzite Flatpak.
+The pack override import and update transaction tests are being validated in a subsequent CI run. Linux CI results do not replace real Modrinth and CurseForge installation, Microsoft sign-in, launch and update testing on Bazzite Flatpak.
 
 ## Remaining release gates
 
