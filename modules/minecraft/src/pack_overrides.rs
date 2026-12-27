@@ -77,6 +77,21 @@ fn portable_component(value: &str) -> bool {
     })
 }
 
+fn portable_relative_string(path: &Path) -> Result<String, String> {
+    let mut components = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(value) => components.push(value.to_str()
+                .ok_or("pack override path is not valid UTF-8")?),
+            _ => return Err(format!("unsafe pack override path: {}", path.display())),
+        }
+    }
+    if components.is_empty() {
+        return Err("pack override path cannot be empty".into());
+    }
+    Ok(components.join("/"))
+}
+
 fn safe_relative(value: &str) -> Result<PathBuf, String> {
     if value.is_empty() || value.len() > 4096 || value.starts_with('/')
         || value.contains('\\') || value.contains(':') || value.contains('\0')
@@ -250,8 +265,8 @@ fn collect_tree(source: &Path, relative: &Path, files: &mut Vec<(PathBuf, PathBu
         return Err("pack override tree contains a symbolic link".into());
     }
     if metadata.is_file() {
-        let relative_text = relative.to_str().ok_or("pack override path is not valid UTF-8")?;
-        safe_relative(relative_text)?;
+        let relative_text = portable_relative_string(relative)?;
+        safe_relative(&relative_text)?;
         files.push((source.to_path_buf(), relative.to_path_buf()));
         if files.len() > MAX_ENTRIES {
             return Err(format!("pack contains more than {MAX_ENTRIES} client override files"));
@@ -266,7 +281,8 @@ fn collect_tree(source: &Path, relative: &Path, files: &mut Vec<(PathBuf, PathBu
         let name = entry.file_name();
         let name = name.to_str().ok_or("pack override path is not valid UTF-8")?;
         let child_relative = relative.join(name);
-        safe_relative(child_relative.to_str().ok_or("pack override path is not valid UTF-8")?)?;
+        let child_text = portable_relative_string(&child_relative)?;
+        safe_relative(&child_text)?;
         collect_tree(&entry.path(), &child_relative, files)?;
     }
     Ok(())
@@ -345,7 +361,7 @@ pub fn copy_from_project(source: &Path, game_dir: &Path) -> Result<(), String> {
     let mut registry = OverrideRegistry::default();
     let mut total = 0u64;
     for (source_file, relative) in files {
-        let relative_text = relative.to_str().ok_or("pack override path is not valid UTF-8")?.to_owned();
+        let relative_text = portable_relative_string(&relative)?;
         if !seen.insert(relative_text.clone()) {
             return Err(format!("pack contains duplicate client override path {relative_text}"));
         }
