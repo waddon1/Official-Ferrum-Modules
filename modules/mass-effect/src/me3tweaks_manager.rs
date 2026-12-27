@@ -220,7 +220,7 @@ pub fn launch_executable(path: &Path) -> Result<ManagerLaunchResult, String> {
         return Err("select a regular ME3Tweaks .exe file, not a directory or symbolic link".into());
     }
     let filename = path.file_name().map(|name| name.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    if !filename.ends_with(".exe") || filename.contains("extractor") {
+    if filename != "me3tweaksmodmanager.exe" {
         return Err("select the installed ME3TweaksModManager.exe, not the installer/extractor".into());
     }
     let executable = path.canonicalize().map_err(|e| format!("cannot resolve selected executable: {e}"))?;
