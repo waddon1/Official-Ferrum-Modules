@@ -129,7 +129,7 @@ fn process_start_token(pid: u32) -> Result<Option<u64>, String> {
     };
     let close = stat.rfind(')').ok_or_else(|| "invalid Linux process stat record".to_owned())?;
     let fields: Vec<&str> = stat[close + 1..].split_whitespace().collect();
-    if matches!(fields.first(), Some(&"Z" | &"X")) {
+    if fields.first().copied().is_some_and(|state| state == "Z" || state == "X") {
         return Ok(None);
     }
     let start_time = fields.get(19)
