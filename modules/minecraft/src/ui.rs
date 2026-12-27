@@ -258,6 +258,8 @@ mod tests {
                     "refresh_action has no matching button");
             }
         }
+        assert_eq!(refreshed_by("minecraft.instances.native.content.install"),
+            Some("native-content-list-mods"));
         assert_eq!(refreshed_by("minecraft.instances.native.content.remove"),
             Some("native-content-list-mods"));
         assert_eq!(refreshed_by("minecraft.instances.native.content.toggle"),
