@@ -444,7 +444,7 @@ pub async fn install(
     fs::create_dir(&staging).map_err(|error| format!("could not create content staging directory: {error}"))?;
     let result = async {
         let lock = crate::fme_resolver::download_and_lock(
-            &expanded_manifest, &manifest_bytes, &resolution, &staging
+            &expanded_manifest, manifest_bytes.as_bytes(), &resolution, &staging
         ).await.map_err(|error| error.to_string())?;
         let mods_dir = game_dir.join("mods");
         ensure_real_directory(&mods_dir, "mods directory")?;
