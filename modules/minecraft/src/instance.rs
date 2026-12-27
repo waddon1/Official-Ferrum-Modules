@@ -293,6 +293,39 @@ mod launch_settings_tests {
     }
 
     #[test]
+    fn instance_launch_settings_persist_and_invalid_memory_does_not_overwrite() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir()
+            .join(format!("ferrum-instance-settings-{}-{nonce}", std::process::id()));
+        let instance_dir = root.join("instances").join("Pack");
+        fs::create_dir_all(instance_dir.join(".minecraft")).unwrap();
+        fs::write(instance_dir.join("instance.json"), br#"{"name":"Pack","game_directory":".minecraft"}"#).unwrap();
+
+        let params = json!({
+            "memory_mb":"8192",
+            "min_memory_mb":"1024",
+            "java_path":std::env::current_exe().unwrap().to_string_lossy(),
+            "jvm_args":"-Dexample=true",
+            "game_args":"--demo"
+        });
+        let saved = update_settings(&root, "Pack", &params).unwrap();
+        assert_eq!(saved["memory_mb"], 8192);
+        assert_eq!(saved["min_memory_mb"], 1024);
+        assert_eq!(saved["jvm_args"], "-Dexample=true");
+        assert_eq!(saved["game_args"], "--demo");
+        assert!(Path::new(saved["java_path"].as_str().unwrap()).is_absolute());
+
+        let invalid = update_settings(&root, "Pack", &json!({"memory_mb":"512"}));
+        assert!(invalid.is_err(), "maximum memory below saved minimum must be rejected");
+        let loaded = settings(&root, "Pack").unwrap();
+        assert_eq!(loaded["memory_mb"], 8192);
+        assert_eq!(loaded["min_memory_mb"], 1024);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn rejects_invalid_custom_argument_strings() {
         assert!(validate_custom_arguments(&json!({"jvm_args":"-Ddemo=true"}), "jvm_args").is_ok());
         assert!(validate_custom_arguments(&json!({"game_args":"--gameDir \\"/tmp/My Game\\""}), "game_args").is_ok());
