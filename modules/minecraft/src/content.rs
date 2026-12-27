@@ -471,7 +471,7 @@ pub async fn install(
         let mut publish: Vec<(Option<PathBuf>, PathBuf, PathBuf, Value)> = Vec::new();
 
         for entry in &lock.entries {
-            let (_, filename) = validate_mod_destination(&entry.path)?;
+            let _ = validate_mod_destination(&entry.path)?;
             let provider_name = provider_for(entry);
             let identity = format!("{provider_name}:{}", entry.project_id);
             if let Some(existing) = existing_by_identity.get(&identity) {
@@ -665,7 +665,7 @@ fn read_managed_records(game_dir: &Path) -> Result<Vec<Value>, String> {
         if path.file_name().and_then(|value| value.to_str()) != Some(expected_filename.as_str()) {
             return Err("native content registry filename does not match its provider/project identity".into());
         }
-        let version_id = record.get("version_id").and_then(Value::as_str)
+        let _version_id = record.get("version_id").and_then(Value::as_str)
             .filter(|value| !value.is_empty() && value.len() <= 128)
             .ok_or_else(|| "native content registry record has an invalid version ID".to_owned())?;
         let file_path = record.get("file_path").and_then(Value::as_str)
