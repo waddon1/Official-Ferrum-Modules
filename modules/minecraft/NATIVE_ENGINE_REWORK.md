@@ -79,3 +79,10 @@ Extraction requirements:
 - Remove the Theseus auth RPC routes and permissions only after all callers have been moved to the module-owned API and the native auth tests pass. Keep instance lifecycle migration separate from this authentication extraction so failures can be isolated and rolled back.
 
 The native installer, instance scanner, mod manager and update manager must remain independent of Microsoft credentials. They must not clear, rewrite or require authentication state. Only the final launch boundary should request the existing launch session.
+
+
+## Native launch pipeline (implementation stage)
+
+The native launch manager is implemented in `src/launch.rs` and is exposed through the native instance RPCs. It resolves inherited Minecraft version JSON, merges loader libraries and JVM/game arguments, applies OS/architecture/feature rules, builds the classpath, extracts the platform-native libraries, obtains a short-lived Microsoft launch session inside the module, and starts the game process directly from the instance game directory. Process status and stop are also module-owned. The access token is kept out of RPC responses, logs and instance metadata.
+
+The implementation still needs provider and loader compatibility validation on real Modrinth/CurseForge packs, asset-index edge-case handling, JVM feature/rule parity against Prism, and Bazzite Flatpak end-to-end testing. Theseus routes and packaging remain in the repository pending that validation.
