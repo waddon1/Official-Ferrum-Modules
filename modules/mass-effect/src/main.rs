@@ -826,7 +826,8 @@ fn dispatch(request: Request) -> Response {
                                     "type": "text_input",
                                     "id": "nxm-link",
                                     "label": "Nexus Download with Manager link (optional)",
-                                    "placeholder": "Paste the complete nxm:// link for a selected file"
+                                    "placeholder": "Paste the complete nxm:// link for a selected file",
+                                    "secret": true
                                 },
                                 {
                                     "type": "status",
