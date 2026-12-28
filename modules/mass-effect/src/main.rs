@@ -1646,132 +1646,118 @@ mod tests {
             .expect("successful UI response must include data");
         assert_eq!(contribution["schema_version"], 1);
         assert_eq!(contribution["module_id"], MODULE_ID);
-        assert!(contribution["screens"].as_array().is_some_and(|screens| !screens.is_empty()));
-        let nodes = contribution["screens"][0]["nodes"][0]["children"].as_array().unwrap();
-        assert_eq!(contribution["screens"][0]["nodes"][0]["type"], "group");
-        let game_nodes = nodes.iter()
-            .find(|node| node["id"] == "game-discovery-group")
-            .and_then(|node| node["children"].as_array())
-            .expect("game discovery group must contain its workflow");
-        let lmp_nodes = nodes.iter()
-            .find(|node| node["id"] == "lmp-discovery-group")
-            .and_then(|node| node["children"].as_array())
-            .expect("LMP discovery group must contain its workflow");
-        assert!(game_nodes.iter().any(|node| node["id"] == "discover-steam"
-            && node["action"]["method"] == "mass_effect.install.discover_steam"));
-        assert!(lmp_nodes.iter().any(|node| node["id"] == "discover-lmp"
-            && node["action"]["method"] == "mass_effect.lmp.discover"));
-        assert!(lmp_nodes.iter().any(|node| node["type"] == "folder_picker" && node["id"] == "lmp-path"));
-        assert!(lmp_nodes.iter().any(|node| node["id"] == "inspect-lmp"
-            && node["action"]["method"] == "mass_effect.lmp.inspect"
-            && node["action"]["params"]["path"]["$input"] == "lmp-path"));
-        let update_nodes = contribution["screens"][2]["nodes"][0]["children"].as_array().unwrap();
-        assert!(update_nodes.iter().any(|node| node["type"] == "folder_picker"
-            && node["id"] == "update-path"));
-        let delta_position = update_nodes.iter().position(|node| node["id"] == "official-lmp-delta-workflow")
-            .expect("official Delta updater must be present");
-        let legacy_position = update_nodes.iter().position(|node| node["id"] == "classic-lmp-legacy-workflow")
-            .expect("legacy classic updater must remain available");
-        assert!(delta_position < legacy_position, "official Delta must appear before the classic updater");
-        let legacy_nodes = update_nodes.iter()
-            .find(|node| node["id"] == "classic-lmp-legacy-workflow")
-            .and_then(|node| node["children"].as_array())
-            .expect("classic updater must be nested under the legacy fallback");
-        assert!(legacy_nodes.iter().any(|node| node["type"] == "text_input"
-            && node["id"] == "classic-update-code"));
-        let delta_nodes = update_nodes.iter()
-            .find(|node| node["id"] == "official-lmp-delta-workflow")
-            .and_then(|node| node["children"].as_array())
-            .expect("official LMP Delta workflow must contain its actions");
-        assert!(delta_nodes.iter().any(|node| node["id"] == "delta-installed-version"
-            && node["type"] == "text_input"));
-        assert!(delta_nodes.iter().any(|node| node["id"] == "check-official-lmp-delta"
-            && node["action"]["method"] == "mass_effect.lmp.update.delta.check"
-            && node["action"]["params"]["installed_version"]["$input"] == "delta-installed-version"));
-        assert!(delta_nodes.iter().any(|node| node["id"] == "apply-official-lmp-delta"
-            && node["action"]["method"] == "mass_effect.lmp.update.delta.apply"));
-        let full_package_nodes = update_nodes.iter()
-            .find(|node| node["id"] == "full-package-lmp-update-workflow")
-            .and_then(|node| node["children"].as_array())
-            .expect("full-package LMP update workflow must contain its actions");
-        assert!(full_package_nodes.iter().any(|node| node["id"] == "preflight-full-lmp-update"
-            && node["action"]["method"] == "mass_effect.lmp.update.full.preflight"));
-        assert!(full_package_nodes.iter().any(|node| node["id"] == "apply-full-lmp-update"
-            && node["action"]["method"] == "mass_effect.lmp.update.full.apply"));
-        assert!(legacy_nodes.iter().any(|node| node["id"] == "classic-update-check"
-            && node["action"]["method"] == "mass_effect.update.classic.check"
-            && node["action"]["params"]["path"]["$input"] == "update-path"
-            && node["action"]["params"]["classic_update_code"]["$input"] == "classic-update-code"));
-        assert!(legacy_nodes.iter().any(|node| node["id"] == "classic-update-apply"
-            && node["action"]["method"] == "mass_effect.update.classic.apply"
-            && node["action"]["params"]["path"]["$input"] == "update-path"));
-        assert!(legacy_nodes.iter().any(|node| node["type"] == "status"
-            && node["id"] == "classic-update-check-result" && node["key"] == "classic-update-check"));
-        assert!(legacy_nodes.iter().any(|node| node["type"] == "status"
-            && node["id"] == "classic-update-apply-result" && node["key"] == "classic-update-apply"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "inspect-installed-version"
-            && node["action"]["method"] == "mass_effect.update.inspect"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "check-updates"
-            && node["action"]["method"] == "mass_effect.update.chain.check"
-            && node["action"]["params"]["path"]["$input"] == "update-path"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "fetch-nexus-lmp-files"
-            && node["action"]["method"] == "mass_effect.nexus.lmp_files"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "nexus-lmp-files"
-            && node["row_action"]["method"] == "mass_effect.nexus.file.download"
-            && node["row_action"]["params"]["mod_id"] == 2009
-            && node["row_action"]["params"]["file_id"]["$item"] == "file_id"
-            && node["row_action"]["params"]["file_name"]["$item"] == "file_name"
-            && node["row_action"]["params"]["expected_size"]["$item"] == "size_in_bytes"));
-        assert!(!update_nodes.iter().any(|node| node["id"] == "lmp-update-steps"
-            && node["row_action"]["method"] == "core.nexus.file.download"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "data_list"
-            && node["id"] == "nexus-lmp-files"
-            && node["key"] == "fetch-nexus-lmp-files"
-            && node["collection"] == "nexus_files"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "data_list"
-            && node["id"] == "nexus-lmp-file-updates"
-            && node["key"] == "fetch-nexus-lmp-files"
-            && node["collection"] == "nexus_file_updates"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "status"
-            && node["id"] == "ordered-updates-result" && node["key"] == "check-updates"));
-        assert!(!update_nodes.iter().any(|node| node["type"] == "text_input"
-            && node["id"] == "nexus-api-key"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "text_input"
-            && node["id"] == "nxm-link" && node["secret"] == true));
-        assert!(update_nodes.iter().any(|node| node["type"] == "data_list"
-            && node["id"] == "lmp-update-steps"
-            && node["key"] == "check-updates"
-            && node["collection"] == "steps"
-            && node["secondary_fields"][2] == "category_name"
-            && node["row_action"]["method"] == "mass_effect.nexus.file.download"
-            && node["row_action"]["params"]["file_id"]["$item"] == "file_id"
-            && node["row_action"]["params"]["file_name"]["$item"] == "file_name"
-            && node["row_action"]["params"]["expected_size"]["$item"] == "size_in_bytes"));
-        let install_nodes = contribution["screens"][1]["nodes"][0]["children"].as_array().unwrap();
-        assert_eq!(contribution["screens"][1]["nodes"][0]["type"], "group");
-        assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));
-        assert!(install_nodes.iter().any(|node| node["id"] == "preflight-lmp-install"
-            && node["action"]["method"] == "mass_effect.lmp.install.preflight"));
-        assert!(install_nodes.iter().any(|node| node["id"] == "execute-lmp-install"
-            && node["action"]["method"] == "mass_effect.lmp.install.execute"
-            && node["action"]["params"]["archive_path"]["$input"] == "lmp-archive"
-            && node["action"]["params"]["game_root"]["$input"] == "lmp-game-root"
-            && node["action"]["params"]["target_root"]["$input"] == "lmp-target-root"));
-        assert!(install_nodes.iter().any(|node| node["type"] == "status"
-            && node["id"] == "lmp-preflight-result" && node["key"] == "preflight-lmp-install"));
-        assert!(install_nodes.iter().any(|node| node["type"] == "status"
-            && node["id"] == "lmp-install-result" && node["key"] == "execute-lmp-install"));
-        assert!(install_nodes.iter().any(|node| node["id"] == "inspect-lmp-package"
-            && node["action"]["method"] == "mass_effect.lmp.package.inspect"));
-        assert!(install_nodes.iter().any(|node| node["id"] == "import-lmp-package"
-            && node["action"]["method"] == "mass_effect.lmp.package.import"));
-        assert!(install_nodes.iter().any(|node| node["id"] == "list-lmp-packages"
-            && node["action"]["method"] == "mass_effect.lmp.package.list"));
-        let manager_nodes = contribution["screens"][5]["nodes"][0]["children"].as_array().unwrap();
-        assert!(manager_nodes.iter().any(|node| node["id"] == "install-me3tweaks-manager"
-            && node["action"]["method"] == "mass_effect.me3tweaks.manager.install"));
-        assert!(manager_nodes.iter().any(|node| node["id"] == "reopen-me3tweaks-manager"
-            && node["action"]["method"] == "mass_effect.me3tweaks.manager.reopen"));
-        assert!(!manager_nodes.iter().any(|node| node["type"] == "file_picker"));
+
+        let screens = contribution["screens"].as_array()
+            .expect("UI contribution must include screens");
+        let titles: Vec<&str> = screens.iter()
+            .filter_map(|screen| screen["title"].as_str())
+            .collect();
+        assert_eq!(titles, ["Overview", "Maintenance", "Advanced"]);
+
+        fn find_node<'a>(value: &'a Value, wanted: &str) -> Option<&'a Value> {
+            if value.get("id").and_then(Value::as_str) == Some(wanted) {
+                return Some(value);
+            }
+            match value {
+                Value::Array(items) => items.iter().find_map(|item| find_node(item, wanted)),
+                Value::Object(object) => object.values().find_map(|item| find_node(item, wanted)),
+                _ => None,
+            }
+        }
+        fn node<'a>(contribution: &'a Value, id: &str) -> &'a Value {
+            find_node(contribution, id)
+                .unwrap_or_else(|| panic!("UI node {id} must exist"))
+        }
+        fn dialog(contribution: &Value, id: &str) {
+            assert_eq!(node(contribution, id)["type"], "dialog", "{id} must open a dialog");
+        }
+        fn action(contribution: &Value, id: &str, method: &str) {
+            assert_eq!(node(contribution, id)["type"], "action");
+            assert_eq!(node(contribution, id)["action"]["method"], method);
+        }
+
+        // Normal installation and update paths are immediately discoverable
+        // from Overview and open compact, task-specific dialogs.
+        action(contribution.as_ref(), "overview-detect-game", "mass_effect.install.discover_steam");
+        action(contribution.as_ref(), "overview-detect-lmp", "mass_effect.lmp.discover");
+        dialog(contribution.as_ref(), "fresh-lmp-install-dialog");
+        assert_eq!(node(contribution.as_ref(), "fresh-lmp-install-dialog")["label"], "Install LMP");
+        assert_eq!(node(contribution.as_ref(), "lmp-archive")["type"], "file_picker");
+        action(contribution.as_ref(), "preflight-lmp-install", "mass_effect.lmp.install.preflight");
+        action(contribution.as_ref(), "execute-lmp-install", "mass_effect.lmp.install.execute");
+        assert_eq!(
+            node(contribution.as_ref(), "execute-lmp-install")["action"]["params"]["target_root"]["$input"],
+            "lmp-target-root"
+        );
+        assert_eq!(node(contribution.as_ref(), "lmp-preflight-result")["key"], "preflight-lmp-install");
+        assert_eq!(node(contribution.as_ref(), "lmp-install-result")["key"], "execute-lmp-install");
+
+        dialog(contribution.as_ref(), "official-lmp-update-dialog");
+        action(contribution.as_ref(), "detect-lmp-delta-version", "mass_effect.update.inspect");
+        action(contribution.as_ref(), "check-official-lmp-delta", "mass_effect.lmp.update.delta.check");
+        action(contribution.as_ref(), "apply-official-lmp-delta", "mass_effect.lmp.update.delta.apply");
+        assert_eq!(
+            node(contribution.as_ref(), "check-official-lmp-delta")["action"]["params"]["installed_version"]["$input"],
+            "delta-installed-version"
+        );
+        assert_eq!(node(contribution.as_ref(), "delta-installed-version")["value_from"], "detect-lmp-delta-version");
+        assert_eq!(node(contribution.as_ref(), "delta-installed-version")["value_path"], "/installed_version");
+        assert_eq!(node(contribution.as_ref(), "official-lmp-delta-details")["collection"], "updates");
+
+        // Component maintenance is separate from the LMP game update.
+        dialog(contribution.as_ref(), "milanhost-update-dialog");
+        action(contribution.as_ref(), "check-milanhost-updates", "mass_effect.milanhost.update.check");
+        action(contribution.as_ref(), "apply-milanhost-update", "mass_effect.milanhost.update.apply");
+        dialog(contribution.as_ref(), "milan-launcher-update-dialog");
+        action(contribution.as_ref(), "check-milan-launcher-updates", "mass_effect.milanlauncher.update.check");
+        action(contribution.as_ref(), "apply-milan-launcher-update", "mass_effect.milanlauncher.update.apply");
+
+        // Specialist recovery/diagnostic workflows remain available in Advanced.
+        dialog(contribution.as_ref(), "full-package-recovery-dialog");
+        action(contribution.as_ref(), "preflight-full-lmp-update", "mass_effect.lmp.update.full.preflight");
+        action(contribution.as_ref(), "apply-full-lmp-update", "mass_effect.lmp.update.full.apply");
+        dialog(contribution.as_ref(), "legacy-updater-dialog");
+        action(contribution.as_ref(), "classic-update-check", "mass_effect.update.classic.check");
+        action(contribution.as_ref(), "classic-update-apply", "mass_effect.update.classic.apply");
+        assert_eq!(
+            node(contribution.as_ref(), "classic-update-check")["action"]["params"]["classic_update_code"]["$input"],
+            "classic-update-code"
+        );
+        dialog(contribution.as_ref(), "nexus-recovery-dialog");
+        action(contribution.as_ref(), "fetch-nexus-lmp-files", "mass_effect.nexus.lmp_files");
+        assert_eq!(node(contribution.as_ref(), "nexus-lmp-files")["collection"], "nexus_files");
+        assert_eq!(
+            node(contribution.as_ref(), "nexus-lmp-files")["row_action"]["method"],
+            "mass_effect.nexus.file.download"
+        );
+        assert_eq!(node(contribution.as_ref(), "nxm-link")["secret"], true);
+
+        dialog(contribution.as_ref(), "me3tweaks-manager-dialog");
+        action(contribution.as_ref(), "install-me3tweaks-manager", "mass_effect.me3tweaks.manager.install");
+        action(contribution.as_ref(), "reopen-me3tweaks-manager", "mass_effect.me3tweaks.manager.reopen");
+        dialog(contribution.as_ref(), "lmp-package-tools-dialog");
+        action(contribution.as_ref(), "inspect-lmp-package", "mass_effect.lmp.package.inspect");
+        action(contribution.as_ref(), "import-lmp-package", "mass_effect.lmp.package.import");
+        action(contribution.as_ref(), "plan-lmp-mod", "mass_effect.lmp.package.plan_mod");
+        action(contribution.as_ref(), "list-lmp-packages", "mass_effect.lmp.package.list");
+
+        // The schema must not expose duplicate IDs, since host state is keyed
+        // by module and element ID across the complete contribution.
+        fn collect_ids(value: &Value, ids: &mut Vec<String>) {
+            match value {
+                Value::Array(items) => items.iter().for_each(|item| collect_ids(item, ids)),
+                Value::Object(object) => {
+                    if let Some(id) = object.get("id").and_then(Value::as_str) {
+                        ids.push(id.to_owned());
+                    }
+                    object.values().for_each(|item| collect_ids(item, ids));
+                }
+                _ => {}
+            }
+        }
+        let mut ids = Vec::new();
+        collect_ids(&contribution, &mut ids);
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(ids.len(), unique.len(), "UI element IDs must be unique");
     }
 }
