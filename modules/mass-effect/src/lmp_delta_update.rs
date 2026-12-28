@@ -784,11 +784,15 @@ fn validate_archive_entry_name(raw: &str) -> Result<String, String> {
 
 fn write_extracted_file(root: &Path, name: &str, reader: &mut (impl Read + ?Sized), expected_size: u64) -> Result<PathBuf, String> {
     let relative = validate_archive_entry_name(name)?;
-    let filename = Path::new(&relative).file_name()
-        .ok_or("LMP update archive entry has no filename")?;
-    let lower = filename.to_string_lossy().to_ascii_lowercase();
+    // The official 7z contains named files such as Update.lmpmanifest and
+    // Update.lmpdelta (sometimes inside a version-named directory). Match the
+    // component suffix, not the complete basename.
+    let extension = Path::new(&relative).extension()
+        .and_then(|value| value.to_str())
+        .ok_or("LMP update archive entry has no recognised component extension")?;
+    let lower = extension.to_ascii_lowercase();
     if lower != "lmpmanifest" && lower != "lmpdelta" {
-        return Err("internal error: unexpected update archive entry requested".into());
+        return Err(format!("unexpected LMP update archive component: {relative}"));
     }
     if expected_size == 0 || expected_size > MAX_MANIFEST_BYTES.max(MAX_BUNDLE_BYTES) {
         return Err(format!("LMP update archive entry exceeds the extraction limit: {relative}"));
@@ -1643,6 +1647,39 @@ fn current_version_for_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracts_standard_named_lmp_update_components() {
+        let root = std::env::temp_dir().join(format!(
+            "ferrum-lmp-archive-entry-{}-{}",
+            std::process::id(),
+            DELTA_WORKSPACE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        fs::create_dir(&root).unwrap();
+
+        for (archive_name, expected_name, contents) in [
+            ("1.1_to_1.1.1/Update.lmpmanifest", "update.lmpmanifest", b"{\"formatversion\":2}".as_slice()),
+            ("1.1_to_1.1.1/Update.lmpdelta", "update.lmpdelta", b"LMPD\x02payload".as_slice()),
+        ] {
+            let mut input = Cursor::new(contents);
+            let extracted = write_extracted_file(
+                &root,
+                archive_name,
+                &mut input,
+                contents.len() as u64,
+            ).unwrap();
+            assert_eq!(extracted.file_name().and_then(|name| name.to_str()), Some(expected_name));
+            assert_eq!(fs::read(extracted).unwrap(), contents);
+        }
+
+        assert!(write_extracted_file(
+            &root,
+            "1.1_to_1.1.1/Unexpected.bin",
+            &mut Cursor::new(b"bad"),
+            3,
+        ).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn versions_compare_numeric_segments() {
