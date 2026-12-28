@@ -1678,68 +1678,68 @@ mod tests {
 
         // Normal installation and update paths are immediately discoverable
         // from Overview and open compact, task-specific dialogs.
-        action(contribution.as_ref(), "overview-detect-game", "mass_effect.install.discover_steam");
-        action(contribution.as_ref(), "overview-detect-lmp", "mass_effect.lmp.discover");
-        dialog(contribution.as_ref(), "fresh-lmp-install-dialog");
-        assert_eq!(node(contribution.as_ref(), "fresh-lmp-install-dialog")["label"], "Install LMP");
-        assert_eq!(node(contribution.as_ref(), "lmp-archive")["type"], "file_picker");
-        action(contribution.as_ref(), "preflight-lmp-install", "mass_effect.lmp.install.preflight");
-        action(contribution.as_ref(), "execute-lmp-install", "mass_effect.lmp.install.execute");
+        action(&contribution, "overview-detect-game", "mass_effect.install.discover_steam");
+        action(&contribution, "overview-detect-lmp", "mass_effect.lmp.discover");
+        dialog(&contribution, "fresh-lmp-install-dialog");
+        assert_eq!(node(&contribution, "fresh-lmp-install-dialog")["label"], "Install LMP");
+        assert_eq!(node(&contribution, "lmp-archive")["type"], "file_picker");
+        action(&contribution, "preflight-lmp-install", "mass_effect.lmp.install.preflight");
+        action(&contribution, "execute-lmp-install", "mass_effect.lmp.install.execute");
         assert_eq!(
-            node(contribution.as_ref(), "execute-lmp-install")["action"]["params"]["target_root"]["$input"],
+            node(&contribution, "execute-lmp-install")["action"]["params"]["target_root"]["$input"],
             "lmp-target-root"
         );
-        assert_eq!(node(contribution.as_ref(), "lmp-preflight-result")["key"], "preflight-lmp-install");
-        assert_eq!(node(contribution.as_ref(), "lmp-install-result")["key"], "execute-lmp-install");
+        assert_eq!(node(&contribution, "lmp-preflight-result")["key"], "preflight-lmp-install");
+        assert_eq!(node(&contribution, "lmp-install-result")["key"], "execute-lmp-install");
 
-        dialog(contribution.as_ref(), "official-lmp-update-dialog");
-        action(contribution.as_ref(), "detect-lmp-delta-version", "mass_effect.update.inspect");
-        action(contribution.as_ref(), "check-official-lmp-delta", "mass_effect.lmp.update.delta.check");
-        action(contribution.as_ref(), "apply-official-lmp-delta", "mass_effect.lmp.update.delta.apply");
+        dialog(&contribution, "official-lmp-update-dialog");
+        action(&contribution, "detect-lmp-delta-version", "mass_effect.update.inspect");
+        action(&contribution, "check-official-lmp-delta", "mass_effect.lmp.update.delta.check");
+        action(&contribution, "apply-official-lmp-delta", "mass_effect.lmp.update.delta.apply");
         assert_eq!(
-            node(contribution.as_ref(), "check-official-lmp-delta")["action"]["params"]["installed_version"]["$input"],
+            node(&contribution, "check-official-lmp-delta")["action"]["params"]["installed_version"]["$input"],
             "delta-installed-version"
         );
-        assert_eq!(node(contribution.as_ref(), "delta-installed-version")["value_from"], "detect-lmp-delta-version");
-        assert_eq!(node(contribution.as_ref(), "delta-installed-version")["value_path"], "/installed_version");
-        assert_eq!(node(contribution.as_ref(), "official-lmp-delta-details")["collection"], "updates");
+        assert_eq!(node(&contribution, "delta-installed-version")["value_from"], "detect-lmp-delta-version");
+        assert_eq!(node(&contribution, "delta-installed-version")["value_path"], "/installed_version");
+        assert_eq!(node(&contribution, "official-lmp-delta-details")["collection"], "updates");
 
         // Component maintenance is separate from the LMP game update.
-        dialog(contribution.as_ref(), "milanhost-update-dialog");
-        action(contribution.as_ref(), "check-milanhost-updates", "mass_effect.milanhost.update.check");
-        action(contribution.as_ref(), "apply-milanhost-update", "mass_effect.milanhost.update.apply");
-        dialog(contribution.as_ref(), "milan-launcher-update-dialog");
-        action(contribution.as_ref(), "check-milan-launcher-updates", "mass_effect.milanlauncher.update.check");
-        action(contribution.as_ref(), "apply-milan-launcher-update", "mass_effect.milanlauncher.update.apply");
+        dialog(&contribution, "milanhost-update-dialog");
+        action(&contribution, "check-milanhost-updates", "mass_effect.milanhost.update.check");
+        action(&contribution, "apply-milanhost-update", "mass_effect.milanhost.update.apply");
+        dialog(&contribution, "milan-launcher-update-dialog");
+        action(&contribution, "check-milan-launcher-updates", "mass_effect.milanlauncher.update.check");
+        action(&contribution, "apply-milan-launcher-update", "mass_effect.milanlauncher.update.apply");
 
         // Specialist recovery/diagnostic workflows remain available in Advanced.
-        dialog(contribution.as_ref(), "full-package-recovery-dialog");
-        action(contribution.as_ref(), "preflight-full-lmp-update", "mass_effect.lmp.update.full.preflight");
-        action(contribution.as_ref(), "apply-full-lmp-update", "mass_effect.lmp.update.full.apply");
-        dialog(contribution.as_ref(), "legacy-updater-dialog");
-        action(contribution.as_ref(), "classic-update-check", "mass_effect.update.classic.check");
-        action(contribution.as_ref(), "classic-update-apply", "mass_effect.update.classic.apply");
+        dialog(&contribution, "full-package-recovery-dialog");
+        action(&contribution, "preflight-full-lmp-update", "mass_effect.lmp.update.full.preflight");
+        action(&contribution, "apply-full-lmp-update", "mass_effect.lmp.update.full.apply");
+        dialog(&contribution, "legacy-updater-dialog");
+        action(&contribution, "classic-update-check", "mass_effect.update.classic.check");
+        action(&contribution, "classic-update-apply", "mass_effect.update.classic.apply");
         assert_eq!(
-            node(contribution.as_ref(), "classic-update-check")["action"]["params"]["classic_update_code"]["$input"],
+            node(&contribution, "classic-update-check")["action"]["params"]["classic_update_code"]["$input"],
             "classic-update-code"
         );
-        dialog(contribution.as_ref(), "nexus-recovery-dialog");
-        action(contribution.as_ref(), "fetch-nexus-lmp-files", "mass_effect.nexus.lmp_files");
-        assert_eq!(node(contribution.as_ref(), "nexus-lmp-files")["collection"], "nexus_files");
+        dialog(&contribution, "nexus-recovery-dialog");
+        action(&contribution, "fetch-nexus-lmp-files", "mass_effect.nexus.lmp_files");
+        assert_eq!(node(&contribution, "nexus-lmp-files")["collection"], "nexus_files");
         assert_eq!(
-            node(contribution.as_ref(), "nexus-lmp-files")["row_action"]["method"],
+            node(&contribution, "nexus-lmp-files")["row_action"]["method"],
             "mass_effect.nexus.file.download"
         );
-        assert_eq!(node(contribution.as_ref(), "nxm-link")["secret"], true);
+        assert_eq!(node(&contribution, "nxm-link")["secret"], true);
 
-        dialog(contribution.as_ref(), "me3tweaks-manager-dialog");
-        action(contribution.as_ref(), "install-me3tweaks-manager", "mass_effect.me3tweaks.manager.install");
-        action(contribution.as_ref(), "reopen-me3tweaks-manager", "mass_effect.me3tweaks.manager.reopen");
-        dialog(contribution.as_ref(), "lmp-package-tools-dialog");
-        action(contribution.as_ref(), "inspect-lmp-package", "mass_effect.lmp.package.inspect");
-        action(contribution.as_ref(), "import-lmp-package", "mass_effect.lmp.package.import");
-        action(contribution.as_ref(), "plan-lmp-mod", "mass_effect.lmp.package.plan_mod");
-        action(contribution.as_ref(), "list-lmp-packages", "mass_effect.lmp.package.list");
+        dialog(&contribution, "me3tweaks-manager-dialog");
+        action(&contribution, "install-me3tweaks-manager", "mass_effect.me3tweaks.manager.install");
+        action(&contribution, "reopen-me3tweaks-manager", "mass_effect.me3tweaks.manager.reopen");
+        dialog(&contribution, "lmp-package-tools-dialog");
+        action(&contribution, "inspect-lmp-package", "mass_effect.lmp.package.inspect");
+        action(&contribution, "import-lmp-package", "mass_effect.lmp.package.import");
+        action(&contribution, "plan-lmp-mod", "mass_effect.lmp.package.plan_mod");
+        action(&contribution, "list-lmp-packages", "mass_effect.lmp.package.list");
 
         // The schema must not expose duplicate IDs, since host state is keyed
         // by module and element ID across the complete contribution.
