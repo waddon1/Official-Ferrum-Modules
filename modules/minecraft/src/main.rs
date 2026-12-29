@@ -2202,6 +2202,29 @@ mod module_ui_rpc_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
+    fn native_install_progress_uses_the_host_protocol_frame() {
+        let mut output = Vec::new();
+        write_progress_line(
+            &mut output,
+            42,
+            json!({
+                "stage": "Downloading modpack archive",
+                "bytes_received": 512,
+                "bytes_total": 1024
+            }),
+        ).unwrap();
+
+        let line = output.strip_suffix(b"\\n").unwrap();
+        let message: Value = serde_json::from_slice(line).unwrap();
+        assert_eq!(message["type"], "progress");
+        assert_eq!(message["id"], 42);
+        assert_eq!(message["protocol"]["major"], PROTOCOL.major);
+        assert_eq!(message["protocol"]["minor"], PROTOCOL.minor);
+        assert_eq!(message["progress"]["stage"], "Downloading modpack archive");
+        assert_eq!(message["progress"]["bytes_received"], 512);
+    }
+
+    #[test]
     fn module_ui_describe_returns_a_valid_contribution() {
         let root = std::env::temp_dir().join(format!("ferrum-module-ui-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
