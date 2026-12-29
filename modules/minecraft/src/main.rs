@@ -678,6 +678,15 @@ fn write_line(writer: &mut impl Write, value: &impl Serialize) -> io::Result<()>
     writer.flush()
 }
 
+fn write_progress_line(writer: &mut impl Write, request_id: u64, progress: Value) -> io::Result<()> {
+    write_line(writer, &json!({
+        "type": "progress",
+        "id": request_id,
+        "protocol": PROTOCOL,
+        "progress": progress,
+    }))
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let root = data_root().map_err(io::Error::other)?;
     let stdin = io::stdin();
@@ -836,7 +845,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let project = request.params.get("project_slug").and_then(Value::as_str).unwrap_or("");
                 let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
                 let selected = request.params.get("selected_version").and_then(Value::as_str);
-                let mut progress = |_event: Value| {};
+                let request_id = request.id;
+                let mut progress = |event: Value| {
+                    if let Err(error) = write_progress_line(&mut output, request_id, event) {
+                        eprintln!("Minecraft progress notification failed: {error}");
+                    }
+                };
                 match runtime.block_on(installer::install_modrinth_project(&root, project, name, selected, &mut progress)) {
                     Ok(value) => Outcome::Success(value),
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_modrinth_install_failed".into(), message }),
@@ -845,7 +859,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "minecraft.instances.install.curseforge_archive" => {
                 let archive = request.params.get("archive_path").and_then(Value::as_str).unwrap_or("");
                 let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
-                let mut progress = |_event: Value| {};
+                let request_id = request.id;
+                let mut progress = |event: Value| {
+                    if let Err(error) = write_progress_line(&mut output, request_id, event) {
+                        eprintln!("Minecraft progress notification failed: {error}");
+                    }
+                };
                 match runtime.block_on(installer::install_curseforge_archive(
                     &root, Path::new(archive), name, &mut progress
                 )) {
@@ -856,7 +875,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "minecraft.instances.install.mrpack" => {
                 let archive = request.params.get("archive_path").and_then(Value::as_str).unwrap_or("");
                 let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
-                let mut progress = |_event: Value| {};
+                let request_id = request.id;
+                let mut progress = |event: Value| {
+                    if let Err(error) = write_progress_line(&mut output, request_id, event) {
+                        eprintln!("Minecraft progress notification failed: {error}");
+                    }
+                };
                 match runtime.block_on(installer::install_modrinth_pack(
                     &root, Path::new(archive), name, &mut progress, None
                 )) {
@@ -867,7 +891,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "minecraft.instances.install.vanilla" => {
                 let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
                 let version = request.params.get("minecraft_version").and_then(Value::as_str).unwrap_or("");
-                let mut progress = |_event: Value| {};
+                let request_id = request.id;
+                let mut progress = |event: Value| {
+                    if let Err(error) = write_progress_line(&mut output, request_id, event) {
+                        eprintln!("Minecraft progress notification failed: {error}");
+                    }
+                };
                 match runtime.block_on(installer::install_vanilla_instance(&root, name, version, &mut progress)) {
                     Ok(value) => Outcome::Success(value),
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_vanilla_install_failed".into(), message }),
@@ -877,7 +906,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 let project = request.params.get("project_id").and_then(Value::as_str).unwrap_or("");
                 let file = request.params.get("file_id").and_then(Value::as_str).unwrap_or("");
                 let name = request.params.get("instance_name").and_then(Value::as_str).unwrap_or("");
-                let mut progress = |_event: Value| {};
+                let request_id = request.id;
+                let mut progress = |event: Value| {
+                    if let Err(error) = write_progress_line(&mut output, request_id, event) {
+                        eprintln!("Minecraft progress notification failed: {error}");
+                    }
+                };
                 match runtime.block_on(installer::install_curseforge_project(&root, project, file, name, &mut progress)) {
                     Ok(value) => Outcome::Success(value),
                     Err(message) => Outcome::Error(ProtocolError { code: "minecraft_curseforge_install_failed".into(), message }),
