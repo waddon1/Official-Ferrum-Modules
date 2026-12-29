@@ -2214,7 +2214,7 @@ mod module_ui_rpc_tests {
             }),
         ).unwrap();
 
-        let line = output.strip_suffix(b"\\n").unwrap();
+        let line = output.strip_suffix(b"\n").unwrap();
         let message: Value = serde_json::from_slice(line).unwrap();
         assert_eq!(message["type"], "progress");
         assert_eq!(message["id"], 42);
