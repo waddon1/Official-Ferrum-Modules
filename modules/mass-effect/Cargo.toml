@@ -2,7 +2,7 @@
 name = "ferrum-mass-effect-module"
 version = "0.1.36"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.101.0
 description = "Ferrum module for Mass Effect Legendary Edition Multiplayer"
 
 [[bin]]
