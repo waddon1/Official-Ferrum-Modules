@@ -171,161 +171,803 @@ fn dispatch(request: Request) -> Response {
             "module_id": MODULE_ID,
             "screens": [
                 {
-                    "id": "installations",
-                    "title": "Installations",
+                    "id": "overview",
+                    "title": "Overview",
                     "nodes": [
-                        {"type":"group","id":"game-installation-workflow","label":"Game installations","children":[
-                        {"type":"text","id":"intro","text":"Find Mass Effect Legendary Edition and existing LMP installations automatically through Steam. If automatic detection misses an installation, use the manual folder picker below. Discovery is read-only."},
-                        {"type":"group","id":"game-discovery-group","label":"Mass Effect installation","children":[
-                        {"type":"action","id":"discover-steam","label":"Find Steam installations","action":{"method":"mass_effect.install.discover_steam","params":{}}},
-                        {"type":"folder_picker","id":"game-path","label":"Mass Effect Legendary Edition folder","placeholder":"Select the game installation directory"},
-                        {"type":"action","id":"inspect-game","label":"Inspect selected game","action":{"method":"mass_effect.install.inspect_existing","params":{"path":{"$input":"game-path"}}}},
-                        ]},
-                        {"type":"group","id":"lmp-discovery-group","label":"LMP installation","children":[
-                        {"type":"action","id":"discover-lmp","label":"Scan Steam libraries for LMP","action":{"method":"mass_effect.lmp.discover","params":{}}},
-                        {"type":"folder_picker","id":"lmp-scan-root","label":"Search another folder for LMP","placeholder":"Choose a parent folder such as Games or a custom mod location"},
-                        {"type":"action","id":"scan-lmp-root","label":"Search selected folder for LMP","action":{"method":"mass_effect.lmp.scan","params":{"path":{"$input":"lmp-scan-root"}}}},
-                        {"type":"status","id":"scan-lmp-result","key":"scan-lmp-root"},
-                        {"type":"folder_picker","id":"lmp-path","label":"LMP installation folder (manual fallback)","placeholder":"Select the exact LMP root if you already know it"},
-                        {"type":"action","id":"inspect-lmp","label":"Inspect manually selected LMP folder","action":{"method":"mass_effect.lmp.inspect","params":{"path":{"$input":"lmp-path"}}}}
-                        ]}
-                    
-                        ]}
+                        {
+                            "type": "text",
+                            "id": "overview-intro",
+                            "text": "Manage Mass Effect Legendary Edition Multiplayer (Project Milan) from one place. Start with Install LMP or Update LMP. Ferrum can detect existing Steam and LMP installations automatically; discovery is read-only."
+                        },
+                        {
+                            "type": "group",
+                            "id": "overview-detection",
+                            "label": "Detected installations",
+                            "children": [
+                                {
+                                    "type": "action",
+                                    "id": "overview-detect-game",
+                                    "label": "Detect Mass Effect installations",
+                                    "action": {"method": "mass_effect.install.discover_steam", "params": {}}
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "overview-detect-game-result",
+                                    "key": "overview-detect-game"
+                                },
+                                {
+                                    "type": "data_list",
+                                    "id": "overview-game-installations",
+                                    "key": "overview-detect-game",
+                                    "collection": "installations",
+                                    "primary_field": "game_root",
+                                    "secondary_fields": ["source", "prefix_found"]
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "overview-detect-lmp",
+                                    "label": "Detect existing LMP installations",
+                                    "action": {"method": "mass_effect.lmp.discover", "params": {}}
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "overview-detect-lmp-result",
+                                    "key": "overview-detect-lmp"
+                                },
+                                {
+                                    "type": "data_list",
+                                    "id": "overview-lmp-installations",
+                                    "key": "overview-detect-lmp",
+                                    "collection": "installations",
+                                    "primary_field": "lmp_root",
+                                    "secondary_fields": ["source"]
+                                }
+                            ]
+                        },
+                        {
+                            "type": "text",
+                            "id": "overview-actions-intro",
+                            "text": "Most users only need the two main actions below. Supporting components and specialist recovery tools are in Maintenance and Advanced."
+                        },
+                        {
+                            "type": "dialog",
+                            "id": "fresh-lmp-install-dialog",
+                            "label": "Install LMP",
+                            "children": [
+                                {
+                                    "type": "text",
+                                    "id": "fresh-lmp-install-help",
+                                    "text": "Use the complete official Project Milan package archive (.7z or .zip), not a .lmpdelta update. Select the original Mass Effect 3 game directory and a separate LMP destination. Ferrum checks the package and required source files before changing anything. The original LE3 game files are not modified."
+                                },
+                                {
+                                    "type": "file_picker",
+                                    "id": "lmp-archive",
+                                    "label": "Complete Project Milan package",
+                                    "placeholder": "Choose the downloaded .7z or .zip archive"
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "lmp-game-root",
+                                    "label": "Original Mass Effect 3 game directory",
+                                    "placeholder": "Select Game/ME3 or the directory containing Binaries/Win64"
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "lmp-target-root",
+                                    "label": "New LMP installation destination",
+                                    "placeholder": "Choose a new or empty folder, for example Game/LMP"
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "lmp-backup-root",
+                                    "label": "ME3Tweaks backup (optional)",
+                                    "placeholder": "Select a backup only if you have one"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "preflight-lmp-install",
+                                    "label": "Check installation requirements",
+                                    "action": {
+                                        "method": "mass_effect.lmp.install.preflight",
+                                        "params": {
+                                            "archive_path": {"$input": "lmp-archive"},
+                                            "game_root": {"$input": "lmp-game-root"},
+                                            "target_root": {"$input": "lmp-target-root"},
+                                            "backup_root": {"$input": "lmp-backup-root"}
+                                        }
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "lmp-preflight-result",
+                                    "key": "preflight-lmp-install"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "execute-lmp-install",
+                                    "label": "Install Project Milan LMP",
+                                    "action": {
+                                        "method": "mass_effect.lmp.install.execute",
+                                        "params": {
+                                            "archive_path": {"$input": "lmp-archive"},
+                                            "game_root": {"$input": "lmp-game-root"},
+                                            "target_root": {"$input": "lmp-target-root"},
+                                            "backup_root": {"$input": "lmp-backup-root"}
+                                        }
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "lmp-install-result",
+                                    "key": "execute-lmp-install"
+                                }
+                            ]
+                        },
+                        {
+                            "type": "dialog",
+                            "id": "official-lmp-update-dialog",
+                            "label": "Update LMP",
+                            "children": [
+                                {
+                                    "type": "text",
+                                    "id": "official-lmp-update-help",
+                                    "text": "This is the normal update route. Ferrum reads the installed version from LMP metadata, checks the official ME3Tweaks Delta v2 chain, verifies the update and stages the replacement before applying it. Close the game before applying. If no direct Delta is available, use Full-package recovery in Advanced."
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "update-path",
+                                    "label": "Installed LMP folder (optional)",
+                                    "placeholder": "Leave blank for unique Steam discovery, or select the exact LMP root"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "detect-lmp-delta-version",
+                                    "label": "Detect installed LMP version",
+                                    "action": {
+                                        "method": "mass_effect.update.inspect",
+                                        "params": {"path": {"$input": "update-path"}}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "detect-lmp-delta-version-result",
+                                    "key": "detect-lmp-delta-version"
+                                },
+                                {
+                                    "type": "text_input",
+                                    "id": "delta-installed-version",
+                                    "label": "Installed LMP version",
+                                    "placeholder": "Automatically filled when detection succeeds",
+                                    "value_from": "detect-lmp-delta-version",
+                                    "value_path": "/installed_version"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "check-official-lmp-delta",
+                                    "label": "Check official LMP Delta update",
+                                    "action": {
+                                        "method": "mass_effect.lmp.update.delta.check",
+                                        "params": {
+                                            "path": {"$input": "update-path"},
+                                            "installed_version": {"$input": "delta-installed-version"}
+                                        }
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "official-lmp-delta-check-result",
+                                    "key": "check-official-lmp-delta"
+                                },
+                                {
+                                    "type": "data_list",
+                                    "id": "official-lmp-delta-details",
+                                    "key": "check-official-lmp-delta",
+                                    "collection": "updates",
+                                    "primary_field": "to_version",
+                                    "secondary_fields": ["from_version", "size", "format_version"]
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "delta-update-game-root",
+                                    "label": "Mass Effect 3 game directory",
+                                    "placeholder": "Select Game/ME3 from the same Steam installation"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "apply-official-lmp-delta",
+                                    "label": "Apply official LMP update",
+                                    "action": {
+                                        "method": "mass_effect.lmp.update.delta.apply",
+                                        "params": {
+                                            "path": {"$input": "update-path"},
+                                            "installed_version": {"$input": "delta-installed-version"},
+                                            "game_root": {"$input": "delta-update-game-root"}
+                                        }
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "official-lmp-delta-apply-result",
+                                    "key": "apply-official-lmp-delta"
+                                }
+                            ]
+                        },
+                        {
+                            "type": "dialog",
+                            "id": "lmp-location-dialog",
+                            "label": "Find or inspect an installation",
+                            "children": [
+                                {
+                                    "type": "text",
+                                    "id": "lmp-location-help",
+                                    "text": "Automatic detection searches native and Flatpak Steam libraries. Use the manual folders only when the installation is outside a normal Steam location or more than one candidate exists."
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "locate-steam-game",
+                                    "label": "Search Steam libraries",
+                                    "action": {"method": "mass_effect.install.discover_steam", "params": {}}
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "locate-steam-game-result",
+                                    "key": "locate-steam-game"
+                                },
+                                {
+                                    "type": "data_list",
+                                    "id": "locate-steam-game-list",
+                                    "key": "locate-steam-game",
+                                    "collection": "installations",
+                                    "primary_field": "game_root",
+                                    "secondary_fields": ["source", "prefix_found"]
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "manual-game-path",
+                                    "label": "Mass Effect Legendary Edition folder",
+                                    "placeholder": "Select the game installation directory"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "inspect-game",
+                                    "label": "Inspect selected game",
+                                    "action": {
+                                        "method": "mass_effect.install.inspect_existing",
+                                        "params": {"path": {"$input": "manual-game-path"}}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "inspect-game-result",
+                                    "key": "inspect-game"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "locate-existing-lmp",
+                                    "label": "Search Steam libraries for LMP",
+                                    "action": {"method": "mass_effect.lmp.discover", "params": {}}
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "locate-existing-lmp-result",
+                                    "key": "locate-existing-lmp"
+                                },
+                                {
+                                    "type": "data_list",
+                                    "id": "locate-existing-lmp-list",
+                                    "key": "locate-existing-lmp",
+                                    "collection": "installations",
+                                    "primary_field": "lmp_root",
+                                    "secondary_fields": ["source"]
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "manual-lmp-path",
+                                    "label": "LMP installation folder",
+                                    "placeholder": "Select the exact LMP root to inspect"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "inspect-lmp",
+                                    "label": "Inspect selected LMP installation",
+                                    "action": {
+                                        "method": "mass_effect.lmp.inspect",
+                                        "params": {"path": {"$input": "manual-lmp-path"}}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "inspect-lmp-result",
+                                    "key": "inspect-lmp"
+                                }
+                            ]
+                        }
                     ]
                 },
                 {
-                    "id": "lmp-install",
-                    "title": "Install LMP",
+                    "id": "maintenance",
+                    "title": "Maintenance",
                     "nodes": [
-                        {"type":"group","id":"lmp-installation-workflow","label":"LMP package installation","children":[
-                        {"type":"text","id":"lmp-install-intro","text":"Select the full main LMP archive (not a delta update), your original LE3 game directory, and a separate empty LMP destination. Ferrum can inspect and import the archive, then run a read-only install preflight that verifies upstream manifests, vanilla source files, ModInstaller mappings and slash dependencies. Preflight does not modify the game. Choose Install LMP to repeat all checks and run the transactional installer. The current official download contains both the LMP game mod and the companion Project Milan Launcher mod. Ferrum installs the LMP game into the new LMP target, installs launcher Content into the existing sibling Launcher target with a retained rollback backup, and installs MilanHost plus Milan Launcher ASI support. The original LE3 source game files are not modified."},
-                        {"type":"file_picker","id":"lmp-archive","label":"LMP package archive","placeholder":"Select the downloaded .7z or .zip package"},
-                        {"type":"folder_picker","id":"lmp-game-root","label":"Original LE3 game directory","placeholder":"Select Game/ME3 or the directory containing Binaries/Win64"},
-                        {"type":"folder_picker","id":"lmp-target-root","label":"New LMP installation destination","placeholder":"Select a new or empty sibling directory, e.g. Game/LMP"},
-                        {"type":"folder_picker","id":"lmp-backup-root","label":"Optional LE3 backup directory","placeholder":"Select your ME3Tweaks backup if available"},
-                        {"type":"action","id":"preflight-lmp-install","label":"Prepare installation and check requirements","action":{"method":"mass_effect.lmp.install.preflight","params":{"archive_path":{"$input":"lmp-archive"},"game_root":{"$input":"lmp-game-root"},"target_root":{"$input":"lmp-target-root"},"backup_root":{"$input":"lmp-backup-root"}}}},
-                        {"type":"status","id":"lmp-preflight-result","key":"preflight-lmp-install"},
-                        {"type":"action","id":"execute-lmp-install","label":"Install LMP","action":{"method":"mass_effect.lmp.install.execute","params":{"archive_path":{"$input":"lmp-archive"},"game_root":{"$input":"lmp-game-root"},"target_root":{"$input":"lmp-target-root"},"backup_root":{"$input":"lmp-backup-root"}}}},
-                        {"type":"status","id":"lmp-install-result","key":"execute-lmp-install"},
-                        {"type":"action","id":"inspect-lmp-package","label":"Inspect LMP archive","action":{"method":"mass_effect.lmp.package.inspect","params":{"path":{"$input":"lmp-archive"}}}},
-                        {"type":"action","id":"import-lmp-package","label":"Import archive into Ferrum","action":{"method":"mass_effect.lmp.package.import","params":{"path":{"$input":"lmp-archive"}}}},
-                        {"type":"action","id":"plan-lmp-mod","label":"Preview Project Milan file mapping","action":{"method":"mass_effect.lmp.package.plan_mod","params":{"path":{"$input":"lmp-archive"}}}},
-                        {"type":"action","id":"list-lmp-packages","label":"Show imported LMP packages","action":{"method":"mass_effect.lmp.package.list","params":{}}}
-                    
-                        ]}
+                        {
+                            "type": "text",
+                            "id": "maintenance-intro",
+                            "text": "These Project Milan support components update independently from the LMP game files. You normally only need to check or repair them when Ferrum reports a problem."
+                        },
+                        {
+                            "type": "dialog",
+                            "id": "milanhost-update-dialog",
+                            "label": "Update MilanHost",
+                            "children": [
+                                {
+                                    "type": "text",
+                                    "id": "milanhost-update-help",
+                                    "text": "MilanHost is installed in the LMP game's ASI folder. Checking or updating it does not reinstall LMP and does not change unrelated ASI plugins. Leave the folder blank for automatic discovery when only one LMP installation is found."
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "milanhost-game-path",
+                                    "label": "LMP game folder (optional)",
+                                    "placeholder": "Leave blank for automatic discovery, or select the LMP root"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "check-milanhost-updates",
+                                    "label": "Check MilanHost version",
+                                    "action": {
+                                        "method": "mass_effect.milanhost.update.check",
+                                        "params": {"path": {"$input": "milanhost-game-path"}}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "milanhost-check-result",
+                                    "key": "check-milanhost-updates"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "apply-milanhost-update",
+                                    "label": "Install or update MilanHost",
+                                    "action": {
+                                        "method": "mass_effect.milanhost.update.apply",
+                                        "params": {"path": {"$input": "milanhost-game-path"}}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "milanhost-apply-result",
+                                    "key": "apply-milanhost-update"
+                                }
+                            ]
+                        },
+                        {
+                            "type": "dialog",
+                            "id": "milan-launcher-update-dialog",
+                            "label": "Update Milan Launcher support",
+                            "children": [
+                                {
+                                    "type": "text",
+                                    "id": "milan-launcher-update-help",
+                                    "text": "This updates Project Milan support in the separate Legendary Edition Launcher directory. It is independent of both LMP and MilanHost. Ferrum preserves unrelated ASI plugins and backs up managed files during replacement."
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "check-milan-launcher-updates",
+                                    "label": "Check Launcher support",
+                                    "action": {
+                                        "method": "mass_effect.milanlauncher.update.check",
+                                        "params": {}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "milan-launcher-check-result",
+                                    "key": "check-milan-launcher-updates"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "apply-milan-launcher-update",
+                                    "label": "Install or repair Launcher support",
+                                    "action": {
+                                        "method": "mass_effect.milanlauncher.update.apply",
+                                        "params": {}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "milan-launcher-apply-result",
+                                    "key": "apply-milan-launcher-update"
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "milan-launcher-path",
+                                    "label": "Launcher folder (manual fallback)",
+                                    "placeholder": "Select the folder containing MassEffectLauncher.exe"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "check-milan-launcher-updates-manual",
+                                    "label": "Check selected Launcher folder",
+                                    "action": {
+                                        "method": "mass_effect.milanlauncher.update.check",
+                                        "params": {"launcher_path": {"$input": "milan-launcher-path"}}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "milan-launcher-manual-check-result",
+                                    "key": "check-milan-launcher-updates-manual"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "apply-milan-launcher-update-manual",
+                                    "label": "Install or repair selected folder",
+                                    "action": {
+                                        "method": "mass_effect.milanlauncher.update.apply",
+                                        "params": {"launcher_path": {"$input": "milan-launcher-path"}}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "milan-launcher-manual-apply-result",
+                                    "key": "apply-milan-launcher-update-manual"
+                                }
+                            ]
+                        }
                     ]
                 },
                 {
-                    "id": "updates",
-                    "title": "LMP Updates",
+                    "id": "advanced",
+                    "title": "Advanced",
                     "nodes": [
-                        {"type":"group","id":"lmp-update-workflow","label":"LMP updates — official Delta first","children":[
-                            {"type":"text","id":"update-intro","text":"Use the official ME3Tweaks LMP Delta v2 updater first. Ferrum reads the deployed _metacmm.txt version metadata or lets you enter the current version manually; normal LMP installations do not need a ModDesc.ini or classic UpdateCode. If no compatible official Delta is available, use the full-package replacement fallback. The legacy classic updater is kept separately for older packages that genuinely publish a classic numeric UpdateCode."},
-                            {"type":"folder_picker","id":"update-path","label":"LMP installation folder (optional)","placeholder":"Select the installed LMP root containing Binaries/Win64 and BioGame/DLC"},
-                            {"type":"group","id":"official-lmp-delta-workflow","label":"Primary: official ME3Tweaks LMP Delta v2 (direct installation)","children":[
-                                {"type":"text","id":"lmp-delta-intro","text":"Use Ferrum's native official ME3Tweaks LMP Delta v2 updater directly against the selected installed LMP directory. Detect the installed version from _metacmm.txt or enter it manually (for example 1.0.36). Ferrum follows the official stable Delta chain, verifies every source file and payload, builds a staged update, verifies the final inventory, then publishes it with a retained rollback backup. No ModDesc.ini, classic UpdateCode, Mod Manager library copy or Ferrum source-package record is required. MilanHost and Milan Launcher support remain independently managed. Close the game before applying."},
-                                {"type":"action","id":"detect-lmp-delta-version","label":"Detect installed LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
-                                {"type":"status","id":"detect-lmp-delta-version-result","key":"detect-lmp-delta-version"},
-                                {"type":"text_input","id":"delta-installed-version","label":"Currently installed LMP version","placeholder":"e.g. 1.0.36"},
-                                {"type":"action","id":"check-official-lmp-delta","label":"Check official LMP Delta updates","action":{"method":"mass_effect.lmp.update.delta.check","params":{"path":{"$input":"update-path"},"installed_version":{"$input":"delta-installed-version"}}}},
-                                {"type":"status","id":"official-lmp-delta-check-result","key":"check-official-lmp-delta"},
-                                {"type":"data_list","id":"official-lmp-delta-details","key":"check-official-lmp-delta","collection":"updates","primary_field":"to_version","secondary_fields":["from_version","size","format_version"]},
-                                {"type":"folder_picker","id":"delta-update-game-root","label":"Mass Effect Legendary Edition game directory","placeholder":"Select Game/ME3 from the same Steam installation"},
-                                {"type":"action","id":"apply-official-lmp-delta","label":"Apply official LMP Delta","action":{"method":"mass_effect.lmp.update.delta.apply","params":{"path":{"$input":"update-path"},"installed_version":{"$input":"delta-installed-version"},"game_root":{"$input":"delta-update-game-root"}}}},
-                                {"type":"status","id":"official-lmp-delta-apply-result","key":"apply-official-lmp-delta"}
-                            ]},
-                            {"type":"group","id":"full-package-lmp-update-workflow","label":"Full-package update (fallback)","children":[
-                                {"type":"text","id":"full-package-lmp-update-intro","text":"Use this when no complete official Delta chain is published for the installed version. Select the latest complete combined Project Milan package, not a .lmpdelta file. Select the original LE3 source game directory. Ferrum automatically discovers the LMP installation when exactly one Steam LMP installation is found; if multiple installations exist, select the exact LMP root in the optional LMP installation folder field above. Ferrum preflights the inputs, builds a replacement beside the current LMP installation and retains the previous directory as a rollback backup."},
-                                {"type":"file_picker","id":"full-lmp-update-archive","label":"Latest full LMP package archive","placeholder":"Select the official complete .7z or .zip archive"},
-                                {"type":"folder_picker","id":"full-lmp-update-game-root","label":"Original LE3 source game directory","placeholder":"Select Game/ME3 from your Mass Effect Legendary Edition installation"},
-                                {"type":"folder_picker","id":"full-lmp-update-backup-root","label":"Optional ME3Tweaks backup directory","placeholder":"Select your backup if required to resolve original files"},
-                                {"type":"action","id":"preflight-full-lmp-update","label":"Check full-package update requirements","action":{"method":"mass_effect.lmp.update.full.preflight","params":{"archive_path":{"$input":"full-lmp-update-archive"},"game_root":{"$input":"full-lmp-update-game-root"},"target_root":{"$input":"update-path"},"backup_root":{"$input":"full-lmp-update-backup-root"}}}},
-                                {"type":"status","id":"full-lmp-update-preflight-result","key":"preflight-full-lmp-update"},
-                                {"type":"action","id":"apply-full-lmp-update","label":"Apply full-package LMP update","action":{"method":"mass_effect.lmp.update.full.apply","params":{"archive_path":{"$input":"full-lmp-update-archive"},"game_root":{"$input":"full-lmp-update-game-root"},"target_root":{"$input":"update-path"},"backup_root":{"$input":"full-lmp-update-backup-root"}}}},
-                                {"type":"status","id":"full-lmp-update-apply-result","key":"apply-full-lmp-update"}
-                            ]},
-                            {"type":"group","id":"classic-lmp-legacy-workflow","label":"Legacy compatibility: classic ME3Tweaks updater","children":[
-                                {"type":"text","id":"classic-lmp-legacy-intro","text":"This is not the normal LMP updater. Use it only for an older package that has a numeric [Updates] UpdateCode. Deployed LMP _metacmm.txt metadata and Nexus mod ID 2009 are not classic UpdateCodes. Most installations should use the official Delta v2 workflow above; do not search for or select a ModDesc.ini just to update a normal deployed LMP installation."},
-                            {"type":"text_input","id":"classic-update-code","label":"Classic ME3Tweaks UpdateCode (only required for older installs without a stored code)","placeholder":"Numeric [Updates] UpdateCode; not Nexus mod ID 2009"},
-                            {"type":"action","id":"classic-update-check","label":"Check classic LMP incremental updates","action":{"method":"mass_effect.update.classic.check","params":{"path":{"$input":"update-path"},"classic_update_code":{"$input":"classic-update-code"}}}},
-                            {"type":"status","id":"classic-update-check-result","key":"classic-update-check"},
-                            {"type":"data_list","id":"classic-update-file-plan","key":"classic-update-check","collection":"files","primary_field":"path","secondary_fields":["state","expected_size"]},
-                            {"type":"action","id":"classic-update-apply","label":"Apply reviewed LMP mod update","action":{"method":"mass_effect.update.classic.apply","params":{"path":{"$input":"update-path"}}}},
-                            {"type":"status","id":"classic-update-apply-result","key":"classic-update-apply"},
-
-                            ]},
-                            {"type":"text","id":"nexus-core-metadata-intro","text":"Fetch the current Project Milan LMP file list and author-declared update links using your connected Nexus account. Core handles authentication; the module receives metadata only. This does not download or install files."},
-                            {"type":"action","id":"fetch-nexus-lmp-files","label":"Fetch Nexus LMP metadata","action":{"method":"mass_effect.nexus.lmp_files","params":{}}},
-                            {"type":"status","id":"fetch-nexus-lmp-files-result","key":"fetch-nexus-lmp-files"},
-                            {"type":"data_list","id":"nexus-lmp-files","key":"fetch-nexus-lmp-files","collection":"nexus_files","primary_field":"name","secondary_fields":["version","category_name","file_id"],"row_action":{"method":"mass_effect.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","mod_id":2009,"file_id":{"$item":"file_id"},"file_name":{"$item":"file_name"},"expected_size":{"$item":"size_in_bytes"},"nxm_link":{"$input":"nxm-link"}}},"row_action_label":"Download archive with Ferrum"},
-                            {"type":"data_list","id":"nexus-lmp-file-updates","key":"fetch-nexus-lmp-files","collection":"nexus_file_updates","primary_field":"new_file_name","secondary_fields":["old_file_name","new_file_id"]},
-                            {"type":"text","id":"nexus-chain-fallback-intro","text":"Fetch the current Nexus file metadata and resolve its author-declared old-file to new-file update relationships from the installed LMP version. Ferrum refuses ambiguous or broken chains. Each listed archive is downloaded only after an explicit user action; Nexus relationships do not prove that an archive is a binary patch."},
-                            {"type":"action","id":"inspect-installed-version","label":"Detect installed LMP version","action":{"method":"mass_effect.update.inspect","params":{"path":{"$input":"update-path"}}}},
-                            {"type":"action","id":"check-updates","label":"Check live Nexus update chain","action":{"method":"mass_effect.update.chain.check","params":{"path":{"$input":"update-path"}}}},
-                            {"type":"text_input","id":"nxm-link","label":"Optional Nexus Download with Manager link (free accounts)","placeholder":"Paste the complete nxm:// link for the selected file; Premium users can leave this blank","secret":true},
-                            {"type":"status","id":"inspect-version-result","key":"inspect-installed-version"},
-                            {"type":"status","id":"ordered-updates-result","key":"check-updates"},
-                            {"type":"data_list","id":"lmp-update-steps","key":"check-updates","collection":"steps","primary_field":"version","secondary_fields":["name","file_id","category_name"],"row_action":{"method":"mass_effect.nexus.file.download","params":{"game_domain":"masseffectlegendaryedition","mod_id":2009,"file_id":{"$item":"file_id"},"file_name":{"$item":"file_name"},"expected_size":{"$item":"size_in_bytes"},"nxm_link":{"$input":"nxm-link"}}},"row_action_label":"Download archive with Ferrum"}
-                        ]}
+                        {
+                            "type": "text",
+                            "id": "advanced-intro",
+                            "text": "Most users do not need these tools. They are kept here for older installations, manual recovery, package inspection and compatibility troubleshooting."
+                        },
+                        {
+                            "type": "dialog",
+                            "id": "full-package-recovery-dialog",
+                            "label": "Full-package LMP recovery",
+                            "children": [
+                                {
+                                    "type": "text",
+                                    "id": "full-package-recovery-help",
+                                    "text": "Use this only when no direct official Delta is available or the current installation cannot be updated with a Delta. Select a complete Project Milan package archive, not a .lmpdelta file. Ferrum builds a replacement beside the current installation and retains a rollback copy."
+                                },
+                                {
+                                    "type": "file_picker",
+                                    "id": "full-lmp-update-archive",
+                                    "label": "Complete Project Milan package",
+                                    "placeholder": "Select the official complete .7z or .zip archive"
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "full-lmp-update-game-root",
+                                    "label": "Original Mass Effect 3 game folder",
+                                    "placeholder": "Select Game/ME3 from the same Steam installation"
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "full-lmp-update-backup-root",
+                                    "label": "ME3Tweaks backup (optional)",
+                                    "placeholder": "Select a backup only if you have one"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "preflight-full-lmp-update",
+                                    "label": "Check recovery requirements",
+                                    "action": {
+                                        "method": "mass_effect.lmp.update.full.preflight",
+                                        "params": {
+                                            "archive_path": {"$input": "full-lmp-update-archive"},
+                                            "game_root": {"$input": "full-lmp-update-game-root"},
+                                            "target_root": {"$input": "update-path"},
+                                            "backup_root": {"$input": "full-lmp-update-backup-root"}
+                                        }
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "full-lmp-update-preflight-result",
+                                    "key": "preflight-full-lmp-update"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "apply-full-lmp-update",
+                                    "label": "Rebuild and replace LMP installation",
+                                    "action": {
+                                        "method": "mass_effect.lmp.update.full.apply",
+                                        "params": {
+                                            "archive_path": {"$input": "full-lmp-update-archive"},
+                                            "game_root": {"$input": "full-lmp-update-game-root"},
+                                            "target_root": {"$input": "update-path"},
+                                            "backup_root": {"$input": "full-lmp-update-backup-root"}
+                                        }
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "full-lmp-update-apply-result",
+                                    "key": "apply-full-lmp-update"
+                                }
+                            ]
+                        },
+                        {
+                            "type": "dialog",
+                            "id": "legacy-updater-dialog",
+                            "label": "Legacy ME3Tweaks updater",
+                            "children": [
+                                {
+                                    "type": "text",
+                                    "id": "legacy-updater-help",
+                                    "text": "Compatibility only. Use this for an older LMP package that explicitly has a numeric ME3Tweaks UpdateCode. Normal deployed LMP installations use _metacmm.txt metadata and should use the official Delta v2 updater instead."
+                                },
+                                {
+                                    "type": "folder_picker",
+                                    "id": "legacy-lmp-path",
+                                    "label": "Legacy LMP installation folder",
+                                    "placeholder": "Select the installation that needs the classic update"
+                                },
+                                {
+                                    "type": "text_input",
+                                    "id": "classic-update-code",
+                                    "label": "Classic ME3Tweaks UpdateCode",
+                                    "placeholder": "Numeric UpdateCode from the older ModDesc"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "classic-update-check",
+                                    "label": "Check legacy incremental update",
+                                    "action": {
+                                        "method": "mass_effect.update.classic.check",
+                                        "params": {
+                                            "path": {"$input": "legacy-lmp-path"},
+                                            "classic_update_code": {"$input": "classic-update-code"}
+                                        }
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "classic-update-check-result",
+                                    "key": "classic-update-check"
+                                },
+                                {
+                                    "type": "data_list",
+                                    "id": "classic-update-file-plan",
+                                    "key": "classic-update-check",
+                                    "collection": "files",
+                                    "primary_field": "path",
+                                    "secondary_fields": ["state", "expected_size"]
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "classic-update-apply",
+                                    "label": "Apply reviewed legacy update",
+                                    "action": {
+                                        "method": "mass_effect.update.classic.apply",
+                                        "params": {"path": {"$input": "legacy-lmp-path"}}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "classic-update-apply-result",
+                                    "key": "classic-update-apply"
+                                }
+                            ]
+                        },
+                        {
+                            "type": "dialog",
+                            "id": "nexus-recovery-dialog",
+                            "label": "Nexus recovery and file history",
+                            "children": [
+                                {
+                                    "type": "text",
+                                    "id": "nexus-recovery-help",
+                                    "text": "This is a manual recovery/reference route, not the official binary Delta updater. Core uses your connected Nexus account to retrieve published file metadata. Ferrum follows only author-declared old-file to new-file links and never treats a downloaded archive as a binary patch automatically."
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "fetch-nexus-lmp-files",
+                                    "label": "Fetch Project Milan files from Nexus",
+                                    "action": {"method": "mass_effect.nexus.lmp_files", "params": {}}
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "fetch-nexus-lmp-files-result",
+                                    "key": "fetch-nexus-lmp-files"
+                                },
+                                {
+                                    "type": "data_list",
+                                    "id": "nexus-lmp-files",
+                                    "key": "fetch-nexus-lmp-files",
+                                    "collection": "nexus_files",
+                                    "primary_field": "name",
+                                    "secondary_fields": ["version", "category_name", "file_id"],
+                                    "row_action": {
+                                        "method": "mass_effect.nexus.file.download",
+                                        "params": {
+                                            "game_domain": "masseffectlegendaryedition",
+                                            "mod_id": 2009,
+                                            "file_id": {"$item": "file_id"},
+                                            "file_name": {"$item": "file_name"},
+                                            "expected_size": {"$item": "size_in_bytes"},
+                                            "nxm_link": {"$input": "nxm-link"}
+                                        }
+                                    },
+                                    "row_action_label": "Download archive with Ferrum"
+                                },
+                                {
+                                    "type": "data_list",
+                                    "id": "nexus-lmp-file-updates",
+                                    "key": "fetch-nexus-lmp-files",
+                                    "collection": "nexus_file_updates",
+                                    "primary_field": "new_file_name",
+                                    "secondary_fields": ["old_file_name", "new_file_id"]
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "inspect-installed-version",
+                                    "label": "Detect installed LMP version",
+                                    "action": {
+                                        "method": "mass_effect.update.inspect",
+                                        "params": {"path": {"$input": "update-path"}}
+                                    }
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "check-updates",
+                                    "label": "Check Nexus update history",
+                                    "action": {
+                                        "method": "mass_effect.update.chain.check",
+                                        "params": {"path": {"$input": "update-path"}}
+                                    }
+                                },
+                                {
+                                    "type": "text_input",
+                                    "id": "nxm-link",
+                                    "label": "Nexus Download with Manager link (optional)",
+                                    "placeholder": "Paste the complete nxm:// link for a selected file",
+                                    "secret": true
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "inspect-version-result",
+                                    "key": "inspect-installed-version"
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "ordered-updates-result",
+                                    "key": "check-updates"
+                                },
+                                {
+                                    "type": "data_list",
+                                    "id": "lmp-update-steps",
+                                    "key": "check-updates",
+                                    "collection": "steps",
+                                    "primary_field": "version",
+                                    "secondary_fields": ["name", "file_id", "category_name"],
+                                    "row_action": {
+                                        "method": "mass_effect.nexus.file.download",
+                                        "params": {
+                                            "game_domain": "masseffectlegendaryedition",
+                                            "mod_id": 2009,
+                                            "file_id": {"$item": "file_id"},
+                                            "file_name": {"$item": "file_name"},
+                                            "expected_size": {"$item": "size_in_bytes"},
+                                            "nxm_link": {"$input": "nxm-link"}
+                                        }
+                                    },
+                                    "row_action_label": "Download archive with Ferrum"
+                                }
+                            ]
+                        },
+                        {
+                            "type": "dialog",
+                            "id": "me3tweaks-manager-dialog",
+                            "label": "ME3Tweaks Manager fallback",
+                            "children": [
+                                {
+                                    "type": "text",
+                                    "id": "me3tweaks-manager-help",
+                                    "text": "Optional last resort only. ME3Tweaks Manager is a Windows application running through Steam Proton. Ferrum's native installer and official LMP Delta updater do not require it."
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "install-me3tweaks-manager",
+                                    "label": "Download and install ME3Tweaks Manager",
+                                    "action": {"method": "mass_effect.me3tweaks.manager.install", "params": {}}
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "install-me3tweaks-manager-result",
+                                    "key": "install-me3tweaks-manager"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "reopen-me3tweaks-manager",
+                                    "label": "Find and open installed Manager",
+                                    "action": {"method": "mass_effect.me3tweaks.manager.reopen", "params": {}}
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "reopen-me3tweaks-manager-result",
+                                    "key": "reopen-me3tweaks-manager"
+                                }
+                            ]
+                        },
+                        {
+                            "type": "dialog",
+                            "id": "lmp-package-tools-dialog",
+                            "label": "Inspect or import LMP package",
+                            "children": [
+                                {
+                                    "type": "text",
+                                    "id": "lmp-package-tools-help",
+                                    "text": "These are diagnostic and library actions. Importing an archive stores an immutable copy in Ferrum's module data; it does not install or apply the package."
+                                },
+                                {
+                                    "type": "file_picker",
+                                    "id": "diagnostic-lmp-archive",
+                                    "label": "Package archive",
+                                    "placeholder": "Select the LMP .7z or .zip archive"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "inspect-lmp-package",
+                                    "label": "Inspect archive contents",
+                                    "action": {
+                                        "method": "mass_effect.lmp.package.inspect",
+                                        "params": {"path": {"$input": "diagnostic-lmp-archive"}}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "inspect-lmp-package-result",
+                                    "key": "inspect-lmp-package"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "import-lmp-package",
+                                    "label": "Import archive into Ferrum",
+                                    "action": {
+                                        "method": "mass_effect.lmp.package.import",
+                                        "params": {"path": {"$input": "diagnostic-lmp-archive"}}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "import-lmp-package-result",
+                                    "key": "import-lmp-package"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "plan-lmp-mod",
+                                    "label": "Preview Project Milan file mapping",
+                                    "action": {
+                                        "method": "mass_effect.lmp.package.plan_mod",
+                                        "params": {"path": {"$input": "diagnostic-lmp-archive"}}
+                                    }
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "plan-lmp-mod-result",
+                                    "key": "plan-lmp-mod"
+                                },
+                                {
+                                    "type": "action",
+                                    "id": "list-lmp-packages",
+                                    "label": "Show imported LMP packages",
+                                    "action": {"method": "mass_effect.lmp.package.list", "params": {}}
+                                },
+                                {
+                                    "type": "status",
+                                    "id": "list-lmp-packages-result",
+                                    "key": "list-lmp-packages"
+                                }
+                            ]
+                        }
                     ]
-                },
-                {
-                    "id": "milan-launcher-updates",
-                    "title": "Milan Launcher Updates",
-                    "nodes": [
-                        {"type":"group","id":"milan-launcher-update-workflow","label":"Milan Launcher support updates","children":[
-                            {"type":"text","id":"milan-launcher-update-intro","text":"Check and update the Project Milan integration installed in the separate Legendary Edition Launcher directory. This checks the official Milan Launcher ASI, Bink proxy/original files and VC145 runtime independently of the LMP game and MilanHost. Unrelated ASI plugins are preserved. Select the Launcher folder manually only when automatic sibling discovery cannot find the correct directory."},
-                            {"type":"group","id":"milan-launcher-auto-update-group","label":"Automatic discovery from LMP installation","children":[
-                                {"type":"action","id":"check-milan-launcher-updates-auto","label":"Check Milan Launcher support automatically","action":{"method":"mass_effect.milanlauncher.update.check","params":{}}},
-                                {"type":"status","id":"milan-launcher-auto-check-result","key":"check-milan-launcher-updates-auto"},
-                                {"type":"action","id":"apply-milan-launcher-update-auto","label":"Install or repair Milan Launcher support","action":{"method":"mass_effect.milanlauncher.update.apply","params":{}}},
-                                {"type":"status","id":"milan-launcher-auto-apply-result","key":"apply-milan-launcher-update-auto"}
-                            ]},
-                            {"type":"group","id":"milan-launcher-manual-update-group","label":"Manual Launcher folder fallback","children":[
-                                {"type":"folder_picker","id":"milan-launcher-path","label":"Legendary Edition Launcher directory","placeholder":"Select the folder containing MassEffectLauncher.exe and Content/"},
-                                {"type":"action","id":"check-milan-launcher-updates-manual","label":"Check selected Launcher directory","action":{"method":"mass_effect.milanlauncher.update.check","params":{"launcher_path":{"$input":"milan-launcher-path"}}}},
-                                {"type":"status","id":"milan-launcher-manual-check-result","key":"check-milan-launcher-updates-manual"},
-                                {"type":"action","id":"apply-milan-launcher-update-manual","label":"Install or repair selected Launcher support","action":{"method":"mass_effect.milanlauncher.update.apply","params":{"launcher_path":{"$input":"milan-launcher-path"}}}},
-                                {"type":"status","id":"milan-launcher-manual-apply-result","key":"apply-milan-launcher-update-manual"}
-                            ]}
-                        ]}
-                    ]
-                },
-                {
-                    "id": "milanhost-updates",
-                    "title": "MilanHost Updates",
-                    "nodes": [
-                        {"type":"group","id":"milanhost-update-workflow","label":"MilanHost updates","children":[
-                            {"type":"text","id":"milanhost-update-intro","text":"MilanHost has its own independent update cycle. Automatic discovery is used when one LMP installation is available. Use the manual folder picker when automatic discovery cannot resolve a unique installation. This does not update LMP or change other ASI plugins."},
-                            {"type":"group","id":"milanhost-auto-update-group","label":"Automatic update","children":[
-                                {"type":"action","id":"check-milanhost-updates-auto","label":"Check MilanHost updates automatically","action":{"method":"mass_effect.milanhost.update.check","params":{"path":{"$input":"milanhost-game-path"}}}},
-                                {"type":"action","id":"apply-milanhost-update-auto","label":"Install latest MilanHost automatically","action":{"method":"mass_effect.milanhost.update.apply","params":{"path":{"$input":"milanhost-game-path"}}}},
-                                {"type":"status","id":"milanhost-auto-check-result","key":"check-milanhost-updates-auto"},
-                                {"type":"status","id":"milanhost-auto-apply-result","key":"apply-milanhost-update-auto"}
-                            ]},
-                            {"type":"group","id":"milanhost-manual-update-group","label":"Manual installation fallback","children":[
-                                {"type":"folder_picker","id":"milanhost-game-path","label":"Manual LMP game directory fallback","placeholder":"Select the LMP root containing Binaries/Win64/ASI"},
-                                {"type":"action","id":"check-milanhost-updates-manual","label":"Check selected installation for MilanHost updates","action":{"method":"mass_effect.milanhost.update.check","params":{"path":{"$input":"milanhost-game-path"}}}},
-                                {"type":"action","id":"apply-milanhost-update-manual","label":"Install latest MilanHost in selected installation","action":{"method":"mass_effect.milanhost.update.apply","params":{"path":{"$input":"milanhost-game-path"}}}},
-                                {"type":"status","id":"milanhost-manual-check-result","key":"check-milanhost-updates-manual"},
-                                {"type":"status","id":"milanhost-manual-apply-result","key":"apply-milanhost-update-manual"}
-                            ]}
-                        ]}
-                    ]
-                },
-                {
-                    "id": "me3tweaks-manager",
-                    "title": "ME3Tweaks Manager (Fallback)",
-                    "nodes": [
-                        {"type":"group","id":"me3tweaks-manager-fallback","label":"Optional Proton compatibility fallback","children":[
-                            {"type":"text","id":"me3tweaks-manager-intro","text":"Ferrum's native LMP installer and official Delta v2 updater are the preferred route. Use ME3Tweaks Manager only as a last resort when Ferrum cannot apply an available update. The upstream Manager is Windows-only; Ferrum downloads the latest verified 10.0.2-or-newer installer and opens it through Steam's selected Proton tool. Run the extractor once. Ferrum automatically searches the Mass Effect Steam Proton prefix for Documents/ME3TweaksModManager/ME3TweaksModManager.exe and remembers the discovered path. Use Find and open installed ME3Tweaks Manager on later visits to reopen it and run its own updater without reinstalling. This fallback is not required for fresh Ferrum LMP installs or native Delta updates."},
-                            {"type":"action","id":"install-me3tweaks-manager","label":"Install or download ME3Tweaks Manager","action":{"method":"mass_effect.me3tweaks.manager.install","params":{}}},
-                            {"type":"status","id":"install-me3tweaks-manager-result","key":"install-me3tweaks-manager"},
-                            {"type":"action","id":"reopen-me3tweaks-manager","label":"Find and open installed ME3Tweaks Manager","action":{"method":"mass_effect.me3tweaks.manager.reopen","params":{}}},
-                            {"type":"status","id":"reopen-me3tweaks-manager-result","key":"reopen-me3tweaks-manager"}
-                        ]}
-                    ]
-                },
+                }
             ]
         })),
         "mass_effect.lmp.package.inspect" => {
@@ -1004,132 +1646,118 @@ mod tests {
             .expect("successful UI response must include data");
         assert_eq!(contribution["schema_version"], 1);
         assert_eq!(contribution["module_id"], MODULE_ID);
-        assert!(contribution["screens"].as_array().is_some_and(|screens| !screens.is_empty()));
-        let nodes = contribution["screens"][0]["nodes"][0]["children"].as_array().unwrap();
-        assert_eq!(contribution["screens"][0]["nodes"][0]["type"], "group");
-        let game_nodes = nodes.iter()
-            .find(|node| node["id"] == "game-discovery-group")
-            .and_then(|node| node["children"].as_array())
-            .expect("game discovery group must contain its workflow");
-        let lmp_nodes = nodes.iter()
-            .find(|node| node["id"] == "lmp-discovery-group")
-            .and_then(|node| node["children"].as_array())
-            .expect("LMP discovery group must contain its workflow");
-        assert!(game_nodes.iter().any(|node| node["id"] == "discover-steam"
-            && node["action"]["method"] == "mass_effect.install.discover_steam"));
-        assert!(lmp_nodes.iter().any(|node| node["id"] == "discover-lmp"
-            && node["action"]["method"] == "mass_effect.lmp.discover"));
-        assert!(lmp_nodes.iter().any(|node| node["type"] == "folder_picker" && node["id"] == "lmp-path"));
-        assert!(lmp_nodes.iter().any(|node| node["id"] == "inspect-lmp"
-            && node["action"]["method"] == "mass_effect.lmp.inspect"
-            && node["action"]["params"]["path"]["$input"] == "lmp-path"));
-        let update_nodes = contribution["screens"][2]["nodes"][0]["children"].as_array().unwrap();
-        assert!(update_nodes.iter().any(|node| node["type"] == "folder_picker"
-            && node["id"] == "update-path"));
-        let delta_position = update_nodes.iter().position(|node| node["id"] == "official-lmp-delta-workflow")
-            .expect("official Delta updater must be present");
-        let legacy_position = update_nodes.iter().position(|node| node["id"] == "classic-lmp-legacy-workflow")
-            .expect("legacy classic updater must remain available");
-        assert!(delta_position < legacy_position, "official Delta must appear before the classic updater");
-        let legacy_nodes = update_nodes.iter()
-            .find(|node| node["id"] == "classic-lmp-legacy-workflow")
-            .and_then(|node| node["children"].as_array())
-            .expect("classic updater must be nested under the legacy fallback");
-        assert!(legacy_nodes.iter().any(|node| node["type"] == "text_input"
-            && node["id"] == "classic-update-code"));
-        let delta_nodes = update_nodes.iter()
-            .find(|node| node["id"] == "official-lmp-delta-workflow")
-            .and_then(|node| node["children"].as_array())
-            .expect("official LMP Delta workflow must contain its actions");
-        assert!(delta_nodes.iter().any(|node| node["id"] == "delta-installed-version"
-            && node["type"] == "text_input"));
-        assert!(delta_nodes.iter().any(|node| node["id"] == "check-official-lmp-delta"
-            && node["action"]["method"] == "mass_effect.lmp.update.delta.check"
-            && node["action"]["params"]["installed_version"]["$input"] == "delta-installed-version"));
-        assert!(delta_nodes.iter().any(|node| node["id"] == "apply-official-lmp-delta"
-            && node["action"]["method"] == "mass_effect.lmp.update.delta.apply"));
-        let full_package_nodes = update_nodes.iter()
-            .find(|node| node["id"] == "full-package-lmp-update-workflow")
-            .and_then(|node| node["children"].as_array())
-            .expect("full-package LMP update workflow must contain its actions");
-        assert!(full_package_nodes.iter().any(|node| node["id"] == "preflight-full-lmp-update"
-            && node["action"]["method"] == "mass_effect.lmp.update.full.preflight"));
-        assert!(full_package_nodes.iter().any(|node| node["id"] == "apply-full-lmp-update"
-            && node["action"]["method"] == "mass_effect.lmp.update.full.apply"));
-        assert!(legacy_nodes.iter().any(|node| node["id"] == "classic-update-check"
-            && node["action"]["method"] == "mass_effect.update.classic.check"
-            && node["action"]["params"]["path"]["$input"] == "update-path"
-            && node["action"]["params"]["classic_update_code"]["$input"] == "classic-update-code"));
-        assert!(legacy_nodes.iter().any(|node| node["id"] == "classic-update-apply"
-            && node["action"]["method"] == "mass_effect.update.classic.apply"
-            && node["action"]["params"]["path"]["$input"] == "update-path"));
-        assert!(legacy_nodes.iter().any(|node| node["type"] == "status"
-            && node["id"] == "classic-update-check-result" && node["key"] == "classic-update-check"));
-        assert!(legacy_nodes.iter().any(|node| node["type"] == "status"
-            && node["id"] == "classic-update-apply-result" && node["key"] == "classic-update-apply"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "inspect-installed-version"
-            && node["action"]["method"] == "mass_effect.update.inspect"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "check-updates"
-            && node["action"]["method"] == "mass_effect.update.chain.check"
-            && node["action"]["params"]["path"]["$input"] == "update-path"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "fetch-nexus-lmp-files"
-            && node["action"]["method"] == "mass_effect.nexus.lmp_files"));
-        assert!(update_nodes.iter().any(|node| node["id"] == "nexus-lmp-files"
-            && node["row_action"]["method"] == "mass_effect.nexus.file.download"
-            && node["row_action"]["params"]["mod_id"] == 2009
-            && node["row_action"]["params"]["file_id"]["$item"] == "file_id"
-            && node["row_action"]["params"]["file_name"]["$item"] == "file_name"
-            && node["row_action"]["params"]["expected_size"]["$item"] == "size_in_bytes"));
-        assert!(!update_nodes.iter().any(|node| node["id"] == "lmp-update-steps"
-            && node["row_action"]["method"] == "core.nexus.file.download"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "data_list"
-            && node["id"] == "nexus-lmp-files"
-            && node["key"] == "fetch-nexus-lmp-files"
-            && node["collection"] == "nexus_files"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "data_list"
-            && node["id"] == "nexus-lmp-file-updates"
-            && node["key"] == "fetch-nexus-lmp-files"
-            && node["collection"] == "nexus_file_updates"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "status"
-            && node["id"] == "ordered-updates-result" && node["key"] == "check-updates"));
-        assert!(!update_nodes.iter().any(|node| node["type"] == "text_input"
-            && node["id"] == "nexus-api-key"));
-        assert!(update_nodes.iter().any(|node| node["type"] == "text_input"
-            && node["id"] == "nxm-link" && node["secret"] == true));
-        assert!(update_nodes.iter().any(|node| node["type"] == "data_list"
-            && node["id"] == "lmp-update-steps"
-            && node["key"] == "check-updates"
-            && node["collection"] == "steps"
-            && node["secondary_fields"][2] == "category_name"
-            && node["row_action"]["method"] == "mass_effect.nexus.file.download"
-            && node["row_action"]["params"]["file_id"]["$item"] == "file_id"
-            && node["row_action"]["params"]["file_name"]["$item"] == "file_name"
-            && node["row_action"]["params"]["expected_size"]["$item"] == "size_in_bytes"));
-        let install_nodes = contribution["screens"][1]["nodes"][0]["children"].as_array().unwrap();
-        assert_eq!(contribution["screens"][1]["nodes"][0]["type"], "group");
-        assert!(install_nodes.iter().any(|node| node["type"] == "file_picker" && node["id"] == "lmp-archive"));
-        assert!(install_nodes.iter().any(|node| node["id"] == "preflight-lmp-install"
-            && node["action"]["method"] == "mass_effect.lmp.install.preflight"));
-        assert!(install_nodes.iter().any(|node| node["id"] == "execute-lmp-install"
-            && node["action"]["method"] == "mass_effect.lmp.install.execute"
-            && node["action"]["params"]["archive_path"]["$input"] == "lmp-archive"
-            && node["action"]["params"]["game_root"]["$input"] == "lmp-game-root"
-            && node["action"]["params"]["target_root"]["$input"] == "lmp-target-root"));
-        assert!(install_nodes.iter().any(|node| node["type"] == "status"
-            && node["id"] == "lmp-preflight-result" && node["key"] == "preflight-lmp-install"));
-        assert!(install_nodes.iter().any(|node| node["type"] == "status"
-            && node["id"] == "lmp-install-result" && node["key"] == "execute-lmp-install"));
-        assert!(install_nodes.iter().any(|node| node["id"] == "inspect-lmp-package"
-            && node["action"]["method"] == "mass_effect.lmp.package.inspect"));
-        assert!(install_nodes.iter().any(|node| node["id"] == "import-lmp-package"
-            && node["action"]["method"] == "mass_effect.lmp.package.import"));
-        assert!(install_nodes.iter().any(|node| node["id"] == "list-lmp-packages"
-            && node["action"]["method"] == "mass_effect.lmp.package.list"));
-        let manager_nodes = contribution["screens"][5]["nodes"][0]["children"].as_array().unwrap();
-        assert!(manager_nodes.iter().any(|node| node["id"] == "install-me3tweaks-manager"
-            && node["action"]["method"] == "mass_effect.me3tweaks.manager.install"));
-        assert!(manager_nodes.iter().any(|node| node["id"] == "reopen-me3tweaks-manager"
-            && node["action"]["method"] == "mass_effect.me3tweaks.manager.reopen"));
-        assert!(!manager_nodes.iter().any(|node| node["type"] == "file_picker"));
+
+        let screens = contribution["screens"].as_array()
+            .expect("UI contribution must include screens");
+        let titles: Vec<&str> = screens.iter()
+            .filter_map(|screen| screen["title"].as_str())
+            .collect();
+        assert_eq!(titles, ["Overview", "Maintenance", "Advanced"]);
+
+        fn find_node<'a>(value: &'a Value, wanted: &str) -> Option<&'a Value> {
+            if value.get("id").and_then(Value::as_str) == Some(wanted) {
+                return Some(value);
+            }
+            match value {
+                Value::Array(items) => items.iter().find_map(|item| find_node(item, wanted)),
+                Value::Object(object) => object.values().find_map(|item| find_node(item, wanted)),
+                _ => None,
+            }
+        }
+        fn node<'a>(contribution: &'a Value, id: &str) -> &'a Value {
+            find_node(contribution, id)
+                .unwrap_or_else(|| panic!("UI node {id} must exist"))
+        }
+        fn dialog(contribution: &Value, id: &str) {
+            assert_eq!(node(contribution, id)["type"], "dialog", "{id} must open a dialog");
+        }
+        fn action(contribution: &Value, id: &str, method: &str) {
+            assert_eq!(node(contribution, id)["type"], "action");
+            assert_eq!(node(contribution, id)["action"]["method"], method);
+        }
+
+        // Normal installation and update paths are immediately discoverable
+        // from Overview and open compact, task-specific dialogs.
+        action(&contribution, "overview-detect-game", "mass_effect.install.discover_steam");
+        action(&contribution, "overview-detect-lmp", "mass_effect.lmp.discover");
+        dialog(&contribution, "fresh-lmp-install-dialog");
+        assert_eq!(node(&contribution, "fresh-lmp-install-dialog")["label"], "Install LMP");
+        assert_eq!(node(&contribution, "lmp-archive")["type"], "file_picker");
+        action(&contribution, "preflight-lmp-install", "mass_effect.lmp.install.preflight");
+        action(&contribution, "execute-lmp-install", "mass_effect.lmp.install.execute");
+        assert_eq!(
+            node(&contribution, "execute-lmp-install")["action"]["params"]["target_root"]["$input"],
+            "lmp-target-root"
+        );
+        assert_eq!(node(&contribution, "lmp-preflight-result")["key"], "preflight-lmp-install");
+        assert_eq!(node(&contribution, "lmp-install-result")["key"], "execute-lmp-install");
+
+        dialog(&contribution, "official-lmp-update-dialog");
+        action(&contribution, "detect-lmp-delta-version", "mass_effect.update.inspect");
+        action(&contribution, "check-official-lmp-delta", "mass_effect.lmp.update.delta.check");
+        action(&contribution, "apply-official-lmp-delta", "mass_effect.lmp.update.delta.apply");
+        assert_eq!(
+            node(&contribution, "check-official-lmp-delta")["action"]["params"]["installed_version"]["$input"],
+            "delta-installed-version"
+        );
+        assert_eq!(node(&contribution, "delta-installed-version")["value_from"], "detect-lmp-delta-version");
+        assert_eq!(node(&contribution, "delta-installed-version")["value_path"], "/installed_version");
+        assert_eq!(node(&contribution, "official-lmp-delta-details")["collection"], "updates");
+
+        // Component maintenance is separate from the LMP game update.
+        dialog(&contribution, "milanhost-update-dialog");
+        action(&contribution, "check-milanhost-updates", "mass_effect.milanhost.update.check");
+        action(&contribution, "apply-milanhost-update", "mass_effect.milanhost.update.apply");
+        dialog(&contribution, "milan-launcher-update-dialog");
+        action(&contribution, "check-milan-launcher-updates", "mass_effect.milanlauncher.update.check");
+        action(&contribution, "apply-milan-launcher-update", "mass_effect.milanlauncher.update.apply");
+
+        // Specialist recovery/diagnostic workflows remain available in Advanced.
+        dialog(&contribution, "full-package-recovery-dialog");
+        action(&contribution, "preflight-full-lmp-update", "mass_effect.lmp.update.full.preflight");
+        action(&contribution, "apply-full-lmp-update", "mass_effect.lmp.update.full.apply");
+        dialog(&contribution, "legacy-updater-dialog");
+        action(&contribution, "classic-update-check", "mass_effect.update.classic.check");
+        action(&contribution, "classic-update-apply", "mass_effect.update.classic.apply");
+        assert_eq!(
+            node(&contribution, "classic-update-check")["action"]["params"]["classic_update_code"]["$input"],
+            "classic-update-code"
+        );
+        dialog(&contribution, "nexus-recovery-dialog");
+        action(&contribution, "fetch-nexus-lmp-files", "mass_effect.nexus.lmp_files");
+        assert_eq!(node(&contribution, "nexus-lmp-files")["collection"], "nexus_files");
+        assert_eq!(
+            node(&contribution, "nexus-lmp-files")["row_action"]["method"],
+            "mass_effect.nexus.file.download"
+        );
+        assert_eq!(node(&contribution, "nxm-link")["secret"], true);
+
+        dialog(&contribution, "me3tweaks-manager-dialog");
+        action(&contribution, "install-me3tweaks-manager", "mass_effect.me3tweaks.manager.install");
+        action(&contribution, "reopen-me3tweaks-manager", "mass_effect.me3tweaks.manager.reopen");
+        dialog(&contribution, "lmp-package-tools-dialog");
+        action(&contribution, "inspect-lmp-package", "mass_effect.lmp.package.inspect");
+        action(&contribution, "import-lmp-package", "mass_effect.lmp.package.import");
+        action(&contribution, "plan-lmp-mod", "mass_effect.lmp.package.plan_mod");
+        action(&contribution, "list-lmp-packages", "mass_effect.lmp.package.list");
+
+        // The schema must not expose duplicate IDs, since host state is keyed
+        // by module and element ID across the complete contribution.
+        fn collect_ids(value: &Value, ids: &mut Vec<String>) {
+            match value {
+                Value::Array(items) => items.iter().for_each(|item| collect_ids(item, ids)),
+                Value::Object(object) => {
+                    if let Some(id) = object.get("id").and_then(Value::as_str) {
+                        ids.push(id.to_owned());
+                    }
+                    object.values().for_each(|item| collect_ids(item, ids));
+                }
+                _ => {}
+            }
+        }
+        let mut ids = Vec::new();
+        collect_ids(&contribution, &mut ids);
+        let unique: std::collections::HashSet<_> = ids.iter().collect();
+        assert_eq!(ids.len(), unique.len(), "UI element IDs must be unique");
     }
 }
