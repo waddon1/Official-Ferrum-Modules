@@ -1711,7 +1711,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         };
 
         let mut outcome = outcome;
-        if let (Outcome::Success(Value::Object(result)), Some(list)) = (&mut outcome, ui::refreshed_by(&request.method)) {
+        if let (Outcome::Success(Value::Object(result)), Some(list)) = (&mut outcome, ui::refreshed_by(&request.method, &request.params)) {
             result.insert("ui_refresh".into(), json!([list]));
         }
 
