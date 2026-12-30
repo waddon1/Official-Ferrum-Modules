@@ -205,7 +205,7 @@ pub fn describe(module_id: &str, featured_nodes: Vec<Value>) -> Value {
 }
 
 /// Lists to reload after a method changes what they show.
-pub fn refreshed_by(method: &str) -> Option<&'static str> {
+pub fn refreshed_by(method: &str, params: &Value) -> Option<&'static str> {
     match method {
         "minecraft.instances.install.modrinth" | "minecraft.instances.install.curseforge"
         | "minecraft.instances.install.vanilla" | "minecraft.instances.install.mrpack"
@@ -213,7 +213,12 @@ pub fn refreshed_by(method: &str) -> Option<&'static str> {
         | "minecraft.instances.native.rename" | "minecraft.instances.native.duplicate"
         | "minecraft.instances.native.delete" => Some("native-instance-list"),
         "minecraft.instances.native.content.install" | "minecraft.instances.native.content.remove"
-        | "minecraft.instances.native.content.toggle" => Some("native-content-list-mods"),
+        | "minecraft.instances.native.content.toggle" => match params.get("content_type").and_then(Value::as_str) {
+            Some("mods") => Some("native-content-list-mods"),
+            Some("resourcepacks") => Some("native-content-list-resourcepacks"),
+            Some("shaderpacks") => Some("native-content-list-shaderpacks"),
+            _ => None,
+        },
         "minecraft.instances.native.content.update" => Some("native-content-check-updates"),
         "minecraft.instances.native.content.pin" => Some("native-content-list-mods"),
         "minecraft.instances.native.settings.update" => Some("native-instance-list"),
@@ -291,8 +296,8 @@ mod tests {
             assert!(browse_text.contains(method), "browse screen must expose {method}");
             assert!(permitted.contains(method), "missing module permission for {method}");
         }
-        assert_eq!(refreshed_by("minecraft.instances.install.mrpack"), Some("native-instance-list"));
-        assert_eq!(refreshed_by("minecraft.instances.install.curseforge_archive"), Some("native-instance-list"));
+        assert_eq!(refreshed_by("minecraft.instances.install.mrpack", &json!({})), Some("native-instance-list"));
+        assert_eq!(refreshed_by("minecraft.instances.install.curseforge_archive", &json!({})), Some("native-instance-list"));
 
         let mut ids = HashSet::new();
         for node in &nodes {
@@ -308,12 +313,33 @@ mod tests {
                     "refresh_action has no matching button");
             }
         }
-        assert_eq!(refreshed_by("minecraft.instances.native.content.install"),
+        assert_eq!(refreshed_by("minecraft.instances.native.content.install", &json!({"content_type":"mods"})),
             Some("native-content-list-mods"));
-        assert_eq!(refreshed_by("minecraft.instances.native.content.remove"),
+        assert_eq!(refreshed_by("minecraft.instances.native.content.remove", &json!({"content_type":"mods"})),
             Some("native-content-list-mods"));
-        assert_eq!(refreshed_by("minecraft.instances.native.content.toggle"),
+        assert_eq!(refreshed_by("minecraft.instances.native.content.toggle", &json!({"content_type":"mods"})),
             Some("native-content-list-mods"));
+        for (content_type, expected) in [
+            ("mods", "native-content-list-mods"),
+            ("resourcepacks", "native-content-list-resourcepacks"),
+            ("shaderpacks", "native-content-list-shaderpacks"),
+        ] {
+            for method in [
+                "minecraft.instances.native.content.install",
+                "minecraft.instances.native.content.remove",
+                "minecraft.instances.native.content.toggle",
+            ] {
+                assert_eq!(
+                    refreshed_by(method, &json!({"content_type": content_type})),
+                    Some(expected),
+                    "{method} must refresh the {content_type} list"
+                );
+            }
+        }
+        assert_eq!(
+            refreshed_by("minecraft.instances.native.content.install", &json!({"content_type":"unknown"})),
+            None
+        );
     }
 
     #[test]
@@ -377,10 +403,10 @@ mod tests {
         ] {
             assert!(permitted.contains(method), "missing permission declaration for {method}");
         }
-        assert_eq!(refreshed_by("minecraft.instances.install.modrinth"), Some("native-instance-list"));
-        assert_eq!(refreshed_by("minecraft.instances.install.curseforge"), Some("native-instance-list"));
-        assert_eq!(refreshed_by("minecraft.instances.install.vanilla"), Some("native-instance-list"));
-        assert_eq!(refreshed_by("minecraft.instances.native.modpack.update.apply"), Some("native-instance-list"));
+        assert_eq!(refreshed_by("minecraft.instances.install.modrinth", &json!({})), Some("native-instance-list"));
+        assert_eq!(refreshed_by("minecraft.instances.install.curseforge", &json!({})), Some("native-instance-list"));
+        assert_eq!(refreshed_by("minecraft.instances.install.vanilla", &json!({})), Some("native-instance-list"));
+        assert_eq!(refreshed_by("minecraft.instances.native.modpack.update.apply", &json!({})), Some("native-instance-list"));
     }
 
     #[test]
