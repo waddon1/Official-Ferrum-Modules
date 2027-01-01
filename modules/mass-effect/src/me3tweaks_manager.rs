@@ -305,11 +305,44 @@ fn launch_with_proton(path: &Path, version: Option<String>) -> Result<ManagerLau
 }
 
 pub fn download_and_launch_installer() -> Result<ManagerLaunchResult, String> {
-    let (tag, url, size, digest) = latest_installer()?;
-    let installer = download_installer(&tag, &url, size, &digest)?;
-    launch_with_proton(&installer, Some(tag))
-}
+    // The upstream bootstrap is shipped with the module so setup is available
+    // without downloading an executable shell script at runtime. The bootstrap
+    // itself retains its upstream component/update behaviour.
+    const BOOTSTRAP: &str = include_str!("../data/M3Bootstrap.sh");
+    const EXPECTED_VERSION: &str = "M3_BOOTSTRAP_VERSION=2.0.0";
 
+    let selection = ferrum_mass_effect_module::proton::discover_steam_proton()?;
+    if !BOOTSTRAP.starts_with("#!/usr/bin/env bash") || !BOOTSTRAP.contains(EXPECTED_VERSION) {
+        return Err("Bundled ME3Tweaks bootstrap failed its version/header check".into());
+    }
+
+    let root = cache_root()?;
+    let script_path = root.join("M3Bootstrap.sh");
+    let temporary = root.join(".M3Bootstrap.sh.part");
+    fs::write(&temporary, BOOTSTRAP.as_bytes())
+        .map_err(|e| format!("cannot stage bundled ME3Tweaks bootstrap: {e}"))?;
+    fs::rename(&temporary, &script_path)
+        .map_err(|e| format!("cannot publish bundled ME3Tweaks bootstrap: {e}"))?;
+
+    // The bootstrap's parser accepts --app-ids followed by one or more IDs.
+    // Restrict it to MELE so unrelated Mass Effect prefixes are not touched.
+    let child = Command::new("bash")
+        .arg(&script_path)
+        .arg("--app-ids").arg(ferrum_mass_effect_module::proton::LMP_GAME_APP_ID)
+        .arg("--steam-path").arg(&selection.steam_root)
+        .spawn()
+        .map_err(|e| format!("could not start ME3Tweaks bootstrap: {e}"))?;
+
+    Ok(ManagerLaunchResult {
+        status: "bootstrap_started".into(),
+        version: Some("2.0.0".into()),
+        executable: script_path.display().to_string(),
+        process_id: child.id(),
+        proton_tool: selection.tool_name,
+        selection_source: selection.selection_source,
+        explanation: "Bundled ME3Tweaks Linux bootstrap started for Mass Effect Legendary Edition only. It may shut down and restart Steam, installs/configures ME3Tweaks in the detected MELE Proton prefix, and sets the Steam launch integration and proton_11 compatibility mapping. Wait for it to finish before launching the game.".into(),
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -66,13 +66,15 @@ Ferrum now uses the user's connected Nexus account to retrieve the live LMP file
 This Nexus view is a **manual recovery/reference path**, not the official ME3Tweaks LMP Delta v2 updater. The live update plan follows only Nexus's author-declared file relationships and explicitly does not assume that a ZIP/7z archive is a binary delta. Archives are downloaded only after a user action and are not automatically extracted, applied or installed by this Nexus path. Free-account downloads may require the short-lived `key` and `expires` values from the website's Download with Manager flow; Ferrum does not fabricate those tokens. Until Nexus grants written permission for metadata republication, leave the synchronisation script unused and rely on the manually confirmed file references.
 
 
-## ME3Tweaks Manager fallback (optional, last resort)
+## ME3Tweaks Manager (primary LMP workflow)
 
-Ferrum's native fresh installer, official LMP Delta v2 updater and independent MilanHost updater are the normal workflows. They do not require ME3Tweaks Mod Manager.
+The module ships the upstream ME3Tweaks Linux bootstrap v2.0.0 in `data/M3Bootstrap.sh`; installation does not require Ferrum to fetch and execute a mutable shell script first. The **Install ME3Tweaks** action runs the bundled script, restricted to Steam AppID `1328670` (Mass Effect Legendary Edition). The bootstrap discovers Steam libraries, locates the matching Proton prefix, installs/configures ME3Tweaks Mod Manager, and adds Steam launch integration so opening MELE starts the Manager. It may shut down and restart Steam. It also configures the `proton_11` compatibility mapping. The bootstrap's own Python component and bootstrap self-update checks remain upstream-managed.
 
-For compatibility recovery only, the module can retrieve the latest GitHub-published ME3Tweaks Mod Manager extractor at version 10.0.2 or newer, verify its published SHA-256 digest, and launch it through the Proton tool Steam selected for Mass Effect Legendary Edition. Complete the upstream extractor/install wizard, then use Ferrum's Manager screen to launch the installed `ME3TweaksModManager.exe` through Proton. The Manager can then perform its own upstream update/install workflow; return to Ferrum to inspect the LMP installation afterward.
+**LMP installation is performed in ME3Tweaks Mod Manager**, not through Ferrum's archive picker or native fresh installer. Ferrum should expose setup/repair and open/reopen Manager actions, then rescan the installation after the Manager closes. The Manager is Windows-only and Linux operation through Proton is community-supported/best-effort.
 
-The upstream Manager is Windows-only and does not officially support Linux. Running it under Proton is best-effort, not a prerequisite for Ferrum's native installer or Delta updater. Ferrum does not silently route ordinary updates to the Manager, and the Manager fallback does not replace the direct, verified LMP Delta v2 implementation.
+Ferrum's intended update split is: Ferrum detects the installed LMP version and offers a managed update when a reliable official update path is available; otherwise it clearly offers opening ME3Tweaks for the update. Do not silently apply an unverified archive or treat a Nexus full package as a binary delta. LMP discovery must be anchored to the Steam game install and search its sibling/nested LMP layouts, while Proton-prefix discovery must follow the bootstrap's Steam-library scan across every configured library. This avoids assuming that the game and compatdata prefix are in the same Steam library.
+
+MilanHost remains independently detected and updated by Ferrum. After any LMP update, rescan MilanHost and Milan Launcher metadata because Manager operations may replace related files.
 
 ## Linux Steam discovery
 
