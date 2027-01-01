@@ -30,7 +30,7 @@
     },
     {
       "permission": "network_access",
-      "reason": "Retrieve official ME3Tweaks LMP Delta update manifests and verified release assets, the SHA-256-verified ME3Tweaks Manager installer as an optional Proton fallback, Nexus LMP update-chain metadata, and official MilanHost/Launcher release information."
+      "reason": "Retrieve the ME3Tweaks Linux bootstrap and official MilanHost/Launcher release information."
     },
     {
       "permission": "use_stored_credentials",
