@@ -253,8 +253,15 @@ pub fn discover_steam_installs() -> Vec<SteamInstallCandidate> {
             if !canonical_game.is_dir() { continue; }
             if !seen_games.insert(canonical_game.clone()) { continue; }
 
-            let prefix_path = app_dir.join("compatdata").join(STEAM_APP_ID).join("pfx");
-            let canonical_prefix = prefix_path.canonicalize().ok().filter(|p| real_directory(p));
+            // Match the upstream M3 bootstrap: inspect every configured Steam
+            // library for compatdata/<AppID>/pfx rather than assuming the
+            // Proton prefix lives beside the game files.
+            let canonical_prefix = steam_library_paths(&steam_root).into_iter()
+                .find_map(|prefix_library| {
+                    prefix_library.join("steamapps/compatdata")
+                        .join(STEAM_APP_ID).join("pfx")
+                        .canonicalize().ok().filter(|path| real_directory(path))
+                });
             let inspection = inspect_existing_install(&canonical_game).unwrap_or_else(|error| InstallInspection {
                 status: "inspection_error".into(),
                 root: canonical_game.display().to_string(),
