@@ -1534,21 +1534,10 @@ mod tests {
             assert_eq!(node(contribution, id)["action"]["method"], method);
         }
 
-        // Normal installation and update paths are immediately discoverable
-        // from Overview and open compact, task-specific dialogs.
+        // LMP installation is delegated to ME3Tweaks Manager; Ferrum retains
+        // discovery and the supported delta-update workflow.
         action(&contribution, "overview-detect-game", "mass_effect.install.discover_steam");
         action(&contribution, "overview-detect-lmp", "mass_effect.lmp.discover");
-        dialog(&contribution, "fresh-lmp-install-dialog");
-        assert_eq!(node(&contribution, "fresh-lmp-install-dialog")["label"], "Install LMP");
-        assert_eq!(node(&contribution, "lmp-archive")["type"], "file_picker");
-        action(&contribution, "preflight-lmp-install", "mass_effect.lmp.install.preflight");
-        action(&contribution, "execute-lmp-install", "mass_effect.lmp.install.execute");
-        assert_eq!(
-            node(&contribution, "execute-lmp-install")["action"]["params"]["target_root"]["$input"],
-            "lmp-target-root"
-        );
-        assert_eq!(node(&contribution, "lmp-preflight-result")["key"], "preflight-lmp-install");
-        assert_eq!(node(&contribution, "lmp-install-result")["key"], "execute-lmp-install");
 
         dialog(&contribution, "official-lmp-update-dialog");
         action(&contribution, "detect-lmp-delta-version", "mass_effect.update.inspect");
@@ -1570,10 +1559,8 @@ mod tests {
         action(&contribution, "check-milan-launcher-updates", "mass_effect.milanlauncher.update.check");
         action(&contribution, "apply-milan-launcher-update", "mass_effect.milanlauncher.update.apply");
 
-        // Specialist recovery/diagnostic workflows remain available in Advanced.
-        dialog(&contribution, "full-package-recovery-dialog");
-        action(&contribution, "preflight-full-lmp-update", "mass_effect.lmp.update.full.preflight");
-        action(&contribution, "apply-full-lmp-update", "mass_effect.lmp.update.full.apply");
+        // Manual full-package recovery is intentionally not exposed; Manager
+        // is the supported installation/recovery path.
         dialog(&contribution, "legacy-updater-dialog");
         action(&contribution, "classic-update-check", "mass_effect.update.classic.check");
         action(&contribution, "classic-update-apply", "mass_effect.update.classic.apply");
