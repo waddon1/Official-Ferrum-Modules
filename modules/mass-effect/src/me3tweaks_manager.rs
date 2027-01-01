@@ -305,41 +305,27 @@ fn launch_with_proton(path: &Path, version: Option<String>) -> Result<ManagerLau
 }
 
 pub fn download_and_launch_installer() -> Result<ManagerLaunchResult, String> {
-    // Install ME3Tweaks using the community Linux bootstrap, limited to MELE.
-    const BOOTSTRAP_URL: &str = "https://stumpy.dev/M3/bootstrap.sh";
-    const MAX_BOOTSTRAP_BYTES: u64 = 2 * 1024 * 1024;
+    // The upstream bootstrap is shipped with the module so setup is available
+    // without downloading an executable shell script at runtime. The bootstrap
+    // itself retains its upstream component/update behaviour.
+    const BOOTSTRAP: &str = include_str!("../data/M3Bootstrap.sh");
+    const EXPECTED_VERSION: &str = "M3_BOOTSTRAP_VERSION=2.0.0";
 
     let selection = ferrum_mass_effect_module::proton::discover_steam_proton()?;
-    let response = client()?.get(BOOTSTRAP_URL).send()
-        .map_err(|e| format!("cannot download ME3Tweaks Linux bootstrap: {e}"))?
-        .error_for_status()
-        .map_err(|e| format!("ME3Tweaks Linux bootstrap download failed: {e}"))?;
-    if response.url().scheme() != "https" {
-        return Err("ME3Tweaks bootstrap must be downloaded over HTTPS".into());
-    }
-    if response.content_length().is_some_and(|length| length > MAX_BOOTSTRAP_BYTES) {
-        return Err("ME3Tweaks bootstrap exceeds the size limit".into());
-    }
-    let mut bytes = Vec::new();
-    response.take(MAX_BOOTSTRAP_BYTES + 1).read_to_end(&mut bytes)
-        .map_err(|e| format!("cannot read ME3Tweaks bootstrap: {e}"))?;
-    if bytes.len() as u64 > MAX_BOOTSTRAP_BYTES {
-        return Err("ME3Tweaks bootstrap exceeds the size limit".into());
-    }
-    let script = std::str::from_utf8(&bytes)
-        .map_err(|_| "ME3Tweaks bootstrap is not valid UTF-8")?;
-    if !script.starts_with("#!/usr/bin/env bash") || !script.contains("M3_BOOTSTRAP_VERSION=") {
-        return Err("Downloaded file does not look like the expected ME3Tweaks Linux bootstrap".into());
+    if !BOOTSTRAP.starts_with("#!/usr/bin/env bash") || !BOOTSTRAP.contains(EXPECTED_VERSION) {
+        return Err("Bundled ME3Tweaks bootstrap failed its version/header check".into());
     }
 
     let root = cache_root()?;
     let script_path = root.join("M3Bootstrap.sh");
     let temporary = root.join(".M3Bootstrap.sh.part");
-    fs::write(&temporary, bytes)
-        .map_err(|e| format!("cannot save ME3Tweaks bootstrap: {e}"))?;
+    fs::write(&temporary, BOOTSTRAP.as_bytes())
+        .map_err(|e| format!("cannot stage bundled ME3Tweaks bootstrap: {e}"))?;
     fs::rename(&temporary, &script_path)
-        .map_err(|e| format!("cannot publish ME3Tweaks bootstrap: {e}"))?;
+        .map_err(|e| format!("cannot publish bundled ME3Tweaks bootstrap: {e}"))?;
 
+    // The bootstrap's parser accepts --app-ids followed by one or more IDs.
+    // Restrict it to MELE so unrelated Mass Effect prefixes are not touched.
     let child = Command::new("bash")
         .arg(&script_path)
         .arg("--app-ids").arg(ferrum_mass_effect_module::proton::LMP_GAME_APP_ID)
@@ -354,7 +340,7 @@ pub fn download_and_launch_installer() -> Result<ManagerLaunchResult, String> {
         process_id: child.id(),
         proton_tool: selection.tool_name,
         selection_source: selection.selection_source,
-        explanation: "ME3Tweaks Linux bootstrap started for Mass Effect Legendary Edition only. It may shut down and restart Steam, installs/configures ME3Tweaks in the existing Proton prefix, and sets Steam's MELE launch option and Proton compatibility mapping. Wait for the bootstrap to finish before launching the game.".into(),
+        explanation: "Bundled ME3Tweaks Linux bootstrap started for Mass Effect Legendary Edition only. It may shut down and restart Steam, installs/configures ME3Tweaks in the detected MELE Proton prefix, and sets the Steam launch integration and proton_11 compatibility mapping. Wait for it to finish before launching the game.".into(),
     })
 }
 #[cfg(test)]
