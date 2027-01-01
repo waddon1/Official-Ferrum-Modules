@@ -66,7 +66,7 @@ Ferrum now uses the user's connected Nexus account to retrieve the live LMP file
 This Nexus view is a **manual recovery/reference path**, not the official ME3Tweaks LMP Delta v2 updater. The live update plan follows only Nexus's author-declared file relationships and explicitly does not assume that a ZIP/7z archive is a binary delta. Archives are downloaded only after a user action and are not automatically extracted, applied or installed by this Nexus path. Free-account downloads may require the short-lived `key` and `expires` values from the website's Download with Manager flow; Ferrum does not fabricate those tokens. Until Nexus grants written permission for metadata republication, leave the synchronisation script unused and rely on the manually confirmed file references.
 
 
-## ## ME3Tweaks Manager (primary LMP workflow)
+## ME3Tweaks Manager (primary LMP workflow)
 
 The module's **Install ME3Tweaks** action runs the community Linux bootstrap at `https://stumpy.dev/M3/bootstrap.sh`, restricted to Steam AppID `1328670` (Mass Effect Legendary Edition). The bootstrap detects the existing Steam library and Proton prefix, installs/configures ME3Tweaks Mod Manager, and adds the Steam launch integration so opening MELE starts the Manager. It may shut down and restart Steam while applying the launch configuration. The bootstrap also sets the MELE compatibility mapping to `proton_11`; users should allow the setup to finish before launching the game.
 
